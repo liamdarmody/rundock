@@ -168,6 +168,9 @@ const MUTATIONS = [
   [ADD, 'the total counts each image at the size it is sent',
     '    ({ file: added[i], kind: checked[i] } = await fitImage(added[i], checked[i]));',
     '    ({ kind: checked[i] } = await fitImage(added[i], checked[i]));'],
+  [ADD, 'an add whose composer went while an image was fitted goes no further',
+    '    ({ file: added[i], kind: checked[i] } = await fitImage(added[i], checked[i]));\n    if (!live()) return;\n',
+    '    ({ file: added[i], kind: checked[i] } = await fitImage(added[i], checked[i]));\n'],
 
   // ===== AN ANIMATED IMAGE IS MARKED =====
   [ADD, 'an animated image is checked for and marked',
