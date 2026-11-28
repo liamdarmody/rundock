@@ -132,3 +132,53 @@ test('in the shipped page a finished row\'s file outside the workspace draws no 
     'the page\'s openWorkspaceFilePath is given the tree\'s path');
   assert.deepStrictEqual(errors(page.thrown), [], 'nothing the page ran threw');
 });
+
+// ── The panel, the note and the Allow card ─────────────────────────────────
+
+// Each of room-words.js, room-panel.js and the room-panel.css link turns this
+// red when index.html loses it: the panel's words, the panel itself, or its
+// rules. A finished row's link shows the panel reaches the page's own
+// functions as well as its modules.
+test('the shipped page draws a lead\'s helpers in a panel, the note beside its own #composer-notice, and an Allow card with no Always allow', async (t) => {
+  const page = await loadPage(t);
+  const { doc, w } = page;
+  const lead = { _conversationId: CONVO, _processId: PID, _agent: 'wren' };
+  // The lead's words, its helpers, then its result, held while they work.
+  page.deliver({ type: 'system', subtype: 'process_started', ...lead });
+  page.deliver({ type: 'stream_event', ...lead, event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } });
+  page.deliver({ type: 'stream_event', ...lead, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Starting three.' } } });
+  page.deliver({
+    type: 'helpers_changed', _conversationId: CONVO, agentId: 'wren', most: { t1: 2 },
+    helpers: [row('t1', 'ash', 'teammate'), row('t2', 'Explore', 'builtin'),
+      row('t3', 'general-purpose', 'builtin', { state: 'completed', file: `${ROOT}/out/report.md` })],
+  });
+  page.deliver({ type: 'result', subtype: 'success', result: 'Starting three.', ...lead });
+
+  const panel = doc.querySelector('#messages > .room-panel');
+  assert.ok(panel, 'a .room-panel is in the thread');
+  assert.ok(panel.previousElementSibling && panel.previousElementSibling.matches('.msg.msg-agent'), 'under the lead\'s message');
+  const title = panel.querySelector('.room-title');
+  assert.strictEqual(title && title.textContent, 'Wren started Ash and 2 helpers');
+  assert.strictEqual(w.getComputedStyle(title).fontWeight, '600', 'room-panel.css is applied');
+  assert.ok(panel.querySelector('button.room-file'), 'a finished row\'s file in the workspace is a link');
+
+  const notice = doc.getElementById('composer-notice');
+  assert.ok(notice, 'the page\'s own #composer-notice');
+  const note = doc.getElementById('helpers-note');
+  assert.ok(note, 'the note is drawn');
+  assert.strictEqual(notice.nextElementSibling, note, 'beside #composer-notice');
+  assert.strictEqual(note.hidden, false);
+  assert.strictEqual(note.textContent, 'Ash and Wren\'s helper are still working. Your message goes to Wren.');
+
+  page.deliver({
+    type: 'control_request', request_id: 'perm-first-batch', _conversationId: CONVO, _agent: 'wren',
+    request: { subtype: 'can_use_tool', tool_name: 'Agent', input: {}, helpers: [{ agent: 'ash', task: 'Draft the summary' }], helper_others: 1 },
+  });
+  const card = doc.getElementById('perm-perm-first-batch');
+  assert.ok(card, 'the Allow card is drawn');
+  assert.strictEqual(card.querySelector('.permission-summary').textContent, 'Wren wants to start Ash');
+  assert.deepStrictEqual([...card.querySelectorAll('[data-perm-action]')].map((b) => b.getAttribute('data-perm-action')), ['allow', 'deny'], 'no Always allow');
+
+  assert.ok(doc.querySelector('link[rel="stylesheet"][href="/styles/components/room-panel.css"]'), 'room-panel.css is linked');
+  assert.deepStrictEqual(errors(page.thrown), [], 'nothing the page ran threw');
+});
