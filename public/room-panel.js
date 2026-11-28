@@ -71,7 +71,7 @@
 
   // A helpers_changed, or a reloaded row of active_processes. Each batch it
   // carries takes its rows and its most at once, which never goes down; a
-  // batch it leaves out keeps what it had. A batch's lead is set the first
+  // batch it leaves out keeps its finished rows. A batch's lead is set the first
   // time it is seen, from the lead its rows name, and nothing later changes
   // it: the message's own agent can be another lead, or on a reload the
   // agent whose process is active.
@@ -84,9 +84,14 @@
     for (const [key, list] of groups) {
       if (!room.batches.has(key)) room.batches.set(key, { lead: list[0].lead || msg.agentId || null, rows: [], most: 0, others: new Map(), el: null });
     }
+    // Each message lists every row the server holds for the conversation, so
+    // a row it leaves out was removed: a lead's close drops its waiting rows
+    // and a withdrawn Codex helper goes. One still running or waiting is shown
+    // ended, so it has no Stop and counts nowhere as working; one that had
+    // finished stays as it was, as after a request ends.
+    for (const [key, batch] of room.batches) batch.rows = kept(batch.rows, groups.get(key) || []);
     for (const [key, list] of groups) {
       const batch = room.batches.get(key);
-      batch.rows = list;
       batch.most = Math.max(batch.most, Number(msg.most && msg.most[key]) || 0);
       // Whoever else runs while this batch runs, named by a batch of one,
       // each under its own batch's lead.
@@ -95,6 +100,14 @@
       }
     }
     draw(convoId);
+  }
+
+  // A batch's rows after a message: each as the message lists it, then any it
+  // lists anew; one it leaves out is shown ended if it hadn't finished.
+  function kept(before, listed) {
+    const byId = new Map(listed.map((r) => [r.toolUseId, r]));
+    const rows = before.map((r) => byId.get(r.toolUseId) || (unfinished(r) ? { ...r, state: 'killed' } : r));
+    return rows.concat(listed.filter((r) => !before.some((b) => b.toolUseId === r.toolUseId)));
   }
 
   // Each batch's panel in the conversation on screen, put in place the first

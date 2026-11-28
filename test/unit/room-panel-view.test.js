@@ -709,3 +709,42 @@ test('a reload names each batch\'s lead from its rows, not the active process\'s
   changed(convo, [helper('t1', 'Explore', { lead: 'wren' }), codex('f1', 'rates', { lead: 'fern', batch: 'turn-1', firstBatch: true })], {}, 'ash');
   assert.deepStrictEqual([title(panel('b1')), title(panel('turn-1'))], ['Wren started a helper', 'Fern started a helper'], 'a later message naming another agent changes neither');
 });
+
+// ── A row the server no longer lists ───────────────────────────────────────
+
+test('a waiting-only batch whose row the lead\'s close drops is shown ended, with no Stop or Stop all, and the note goes', () => {
+  const convo = fresh();
+  lead(convo, 'Five, then a sixth.');
+  const five = Array.from({ length: 5 }, (_, i) => helper(`t${i}`, 'Explore', { lead: 'wren' }));
+  changed(convo, [...five, helper('t5', 'Plan', { lead: 'wren', batch: 'b2', state: 'waiting' })], { b1: 5, b2: 0 });
+  assert.strictEqual(cell(rowEls(panel('b2'))[0], '.room-state'), 'Waiting. Starts when one finishes');
+  one(panel('b2'), '.room-stop-all', 'Stop all while it waits');
+  // Stop all: the lead closes, its running rows end and its waiting row is dropped.
+  changed(convo, five.map((r) => ({ ...r, state: 'killed' })), { b1: 5 });
+  const [sixth] = rowEls(panel('b2'));
+  assert.strictEqual(cell(sixth, '.room-state'), 'Stopped before finishing', 'shown ended');
+  assert.strictEqual(sixth.querySelector('.room-stop'), null, 'no Stop');
+  assert.strictEqual(panel('b2').querySelector('.room-stop-all'), null, 'no Stop all on its panel');
+  assert.strictEqual(panel('b1').querySelector('.room-stop-all'), null, 'nor on the batch beside it');
+  assert.strictEqual(title(panel('b2')), 'Wren started a helper', 'the panel stays');
+  assert.strictEqual(noteText(), '');
+});
+
+test('a lone Codex helper the server withdraws is shown ended, its note goes and the Allow card counts it nowhere', () => {
+  const convo = fresh(FERN);
+  lead(convo, 'One helper.');
+  changed(convo, [codex('f1', 'rates', { lead: 'fern', batch: 'turn-1' })], { 'turn-1': 1 }, 'fern');
+  assert.strictEqual(noteText(), 'Fern\'s helper is still working. Your message goes to Fern.');
+  changed(convo, [], {}, 'fern');
+  const [rates] = rowEls(panel('turn-1'));
+  assert.strictEqual(cell(rates, '.room-state'), 'Stopped before finishing', 'shown ended');
+  assert.strictEqual(rates.querySelector('.room-stop'), null, 'no Stop');
+  assert.strictEqual(panel('turn-1').querySelector('.room-stop-all'), null, 'no Stop all');
+  assert.strictEqual(noteText(), '', 'nobody is still working');
+  global.renderPermissionCard({
+    type: 'control_request', request_id: 'allow-after-withdrawn', _conversationId: convo, _agent: 'fern',
+    request: { subtype: 'can_use_tool', tool_name: 'Agent', input: {}, helpers: [{ agent: 'example-research-lead', task: 'Draft it' }], helper_others: 0 },
+  }, convo);
+  assert.strictEqual(one(one(document, '#perm-allow-after-withdrawn', 'the Allow card'), '.allow-rate', 'its rate line').textContent,
+    'Rowan works while Fern carries on, so your plan\'s allowance is used up to twice as fast while Rowan works.');
+});
