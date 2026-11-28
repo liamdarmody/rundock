@@ -2273,7 +2273,9 @@ function allowCardBody(d, convoId) {
 function helperOrigin(d) {
   const h = d._helper || {};
   const codex = h.runtime === 'codex';
-  const mate = codex ? null : agents.find(a => a && a.id === h.agentType);
+  // Claude Code's type for a teammate is its agent name, which can differ
+  // from its id; a type naming no agent is a helper outside the team.
+  const mate = codex ? null : (agents.find(a => a && a.name === h.agentType) || agents.find(a => a && a.id === h.agentType));
   const line = document.createElement('div');
   line.className = 'permission-origin';
   const words = document.createElement('span');

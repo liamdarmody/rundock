@@ -229,3 +229,15 @@ test('a helper\'s card replayed on reconnect is drawn the same way', () => {
   assert.strictEqual(draw(replay).outerHTML, drawn);
   assert.strictEqual(text(one(document, '.permission-origin', 'the line')), 'Asked by rates, helping Fern');
 });
+
+// Claude Code names a teammate helper's type by its agent name, which need
+// not be its id.
+test('a card a teammate whose agent name differs from its id raised reads "Asked by Rowan, helping Wren" after Rowan\'s avatar', () => {
+  global.agents = [WREN, ASH, { id: 'rowan', name: 'example-research-lead', displayName: 'Rowan', colour: '#b0632a', icon: 'R' }];
+  const card = draw(helperRequest({ agentId: 'agent-5', agentType: 'example-research-lead' }));
+  const origins = card.querySelectorAll('.permission-origin');
+  assert.strictEqual(origins.length, 1, 'one line saying who asked');
+  assert.strictEqual(text(origins[0]), 'Asked by Rowan, helping Wren');
+  assert.strictEqual(one(origins[0], '.avatar', 'Rowan\'s avatar').getAttribute('data-icon'), 'R');
+  assert.strictEqual(origins[0].querySelector('svg'), null, 'no bolt');
+});
