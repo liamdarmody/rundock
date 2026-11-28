@@ -93,6 +93,13 @@ const REPLIES = [
   },
 ];
 
+// Rules this screen publishes for another view to read, each with its reader.
+// One opens nothing and carries no reply here: it answers a question about
+// the workspace's tree, so it is neither a door nor a reply.
+const SHARED = [
+  { call: 'treePathOf', reader: 'room-panel.js', why: 'the helpers panel links a finished row\'s file by the same tree rule' },
+];
+
 // Ways in that exist in the flow and are deliberately not pressed here, each
 // with the reason. A named exclusion is a decision; an unnamed one is how the
 // editor's version of this file went round four times.
@@ -155,12 +162,21 @@ describe('every way into this screen is enumerated', () => {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf-8');
       for (const call of published) {
         if (ENTRY_CALLS.includes(call)) continue;  // enumerated above, as a door
+        if (SHARED.some((s) => s.call === call)) continue;  // a shared rule, not a reply
         if (new RegExp(`(?<![.\\w$])${call}\\(`).test(src)) found.push(call);
       }
     }
     assert.deepStrictEqual([...new Set(found)].sort(), [...new Set(REPLIES.map(r => r.call))].sort(),
       'the client calls into this screen from somewhere this file does not list, or a listed '
       + 'call no longer exists. Add the row and the test that drives it, or remove the row.');
+  });
+
+  test('a shared rule is read by the reader this file names and by no other client file', () => {
+    for (const { call, reader } of SHARED) {
+      const callers = clientFiles().filter((rel) => rel !== 'public/views/run-detail.js'
+        && new RegExp(`(?<![.\\w$])${call}\\(`).test(fs.readFileSync(path.join(ROOT, rel), 'utf-8')));
+      assert.deepStrictEqual(callers.map((rel) => rel.replace('public/', '')), [reader], `${call} is read only where SHARED says`);
+    }
   });
 
   test('every door names a test, and every named test exists', () => {

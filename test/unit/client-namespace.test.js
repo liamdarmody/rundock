@@ -298,6 +298,8 @@ const MANIFEST = {
     "runDetailStop",
     "runDetailTreeUpdated",
     "stopRequestArrived",
+    // The tree path a recorded file opens, which the helpers panel reads too.
+    "treePathOf",
   ],
   "settings.js": [
     "changeWorkspace",
