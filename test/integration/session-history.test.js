@@ -595,6 +595,75 @@ describe('Claude Code\'s own lines, and an earlier session longer than the parse
   });
 });
 
+describe('a batch of helpers kept in the transcript, in history', () => {
+  // The switch is a module attribute, turned on here for each test that
+  // needs it and put back after.
+  const helpers = require('../../lib/delegation/helpers.js');
+  async function withHelpers(on, fn) {
+    const before = helpers.HELPERS_ENABLED;
+    helpers.HELPERS_ENABLED = on;
+    try { return await fn(); } finally { helpers.HELPERS_ENABLED = before; }
+  }
+  const ROWS = [
+    { agent: 'example-research-lead', kind: 'teammate', role: null, task: 'Read the notes', state: 'completed', file: 'out/report.md', report: 'Three notes.', durationMs: 70000, tokens: 12410, capped: false, firstBatch: false },
+    { agent: 'Explore', kind: 'builtin', role: null, task: 'Look around', state: 'killed', file: null, report: null, durationMs: 4000, tokens: null, capped: false, firstBatch: false },
+  ];
+  const iso = (n) => new Date(Date.parse('2026-11-20T10:00:00.000Z') + n * 1000).toISOString();
+  const record = { role: 'system', agent: 'wren', text: '', type: 'helpers', batch: 'toolu_b1', runtime: 'claude', most: 2, rows: ROWS, timestamp: iso(2), stray: 'never sent' };
+  // The same conversation each test reads: the lead's message that started
+  // the batch, the record, then a later exchange, in the transcript and in
+  // the lead's session file, with a task notification Claude Code wrote there.
+  function writeBatch(convoId, sessionId) {
+    writeSession(sessionId, [
+      userLine('Look into the notes.', iso(0)),
+      assistantLine('Starting two.', iso(1)),
+      { type: 'user', message: { role: 'user', content: '<task-notification>\n<task-id>task-1</task-id>\n<status>completed</status>\n</task-notification>' },
+        timestamp: iso(3), origin: { kind: 'task-notification', producer: 'session-task' }, turnOrigin: 'task_notification' },
+      userLine('And the budget?', iso(4)),
+      assistantLine('Budget next.', iso(5)),
+    ]);
+    writeTranscript(convoId, [
+      { role: 'user', agent: 'user', text: 'Look into the notes.', timestamp: iso(0) },
+      { role: 'agent', agent: 'wren', text: 'Starting two.', timestamp: iso(1) },
+      record,
+      { role: 'user', agent: 'user', text: 'And the budget?', timestamp: iso(4) },
+      { role: 'agent', agent: 'wren', text: 'Budget next.', timestamp: iso(5) },
+    ]);
+    return [{ sessionId, agentId: 'wren' }];
+  }
+
+  test('with helpers on, a record is sent in its place with its own fields only, after the lead\'s message that started it', async () => {
+    const sessionIds = writeBatch('sh-helpers-on', 'sess-helpers-on');
+    const res = await withHelpers(true, () => getHistory({ conversationId: 'sh-helpers-on', sessionIds }));
+    assert.deepStrictEqual(res.messages.map((m) => (m.type === 'helpers' ? 'record' : m.content)),
+      ['Look into the notes.', 'Starting two.', 'record', 'And the budget?', 'Budget next.']);
+    assert.deepStrictEqual(res.messages.find((m) => m.type === 'helpers'), {
+      role: 'system', content: '', agentId: 'wren', type: 'helpers',
+      helpers: { batch: 'toolu_b1', runtime: 'claude', most: 2, rows: ROWS }, timestamp: iso(2),
+    });
+  });
+
+  // By design this passes before records existed too: Rundock has always
+  // hidden a task notification. Its sibling above, "with helpers on, a record
+  // is sent in its place with its own fields only, after the lead's message
+  // that started it", reads the same session file and fails there.
+  test('with helpers on, a Claude Code task notification in the lead\'s session file stays hidden', async () => {
+    const sessionIds = writeBatch('sh-helpers-note', 'sess-helpers-note');
+    const res = await withHelpers(true, () => getHistory({ conversationId: 'sh-helpers-note', sessionIds }));
+    assert.ok(!res.messages.some((m) => /task-notification/.test(String(m.content))), JSON.stringify(res.messages.map((m) => m.content)));
+  });
+
+  // By design this passes before records existed too, where an entry with no
+  // text was never matched. Its sibling, "with helpers on, a record is sent in
+  // its place with its own fields only, after the lead's message that started
+  // it", reads the same transcript and fails there.
+  test('with helpers off, a record in the transcript is not sent', async () => {
+    const sessionIds = writeBatch('sh-helpers-off', 'sess-helpers-off');
+    const res = await withHelpers(false, () => getHistory({ conversationId: 'sh-helpers-off', sessionIds }));
+    assert.deepStrictEqual(res.messages.map((m) => m.content), ['Look into the notes.', 'Starting two.', 'And the budget?', 'Budget next.']);
+  });
+});
+
 describe('get_session_history: single-session fallback', () => {
   test('without sessionIds, the named session is read directly with limit and offset', async () => {
     const convoId = 'sh-single-1';
