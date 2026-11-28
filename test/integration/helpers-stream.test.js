@@ -1402,13 +1402,15 @@ test('with helpers on, a helper whose runtime counted no time is timed by the se
   const convo = open('leaves-clock');
   const call = agentCall('Explore');
   h.writeScenario([helpersRule('an explorer on the clock', [call])]);
+  const asked = Date.now();
   const since = say(convo, 'an explorer on the clock');
   await rowsWhen(convo, since, (r) => rowOf(r, call), 'the helper started');
-  const started = Date.now();
   await h.delay(400);
   finishHelper(call.id);
   const row = rowOf(await rowsWhen(convo, since, (r) => rowOf(r, call) && rowOf(r, call).state === 'completed', 'the helper ended'), call);
-  const most = Date.now() - started + 1000;
+  // It started after it was asked for and has ended by now, however slow the
+  // machine is.
+  const most = Date.now() - asked;
   assert.ok(Number.isSafeInteger(row.durationMs) && row.durationMs >= 380 && row.durationMs <= most, `timed ${row.durationMs} ms, at least 380 and at most ${most}`);
   assert.strictEqual(row.tokens, null, 'and no tokens');
 });
@@ -1441,7 +1443,7 @@ const storedOrder = (convo) => (h.internal.loadTranscript(convo) || [])
 const recordsOf = (convo) => (h.internal.loadTranscript(convo) || []).filter((t) => t.type === 'helpers');
 
 test('with helpers on, a foreground batch is kept once, directly after the lead\'s message that started it', async () => {
-  names('transcriptMark', 'turnStored');
+  const m = names('transcriptMark', 'turnStored', 'answerAgentRequest');
   const convo = open('record-fore');
   const calls = [agentCall('Explore'), agentCall('Plan')];
   h.writeScenario([{
@@ -1449,7 +1451,25 @@ test('with helpers on, a foreground batch is kept once, directly after the lead\
     reports: { [calls[0].id]: 'Explored.', [calls[1].id]: 'Planned.' },
     turn: [{ text: 'Both reported back.' }, ...calls.map((c) => ({ agentTool: c.input, id: c.id }))],
   }, { match: { agent: 'wren', promptIncludes: 'and then' }, turn: [{ text: 'Next part.' }] }]);
-  await requestDone(convo, say(convo, 'two that report back'));
+  // Each helper reports and ends as soon as its call is answered, so both
+  // answers wait until the page has shown both rows running: then both ran at
+  // once, however the two calls interleave.
+  const original = m.answerAgentRequest;
+  let answerBoth;
+  const bothSeen = new Promise((resolve) => { answerBoth = resolve; });
+  m.answerAgentRequest = async (args) => {
+    const answer = await original(args);
+    await bothSeen;
+    return answer;
+  };
+  const since = say(convo, 'two that report back');
+  try {
+    await rowsWhen(convo, since, (r) => r.length === 2 && r.every((x) => x.state === 'running'), 'both run at once');
+  } finally {
+    m.answerAgentRequest = original;
+    answerBoth();
+  }
+  await requestDone(convo, since);
   await turnDone(convo, say(convo, 'and then'));
   assert.deepStrictEqual(storedOrder(convo), ['user:two that report back', 'agent:Both reported back.', `helpers:${calls[0].id}`, 'user:and then', 'agent:Next part.']);
   const [record] = recordsOf(convo);
@@ -1494,7 +1514,8 @@ test('with helpers on, a lead that closes mid-batch leaves one record, its rows 
   assert.ok(await h.waitForPidExit(pid), 'the lead ended');
   assert.ok(await h.waitUntil(() => recordsOf(convo).length > 0, { timeout: 10000 }), 'the batch was kept');
   await h.delay(200);
-  assert.deepStrictEqual(recordsOf(convo).map((r) => r.rows.map((x) => [x.state, x.report])), [[['completed', 'Got there.'], ['killed', null]]]);
+  // Compared by agent, as above: the Explore call is the one finished here.
+  assert.deepStrictEqual(recordsOf(convo).map((r) => r.rows.map((x) => [x.agent, x.state, x.report]).sort()), [[['Explore', 'completed', 'Got there.'], ['Plan', 'killed', null]]]);
   const order = storedOrder(convo);
   assert.strictEqual(order[order.indexOf('agent:Starting these.') + 1], `helpers:${calls[0].id}`, `after the lead's message: ${JSON.stringify(order)}`);
 });

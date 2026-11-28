@@ -160,14 +160,19 @@ test('a Codex helper whose thread reports no token usage has null tokens, never 
 test('a Codex batch is kept once, after Fern\'s message that started it and before her next, with its rows as they ended', async () => {
   assert.strictEqual(typeof helpers().turnStored, 'function', 'helpers.js exports turnStored');
   const convo = open('cxrecord');
+  const ratesGate = hold('record-rates');
   const gate = hold('record');
   h.writeCodexScenario([
-    { match: { promptIncludes: 'RECORD-ONE' }, text: 'Fern started two.', helpers: [{ nickname: 'rates', text: 'Rates are flat.' }, { nickname: 'deck', untilFile: gate, text: 'Deck drafted.' }] },
+    { match: { promptIncludes: 'RECORD-ONE' }, text: 'Fern started two.', helpers: [{ nickname: 'rates', untilFile: ratesGate, text: 'Rates are flat.' }, { nickname: 'deck', untilFile: gate, text: 'Deck drafted.' }] },
     { match: { promptIncludes: 'RECORD-TWO' }, text: 'Fern carries on.' },
   ]);
   const since = say(convo, 'RECORD-ONE please');
   await turnDone(convo, since);
   const records = () => (h.internal.loadTranscript(convo) || []).filter((t) => t.type === 'helpers');
+  // Both run until the page has shown both running, so two ran at once.
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'running' && stateOf(rows, 'deck') === 'running', 'both rows, running');
+  release(ratesGate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed', 'the rates row, completed');
   await h.delay(200);
   assert.deepStrictEqual(records(), [], 'deck still runs');
   release(gate);
@@ -177,9 +182,7 @@ test('a Codex batch is kept once, after Fern\'s message that started it and befo
   const order = (h.internal.loadTranscript(convo) || []).map((t) => (t.type === 'helpers' ? 'record' : t.text));
   assert.deepStrictEqual(order.slice(-4), ['Fern started two.', 'record', 'RECORD-TWO please', 'Fern carries on.']);
   const [record] = records();
-  assert.deepStrictEqual([record.agent, record.runtime], ['fern', 'codex']);
-  // How many ran at once depends on how the stub's two turns interleave.
-  assert.ok([1, 2].includes(record.most), `the batch's most at once: ${record.most}`);
+  assert.deepStrictEqual([record.agent, record.runtime, record.most], ['fern', 'codex', 2]);
   assert.deepStrictEqual(record.rows.map((r) => [r.agent, r.kind, r.state, r.report, r.tokens]).sort(), [['deck', 'codex', 'completed', 'Deck drafted.', 990], ['rates', 'codex', 'completed', 'Rates are flat.', 990]]);
   await h.delay(200);
   assert.strictEqual(records().length, 1, 'once');
