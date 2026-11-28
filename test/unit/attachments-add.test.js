@@ -1930,6 +1930,87 @@ describe('the sequences of an image\'s preview', () => {
   });
 });
 
+// ===== WHILE AN IMAGE IS STILL BEING FITTED =====
+
+// The stand-in codec's decode held until `release` is called. `asked` holds
+// the name of each file it was asked to decode, as it is asked.
+function heldDecode(p) {
+  const codec = p.w.RundockAttachmentScale.codec;
+  const decode = codec.decode.bind(codec);
+  const asked = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  codec.decode = (file) => {
+    asked.push(file.name);
+    return gate.then(() => decode(file));
+  };
+  return { asked, release };
+}
+
+// The browser handing the picker `files`, through the page's own handler,
+// without waiting for the add. Returns the add.
+function pickWithoutWaiting(p, files) {
+  const input = p.$('attach-input');
+  Object.defineProperty(input, 'files', { value: files, configurable: true });
+  input.dispatchEvent(new p.w.Event('change'));
+  return p.added();
+}
+
+describe('while an image is still being fitted', () => {
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const frames = (p) => Array.from(p.w.ws.sent).filter((raw) => raw.startsWith('{"type":"chat"'));
+
+  test('Enter or Send pressed while an image is still being fitted sends nothing and keeps the text, and once it is fitted the message carries the text and the fitted image', async () => {
+    const p = page();
+    needsScale(p);
+    fakeCodec(p, { width: 4000, height: 3000, sizes: { 2576: 2000000 } });
+    const { asked, release } = heldDecode(p);
+    type(p, 'see this');
+    const adding = pickWithoutWaiting(p, [imageFile(p, 'shot.png', png(4000, 3000), 3000000)]);
+    await until(() => asked.length === 1, 'the image being decoded');
+    pressEnter(p);
+    await settled();
+    assert.deepStrictEqual([frames(p), p.$('msg-input').value, p.chips()], [[], 'see this', []], 'Enter sent nothing and the text stays');
+    p.$('send-btn').click();
+    await settled();
+    assert.deepStrictEqual([frames(p), p.$('msg-input').value, p.chips()], [[], 'see this', []], 'Send sent nothing and the text stays');
+    release();
+    await adding;
+    assert.deepStrictEqual(p.chips(), ['shot.png']);
+    pressEnter(p);
+    await until(() => frames(p).length === 1, 'the chat frame');
+    await settled();
+    assert.strictEqual(frames(p).length, 1, 'one message');
+    const frame = JSON.parse(frames(p)[0]);
+    assert.strictEqual(frame.content, 'see this');
+    const files = frame.attachments.map((a) => ({ name: a.name, bytes: Buffer.from(a.data, 'base64') }));
+    assert.deepStrictEqual(files.map((f) => [f.name, f.bytes.length]), [['shot.png', 2000000]]);
+    assert.deepStrictEqual(detectFile(files[0].bytes, 'shot.png'), { type: 'png', width: 2576, height: 1932 });
+  });
+
+  test('an image still being fitted when the workspace changes adds no chip, message or preview, its add fits no other image, and a later send carries nothing from it', async () => {
+    const p = page();
+    needsScale(p);
+    const urls = stubUrls(p);
+    const calls = fakeCodec(p, { width: 4000, height: 3000, sizes: { 2576: 2000000 } });
+    const { asked, release } = heldDecode(p);
+    const adding = pickWithoutWaiting(p, ['a.png', 'b.png'].map((n) => imageFile(p, n, png(4000, 3000), 3000000)));
+    await until(() => asked.length === 1, 'the first image being decoded');
+    p.w.composersWorkspaceChanged();
+    release();
+    await adding;
+    assert.deepStrictEqual([p.chips(), p.notices()], [[], []], 'nothing shows');
+    assert.deepStrictEqual(calls, [['decode', 'a.png'], ['encode', 2576, 1932, PNG_TYPE, undefined]],
+      'the add stops once the image it was fitting is done, and fits no other');
+    p.open('c1');
+    assert.deepStrictEqual([p.chips(), p.notices()], [[], []], 'nothing shows in the conversation opened again');
+    await pick(p, p.file('notes.txt'));
+    const { files } = await sentFiles(p);
+    assert.deepStrictEqual(files.map((f) => f.name), ['notes.txt']);
+    assert.deepStrictEqual(urls.made, [], 'no preview URL was made');
+  });
+});
+
 describe('the changelog names the change', () => {
   const BEFORE = '- **Attach files to a message:** the + button beside the message field attaches images (PNG, JPEG, GIF, WebP), PDFs and text, Markdown or CSV files, up to 5 files and 20 MB per message. Rundock keeps them with the conversation, says under the message field if it couldn\'t, and removes them when the conversation is deleted. If it can\'t remove them, a notice says where they are and stays until you close it. An agent on Claude Code sees attached images and PDFs with your message, and so does a teammate it hands the conversation to. An agent on Codex sees attached images and text files too, up to 20 images or 10 MB of images in a conversation. Codex can\'t read PDFs yet, so Rundock won\'t send a PDF to a Codex agent and tells you why. A sent message shows its files, after a reload too: click an image or a PDF to see it larger, and a file that\'s no longer there shows as not available. Paste or drop files onto the conversation to attach them, and a file Rundock can\'t take says why as you add it.';
   const SENTENCE = 'Large images are scaled down before they\'re sent, and an animated image shows that the agent sees its first frame only.';
