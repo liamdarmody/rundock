@@ -2299,5 +2299,6 @@ return {
   reconcilePendingPermissions, cardArming,
   formatToolName, formatToolShort, buildActivitySummary, scrollBottom,
   createSummarisedDivider, drawCompactionDivider, showSummarising, clearSummarising,
+  turnWorkedLabel, groupThousands,
 };
 }));

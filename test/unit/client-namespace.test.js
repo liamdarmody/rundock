@@ -50,6 +50,7 @@ const MANIFEST = {
     "finishProcessing",
     "formatToolName",
     "formatToolShort",
+    "groupThousands",
     "handleActiveProcesses",
     "handleOwnerlessPermissionRequest",
     "handlePermissionRequest",
@@ -71,6 +72,7 @@ const MANIFEST = {
     "streamTextAfterCut",
     "toolAllowFailed",
     "toolAllowKey",
+    "turnWorkedLabel",
   ],
   "conversations.js": [
     "archiveConversation",
