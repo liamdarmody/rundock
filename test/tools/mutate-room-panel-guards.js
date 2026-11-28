@@ -11,9 +11,14 @@
 // lead's process carries on, starts processing when a helper's end wakes the
 // lead and not on a reload while only helpers work. The Allow card has no
 // standing answer, a helper's card names the helper, its replay keeps it, and
-// a lead's own tool call never sets a helper's step. Each of those can be lost
-// with most tests still green, which is why each is broken on purpose here
-// and a test must go red for it.
+// a lead's own tool call never sets a helper's step. Each batch keeps naming
+// the lead that started it, a row the server stops listing is never left
+// working or waiting, a teammate helper is found by its agent name, a row's
+// file is its line's latest write, a panel stays under the message that
+// started its batch, the waiting clock is drawn and measured, and the page as
+// shipped loads the panel and reaches the workspace's tree rule. Each of those
+// can be lost with most tests still green, which is why each is broken on
+// purpose here and a test must go red for it.
 //
 // A guard whose mutation turns nothing red is reported as a FAILURE rather
 // than passed over. An experiment that changes nothing has not been run.
@@ -43,6 +48,15 @@ const RELOAD = { src: path.join(ROOT, 'public', 'views', 'chat.js'), suite: PANE
 const WORDS = { src: path.join(ROOT, 'public', 'room-words.js'), suite: 'test/unit/room-words.test.js' };
 const STATE = { src: path.join(ROOT, 'public', 'conversation-state.js'), suite: 'test/unit/conversation-state.test.js' };
 const CARD = { src: path.join(ROOT, 'public', 'views', 'chat.js'), suite: 'test/unit/room-allow-card-view.test.js' };
+const WORDS_ON_PANEL = { src: path.join(ROOT, 'public', 'room-words.js'), suite: PANEL_SUITE };
+const CLOCK_COLOR = { src: path.join(ROOT, 'public', 'styles', 'components', 'room-panel.css'), suite: 'test/unit/room-panel-contrast.test.js' };
+// The page as shipped: public/index.html with the scripts it lists.
+const PAGE_SUITE = 'test/unit/room-page-load.test.js';
+const SHIPPED = { src: path.join(ROOT, 'public', 'index.html'), suite: PAGE_SUITE };
+const TREE_RULE = { src: path.join(ROOT, 'public', 'views', 'run-detail.js'), suite: PAGE_SUITE };
+const PANEL_SHIPPED = { src: path.join(ROOT, 'public', 'room-panel.js'), suite: PAGE_SUITE };
+// The rows the server keeps, read directly.
+const COUNT = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: 'test/unit/helpers-count.test.js' };
 // The server end to end, against the stub Claude.
 const REPLAY = { src: path.join(ROOT, 'server.js'), suite: 'test/integration/helpers-card.test.js' };
 const STEP = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: 'test/integration/helpers-stream.test.js' };
@@ -82,13 +96,13 @@ const MUTATIONS = [
     "rows.filter((r) => r.kind !== 'teammate').length));",
     "rows.filter((r) => r.kind !== 'teammate' && !r.capped).length));"],
   [PANEL, 'a capped row is counted in the rate line',
-    'W.rateLine(lead, rows.filter((r) => !r.capped).map(member), batch.most + 1, others)',
-    'W.rateLine(lead, rows.map(member), batch.most + 1, others)'],
+    'W.rateLine(lead, rows.filter((r) => !r.capped).map((r) => member(r, batch.lead)), batch.most + 1, others)',
+    'W.rateLine(lead, rows.map((r) => member(r, batch.lead)), batch.most + 1, others)'],
 
   // ===== N IS THE MOST AT ONCE, PLUS ONE, AT MOST SIX =====
   [PANEL, 'N is taken from the rows running now in place of the most at once',
-    'W.rateLine(lead, rows.filter((r) => !r.capped).map(member), batch.most + 1, others)',
-    "W.rateLine(lead, rows.filter((r) => !r.capped).map(member), rows.filter((r) => r.state === 'running').length + 1, others)"],
+    'W.rateLine(lead, rows.filter((r) => !r.capped).map((r) => member(r, batch.lead)), batch.most + 1, others)',
+    "W.rateLine(lead, rows.filter((r) => !r.capped).map((r) => member(r, batch.lead)), rows.filter((r) => r.state === 'running').length + 1, others)"],
   [WORDS, 'N is not capped at six',
     'TIMES[Math.min(Math.max(n, 2), 6)]',
     'TIMES[Math.max(n, 2)]'],
@@ -123,6 +137,69 @@ const MUTATIONS = [
       + '  const run = runs.get(convoId);\n  const row = run && run.rows.get(parent);\n',
     "  if (!module.exports.HELPERS_ENABLED || parsed.type !== 'assistant') return;\n"
       + "  const run = runs.get(convoId);\n  const row = run && (run.rows.get(parent) || [...run.rows.values()].find((r) => r.state === 'running'));\n"],
+
+  // ===== EACH BATCH NAMES THE LEAD THAT STARTED IT =====
+  [PANEL, 'a batch first seen on a reload is named for the active process\'s agent',
+    'lead: list[0].lead || msg.agentId || null',
+    'lead: msg.agentId || null'],
+  [PANEL, 'a later message renames the lead of every batch it lists',
+    '      const batch = room.batches.get(key);',
+    '      const batch = room.batches.get(key); batch.lead = msg.agentId;'],
+  [WORDS_ON_PANEL, 'every helper outside the team is counted as one lead\'s',
+    '    const whose = (m) => m.lead || lead;',
+    '    const whose = () => lead;'],
+  [COUNT, 'a reload names the active process\'s agent as every row\'s lead',
+    '  return { ...row, helpers: helperRows(convoId), idle:',
+    '  return { ...row, helpers: helperRows(convoId).map((r) => ({ ...r, lead: row.agentId })), idle:'],
+
+  // ===== A ROW THE SERVER STOPS LISTING IS NEVER LEFT WORKING OR WAITING =====
+  [PANEL, 'a row the server dropped keeps the state it last had',
+    "byId.get(r.toolUseId) || (unfinished(r) ? { ...r, state: 'killed' } : r)",
+    'byId.get(r.toolUseId) || r'],
+  [PANEL, 'a batch a message leaves out keeps its rows as they were',
+    '    for (const [key, batch] of room.batches) batch.rows = kept(batch.rows, groups.get(key) || []);',
+    '    for (const [key, list] of groups) room.batches.get(key).rows = kept(room.batches.get(key).rows, list);'],
+
+  // ===== A TEAMMATE HELPER IS FOUND BY ITS AGENT NAME =====
+  [CARD, 'a helper\'s type is looked up by agent id alone',
+    '(agents.find(a => a && a.name === h.agentType) || agents.find(a => a && a.id === h.agentType))',
+    'agents.find(a => a && a.id === h.agentType)'],
+  [CARD, 'a helper\'s type is looked up by display name in place of agent name',
+    'agents.find(a => a && a.name === h.agentType) ||',
+    'agents.find(a => a && a.displayName === h.agentType) ||'],
+
+  // ===== A ROW'S FILE IS ITS LINE'S LATEST WRITE =====
+  [COUNT, 'a row\'s file is read from the line\'s last tool call alone',
+    '  const wrote = calls.filter((b) => WRITE_TOOLS.includes(b.name) && pathOf(b)).pop();',
+    '  const wrote = [call].filter((b) => WRITE_TOOLS.includes(b.name) && pathOf(b)).pop();'],
+
+  // ===== A PANEL STAYS UNDER THE MESSAGE THAT STARTED ITS BATCH =====
+  [PANEL, 'a panel drawn again ignores the message recorded for it',
+    '    let at = (anchor && recordedAt(convoId, messages, anchor))',
+    '    let at = (false && recordedAt(convoId, messages, anchor))'],
+  [PANEL, 'a batch started while its lead writes records the message before that one',
+    'next: !!getConvoState(convoId).streamingRawText',
+    'next: false'],
+
+  // ===== THE CLOCK AND THE PEOPLE ICON =====
+  [CLOCK_COLOR, 'the clock is ruled at --text-2 in place of --text-2-strong',
+    '.room-clock { width: 14px; height: 14px; flex-shrink: 0; color: var(--text-2-strong); }',
+    '.room-clock { width: 14px; height: 14px; flex-shrink: 0; color: var(--text-2); }'],
+  [PANEL, 'a waiting row draws no clock',
+    "    if (row.state === 'waiting' && !row.capped) state.prepend(clock());",
+    ''],
+  [CARD, 'the Allow card keeps the risk icon in place of the people icon',
+    "  if (allowCard) card.querySelector('.permission-header > .permission-icon').replaceWith(RundockRoomPanel.people());",
+    ''],
+
+  // ===== THE PAGE AS SHIPPED LOADS THE PANEL AND REACHES THE TREE RULE =====
+  [SHIPPED, 'index.html no longer loads room-panel.js', '<script src="/room-panel.js"></script>', ''],
+  [SHIPPED, 'index.html no longer loads room-words.js', '<script src="/room-words.js"></script>', ''],
+  [SHIPPED, 'index.html no longer links room-panel.css', '<link rel="stylesheet" href="/styles/components/room-panel.css">', ''],
+  [TREE_RULE, 'run-detail.js keeps the tree rule to itself', '  treePathOf,', ''],
+  [PANEL_SHIPPED, 'in the shipped page a finished row\'s file is linked whatever its path',
+    "    if (typeof treePathOf !== 'function' || !treePathOf(row.file)) {",
+    '    if (!row.file) {'],
 ];
 
 const REPORTER = ['--test-reporter', 'spec'];
