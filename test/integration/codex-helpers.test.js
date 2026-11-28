@@ -157,6 +157,34 @@ test('a Codex helper whose thread reports no token usage has null tokens, never 
   await turnDone(convo, since);
 });
 
+test('a Codex batch is kept once, after Fern\'s message that started it and before her next, with its rows as they ended', async () => {
+  assert.strictEqual(typeof helpers().turnStored, 'function', 'helpers.js exports turnStored');
+  const convo = open('cxrecord');
+  const gate = hold('record');
+  h.writeCodexScenario([
+    { match: { promptIncludes: 'RECORD-ONE' }, text: 'Fern started two.', helpers: [{ nickname: 'rates', text: 'Rates are flat.' }, { nickname: 'deck', untilFile: gate, text: 'Deck drafted.' }] },
+    { match: { promptIncludes: 'RECORD-TWO' }, text: 'Fern carries on.' },
+  ]);
+  const since = say(convo, 'RECORD-ONE please');
+  await turnDone(convo, since);
+  const records = () => (h.internal.loadTranscript(convo) || []).filter((t) => t.type === 'helpers');
+  await h.delay(200);
+  assert.deepStrictEqual(records(), [], 'deck still runs');
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'deck') === 'completed', 'the deck row, completed');
+  assert.ok(await h.waitUntil(() => records().length > 0, { timeout: 5000 }), 'the batch was kept');
+  await turnDone(convo, say(convo, 'RECORD-TWO please'));
+  const order = (h.internal.loadTranscript(convo) || []).map((t) => (t.type === 'helpers' ? 'record' : t.text));
+  assert.deepStrictEqual(order.slice(-4), ['Fern started two.', 'record', 'RECORD-TWO please', 'Fern carries on.']);
+  const [record] = records();
+  assert.deepStrictEqual([record.agent, record.runtime], ['fern', 'codex']);
+  // How many ran at once depends on how the stub's two turns interleave.
+  assert.ok([1, 2].includes(record.most), `the batch's most at once: ${record.most}`);
+  assert.deepStrictEqual(record.rows.map((r) => [r.agent, r.kind, r.state, r.report, r.tokens]).sort(), [['deck', 'codex', 'completed', 'Deck drafted.', 990], ['rates', 'codex', 'completed', 'Rates are flat.', 990]]);
+  await h.delay(200);
+  assert.strictEqual(records().length, 1, 'once');
+});
+
 test('a helper still running when Fern\'s turn ends keeps its row and count, and gets its end state later', async () => {
   const convo = open('cxlate');
   const gate = hold('late');

@@ -1429,6 +1429,102 @@ test('with helpers on, the lead\'s tool_result for another tool sets nothing, an
   assert.strictEqual(row.report, null, 'the helper reported nothing');
 });
 
+// ---------------------------------------------------------------------------
+// The record: each batch kept once, where its panel sat
+// ---------------------------------------------------------------------------
+
+// The transcript as the order of what it stores: each record by its batch,
+// each turn by its words without the tool summary in front of them.
+const { stripToolSummaryPrefix } = require('../../lib/store/transcripts.js');
+const storedOrder = (convo) => (h.internal.loadTranscript(convo) || [])
+  .map((t) => (t.type === 'helpers' ? `helpers:${t.batch}` : `${t.role}:${stripToolSummaryPrefix(t.text || '').trim()}`));
+const recordsOf = (convo) => (h.internal.loadTranscript(convo) || []).filter((t) => t.type === 'helpers');
+
+test('with helpers on, a foreground batch is kept once, directly after the lead\'s message that started it', async () => {
+  names('transcriptMark', 'turnStored');
+  const convo = open('record-fore');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  h.writeScenario([{
+    match: { agent: 'wren', promptIncludes: 'two that report back' }, helpers: true,
+    reports: { [calls[0].id]: 'Explored.', [calls[1].id]: 'Planned.' },
+    turn: [{ text: 'Both reported back.' }, ...calls.map((c) => ({ agentTool: c.input, id: c.id }))],
+  }, { match: { agent: 'wren', promptIncludes: 'and then' }, turn: [{ text: 'Next part.' }] }]);
+  await requestDone(convo, say(convo, 'two that report back'));
+  await turnDone(convo, say(convo, 'and then'));
+  assert.deepStrictEqual(storedOrder(convo), ['user:two that report back', 'agent:Both reported back.', `helpers:${calls[0].id}`, 'user:and then', 'agent:Next part.']);
+  const [record] = recordsOf(convo);
+  assert.deepStrictEqual([record.role, record.agent, record.text, record.runtime, record.most], ['system', 'wren', '', 'claude', 2]);
+  // Rows join in the order their calls are answered, which the runtime does
+  // not fix, so they are compared by agent.
+  assert.deepStrictEqual(record.rows.map((r) => [r.agent, r.kind, r.state, r.report]).sort(), [['Explore', 'builtin', 'completed', 'Explored.'], ['Plan', 'builtin', 'completed', 'Planned.']]);
+});
+
+test('with helpers on, a background batch whose lead is woken twice is kept after its starting message and before both later replies', async () => {
+  names('transcriptMark', 'turnStored');
+  const convo = open('record-back');
+  const calls = [agentCall('Explore', { background: true }), agentCall('Explore', { background: true })];
+  h.writeScenario([helpersRule('two in the background, two wakes', calls, {
+    reports: { [calls[0].id]: 'First found.', [calls[1].id]: 'Second found.' },
+    then: [{ untilFile: wakeFile('back-1'), turn: [{ text: 'One reported.' }] }, { untilFile: wakeFile('back-2'), turn: [{ text: 'Both reported.' }] }],
+  })]);
+  const since = say(convo, 'two in the background, two wakes');
+  await nthResult(convo, since, 1);
+  finishHelper(calls[0].id);
+  wake('back-1');
+  await nthResult(convo, since, 2);
+  finishHelper(calls[1].id);
+  await rowsWhen(convo, since, (r) => r.length === 2 && r.every((x) => x.state === 'completed'), 'both ended');
+  wake('back-2');
+  await requestDone(convo, since);
+  assert.deepStrictEqual(storedOrder(convo), ['user:two in the background, two wakes', 'agent:Starting these.', `helpers:${calls[0].id}`, 'agent:One reported.', 'agent:Both reported.']);
+  assert.deepStrictEqual(recordsOf(convo)[0].rows.map((r) => r.report).sort(), ['First found.', 'Second found.']);
+});
+
+test('with helpers on, a lead that closes mid-batch leaves one record, its rows as they ended', async () => {
+  names('transcriptMark', 'turnStored');
+  const convo = open('record-close');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  h.writeScenario([helpersRule('two then a crash', calls, { reports: { [calls[0].id]: 'Got there.' } })]);
+  const since = say(convo, 'two then a crash');
+  await nthResult(convo, since, 1);
+  finishHelper(calls[0].id);
+  await rowsWhen(convo, since, (r) => rowOf(r, calls[0]) && rowOf(r, calls[0]).report === 'Got there.', 'the first reported');
+  const pid = entryOf(convo).process.pid;
+  entryOf(convo).process.kill('SIGKILL');
+  assert.ok(await h.waitForPidExit(pid), 'the lead ended');
+  assert.ok(await h.waitUntil(() => recordsOf(convo).length > 0, { timeout: 10000 }), 'the batch was kept');
+  await h.delay(200);
+  assert.deepStrictEqual(recordsOf(convo).map((r) => r.rows.map((x) => [x.state, x.report])), [[['completed', 'Got there.'], ['killed', null]]]);
+  const order = storedOrder(convo);
+  assert.strictEqual(order[order.indexOf('agent:Starting these.') + 1], `helpers:${calls[0].id}`, `after the lead's message: ${JSON.stringify(order)}`);
+});
+
+test('with helpers on, two batches in one request are two records, each after its own message', async () => {
+  names('transcriptMark', 'turnStored');
+  const convo = open('record-two');
+  const first = agentCall('Explore', { background: true });
+  const second = { id: `toolu_stream_second_${++seq}` };
+  const taskOf = (id) => `task_${id}`;
+  h.writeScenario([helpersRule('two batches one request', [first], {
+    reports: { [first.id]: 'First batch done.' },
+    turn: [{ text: 'First batch.' }, { agentTool: first.input, id: first.id }],
+    then: [
+      { untilFile: wakeFile('two-b'), lines: [fx.taskStarted({ taskId: taskOf(second.id), toolUseId: second.id, description: 'More', subagentType: 'Plan' })], turn: [{ text: 'Second batch.' }] },
+      { untilFile: wakeFile('two-c'), lines: [fx.taskNotification({ taskId: taskOf(second.id), toolUseId: second.id }), fx.leadToolResult(second.id, 'Second batch done.')], turn: [{ text: 'All in.' }] },
+    ],
+  })]);
+  const since = say(convo, 'two batches one request');
+  await nthResult(convo, since, 1);
+  wake('two-b');
+  await nthResult(convo, since, 2);
+  finishHelper(first.id);
+  await rowsWhen(convo, since, (r) => rowOf(r, first) && rowOf(r, first).state === 'completed', 'the first batch ended');
+  wake('two-c');
+  await requestDone(convo, since);
+  assert.deepStrictEqual(storedOrder(convo), ['user:two batches one request', 'agent:First batch.', `helpers:${first.id}`, 'agent:Second batch.', `helpers:${second.id}`, 'agent:All in.']);
+  assert.deepStrictEqual(recordsOf(convo).map((r) => r.rows[0].report), ['First batch done.', 'Second batch done.']);
+});
+
 // Saves a routine on Wren's file, so it runs last.
 test('with helpers on, a routine run sets no depth limit and keeps the workspace\'s own list, where a conversation spawn sets the limit', async () => {
   assert.strictEqual(h.internal.getSpawnEnv(h.freshConvoId('spawn-env'), 'wren').CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH, '1', 'a conversation spawn has the limit');

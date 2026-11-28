@@ -729,3 +729,32 @@ describe('drawing an arrival and waking the agent read the same identifier', () 
       'scope return: the same helper, given the one input it has');
   });
 });
+
+// A BATCH OF HELPERS KEPT FOR THE PERSON (lib/store/transcripts.js,
+// appendHelpersRecord) is filed under its lead, beside the lead's own turns.
+describe('a handback never quotes a batch of helpers kept in the transcript', () => {
+  const { createHandbackBuilder } = require(path.join(ROOT, 'lib', 'delegation', 'handback.js'));
+  const { deltaSince } = require(path.join(ROOT, 'lib', 'store', 'transcripts.js'));
+  const AT = '2026-11-20T10:00:00.000Z';
+  const TRANSCRIPT = [
+    { role: 'user', agent: null, text: 'look into it', timestamp: AT },
+    { role: 'agent', agent: 'wren', text: 'Starting two.', timestamp: AT },
+    { role: 'agent', agent: 'ash', text: 'ASH FINDINGS', timestamp: AT },
+    { role: 'system', agent: 'wren', text: 'RECORD WORDS', type: 'helpers', batch: 'b1', runtime: 'claude', most: 2, rows: [], timestamp: AT },
+  ];
+
+  // By design this passes before records existed too: a handback quotes only
+  // untyped agent turns. Its sibling below, "the delta read from the same
+  // transcript leaves the record out and keeps what the lead missed", shares
+  // this transcript and fails there.
+  test('the turns a handback quotes are the lead\'s own words, never the record filed under it', () => {
+    const { transcriptTurnsSince } = createHandbackBuilder({ loadTranscript: () => TRANSCRIPT, stripMarkers: (t) => t, maxChars: 10000 });
+    assert.deepStrictEqual(transcriptTurnsSince('c1', 'wren', AT), ['Starting two.']);
+  });
+
+  test('the delta read from the same transcript leaves the record out and keeps what the lead missed', () => {
+    const d = deltaSince(TRANSCRIPT, 'wren');
+    assert.match(String(d.text), /ASH FINDINGS/);
+    assert.doesNotMatch(String(d.text), /RECORD WORDS/);
+  });
+});
