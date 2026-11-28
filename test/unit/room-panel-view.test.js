@@ -677,3 +677,35 @@ test('a conversation opened again draws its live panel after its last agent mess
   assert.strictEqual(agentMessages()[0].nextElementSibling, panel());
   assert.strictEqual(title(), 'Wren started a helper');
 });
+
+// ── Each batch's lead ──────────────────────────────────────────────────────
+
+test('two leads\' batches in one conversation each keep the lead that started them, in the title, the rate line and the note', () => {
+  const convo = fresh();
+  lead(convo, 'Wren starts two.');
+  changed(convo, [mate('t1', 'ash', { lead: 'wren' }), helper('t2', 'Explore', { lead: 'wren' })], { b1: 2 }, 'wren');
+  lead(convo, 'Ash takes over and starts one.');
+  changed(convo, [mate('t1', 'ash', { lead: 'wren', state: 'completed' }), helper('t2', 'Explore', { lead: 'wren' }),
+    helper('t3', 'Explore', { lead: 'ash', batch: 'b2' })], { b1: 2, b2: 2 }, 'ash');
+  assert.strictEqual(title(panel('b1')), 'Wren started Ash and a helper', 'a later lead never renames a batch');
+  assert.strictEqual(rate(panel('b1')), 'Ash and Wren\'s helper work at the same time, so your plan\'s allowance is used up to three times as fast while they work.');
+  assert.strictEqual(title(panel('b2')), 'Ash started a helper');
+  assert.strictEqual(rate(panel('b2')), 'Ash\'s helper works at the same time as Ash and Wren\'s helper, so your plan\'s allowance is used up to three times as fast while they work.');
+  assert.strictEqual(noteText(), 'Wren\'s helper and Ash\'s helper are still working. Your message goes to Wren.', 'each running helper under its own batch\'s lead');
+});
+
+test('a reload names each batch\'s lead from its rows, not the active process\'s agent, in the title and the Codex notice', () => {
+  const convo = fresh();
+  lead(convo, 'Started.');
+  global.handleActiveProcesses([{
+    conversationId: convo, processId: PID, agentId: 'ash', idle: false, responseText: '', delegation: null,
+    replying: false, most: { b1: 2, 'turn-1': 2 },
+    helpers: [helper('t1', 'Explore', { lead: 'wren' }), codex('f1', 'rates', { lead: 'fern', batch: 'turn-1', firstBatch: true })],
+  }]);
+  assert.strictEqual(title(panel('b1')), 'Wren started a helper');
+  assert.strictEqual(title(panel('turn-1')), 'Fern started a helper');
+  assert.strictEqual(one(panel('turn-1'), '.room-notice', 'the notice').textContent,
+    'Fern started a helper. Codex starts helpers straight away, so this wasn\'t asked first. Stop any you don\'t want.');
+  changed(convo, [helper('t1', 'Explore', { lead: 'wren' }), codex('f1', 'rates', { lead: 'fern', batch: 'turn-1', firstBatch: true })], {}, 'ash');
+  assert.deepStrictEqual([title(panel('b1')), title(panel('turn-1'))], ['Wren started a helper', 'Fern started a helper'], 'a later message naming another agent changes neither');
+});

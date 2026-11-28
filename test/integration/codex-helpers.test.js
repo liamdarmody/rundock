@@ -103,7 +103,7 @@ test('a helper Fern starts is a row on Fern\'s list, named, counted while it run
   assert.match(rest.batch, UUID_RE, 'its batch is Fern\'s turn');
   assert.deepStrictEqual(rest, {
     toolUseId: rest.toolUseId, agent: 'rates', kind: 'codex', role: 'worker', task: null,
-    state: 'running', step: null, file: null, capped: false, batch: rest.batch,
+    state: 'running', step: null, file: null, capped: false, batch: rest.batch, lead: 'fern',
   });
   assert.strictEqual(firstBatch, true, 'the first helper Fern starts in the conversation is her first batch');
   assert.strictEqual(helpers().runningCount(convo), 1, 'a running helper is counted');

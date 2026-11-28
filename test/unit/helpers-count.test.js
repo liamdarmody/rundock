@@ -159,7 +159,7 @@ describe('the count, read from the lead\'s task lines', () => {
     const convo = freshConvo();
     assert.strictEqual(line(convo, fx.taskStarted({ taskId: 'k9', toolUseId: 'toolu_unknown', description: 'Plan it', subagentType: 'Plan' })), true);
     assert.strictEqual(helpers().runningCount(convo), 1);
-    assert.deepStrictEqual(helpers().helperRows(convo)[0], { toolUseId: 'toolu_unknown', agent: 'Plan', kind: 'builtin', task: 'Plan it', state: 'running', step: null, batch: 'toolu_unknown', file: null });
+    assert.deepStrictEqual(helpers().helperRows(convo)[0], { toolUseId: 'toolu_unknown', agent: 'Plan', kind: 'builtin', task: 'Plan it', state: 'running', step: null, batch: 'toolu_unknown', file: null, lead: 'wren' });
   });
 
   test('a task_started naming a teammate gives a teammate row', () => {
@@ -266,7 +266,7 @@ describe('helpers_changed', () => {
     assert.deepStrictEqual(all.map((m) => m.helpers.map((r) => [r.state, r.step])), [[['running', null]], [['running', { type: 'Read', detail: null }]], [['completed', { type: 'Read', detail: null }]]]);
     assert.deepStrictEqual(all[2], {
       type: 'helpers_changed', _conversationId: convo, agentId: 'wren',
-      helpers: [{ toolUseId: 't1', agent: 'Explore', kind: 'builtin', task: 'Look around', state: 'completed', step: { type: 'Read', detail: null }, batch: 't1', file: null }],
+      helpers: [{ toolUseId: 't1', agent: 'Explore', kind: 'builtin', task: 'Look around', state: 'completed', step: { type: 'Read', detail: null }, batch: 't1', file: null, lead: 'wren' }],
       most: { t1: 1 },
     });
   });
@@ -664,5 +664,24 @@ describe('the lead\'s heartbeat while its result is held for its helpers', () =>
     } finally {
       m.HELPERS_ENABLED = true;
     }
+  });
+});
+
+describe('the lead on each row', () => {
+  // A batch's panel names the lead that started it, live and after a reload,
+  // so each row carries that lead: the message's own agent is whoever changed
+  // last, and a reload's row is the active process's agent, which can differ.
+  test('each row names the lead that started it, kept when a later lead starts its own, on helpers_changed and on active_processes', async () => {
+    const m = names('readTaskLine', 'helperRows', 'activeRow');
+    const convo = freshConvo();
+    await allowed(convo, [explore('t1')]);
+    m.readTaskLine(convo, { agentId: 'ash', process: new EventEmitter() },
+      fx.taskStarted({ taskId: 'k2', toolUseId: 'u2', description: 'Check it', subagentType: 'Explore' }));
+    const last = changes(convo).pop();
+    assert.strictEqual(last.agentId, 'ash', 'the message names the lead that changed last');
+    assert.deepStrictEqual(last.helpers.map((r) => [r.toolUseId, r.lead]), [['t1', 'wren'], ['u2', 'ash']]);
+    const row = m.activeRow(convo, { conversationId: convo, agentId: 'sky', idle: false }, null);
+    assert.deepStrictEqual(row.helpers.map((r) => [r.toolUseId, r.lead]), [['t1', 'wren'], ['u2', 'ash']],
+      'a reload names each row\'s lead, whoever the active process is');
   });
 });

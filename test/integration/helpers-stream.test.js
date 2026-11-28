@@ -279,8 +279,8 @@ test('with helpers on, each helper the lead starts reaches the page as a row, fr
   // not fix, so they are compared by id.
   const byId = (rows) => [...rows].sort((a, b) => a.toolUseId.localeCompare(b.toolUseId));
   assert.deepStrictEqual(byId(all[all.length - 1].helpers), byId([
-    { toolUseId: calls[0].id, agent: 'Explore', kind: 'builtin', task: 'Look around the repo', state: 'completed', step: null, batch: calls[0].id, file: null },
-    { toolUseId: calls[1].id, agent: 'Plan', kind: 'builtin', task: calls[1].input.description, state: 'completed', step: null, batch: calls[0].id, file: null },
+    { toolUseId: calls[0].id, agent: 'Explore', kind: 'builtin', task: 'Look around the repo', state: 'completed', step: null, batch: calls[0].id, file: null, lead: 'wren' },
+    { toolUseId: calls[1].id, agent: 'Plan', kind: 'builtin', task: calls[1].input.description, state: 'completed', step: null, batch: calls[0].id, file: null, lead: 'wren' },
   ]));
   assert.strictEqual(helpers().runningCount(convo), 0);
 });
@@ -1121,7 +1121,7 @@ test('with helpers on, active_processes gives a lead whose helpers run its helpe
     const row = msg.processes.find((p) => p.conversationId === convo);
     assert.ok(row, 'the lead is listed');
     assert.strictEqual(row.idle, false);
-    assert.deepStrictEqual(row.helpers, [{ toolUseId: call.id, agent: 'Explore', kind: 'builtin', task: 'Read the notes', state: 'running', step: null, batch: call.id, file: null }]);
+    assert.deepStrictEqual(row.helpers, [{ toolUseId: call.id, agent: 'Explore', kind: 'builtin', task: 'Read the notes', state: 'running', step: null, batch: call.id, file: null, lead: 'wren' }]);
   } finally {
     other.close();
     entry.idle = false;

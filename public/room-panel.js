@@ -19,7 +19,7 @@
 }(typeof self !== 'undefined' ? self : this, function () {
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  // Conversation id to { lead, batches }: each batch's rows, its most at
+  // Conversation id to { batches }: each batch's lead, its rows, its most at
   // once, whoever else ran beside it, and its panel once drawn.
   const rooms = new Map();
 
@@ -27,7 +27,12 @@
   const unfinished = (row) => !row.capped && (row.state === 'running' || row.state === 'waiting');
   const agentOf = (id) => (typeof agents !== 'undefined' ? agents : []).find((a) => a && a.id === id) || null;
   const nameOf = (id) => (agentOf(id) ? agentOf(id).displayName : String(id || ''));
-  const member = (row) => ({ name: row.kind === 'teammate' ? nameOf(row.agent) : null });
+  // A row as the words name it: a teammate by name, any other helper as its
+  // batch's lead's.
+  const member = (row, lead) => ({ name: row.kind === 'teammate' ? nameOf(row.agent) : null, lead: nameOf(lead) });
+  const batchOf = (room, row) => room.batches.get(row.batch || row.toolUseId);
+  // Each running row of the conversation, named under its own batch's lead.
+  const runningIn = (room) => [...room.batches.values()].flatMap((b) => b.rows.filter((r) => r.state === 'running').map((r) => member(r, b.lead)));
   const send = (msg) => { if (typeof ws !== 'undefined' && ws) ws.send(JSON.stringify(msg)); };
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -66,23 +71,28 @@
 
   // A helpers_changed, or a reloaded row of active_processes. Each batch it
   // carries takes its rows and its most at once, which never goes down; a
-  // batch it leaves out keeps what it had.
+  // batch it leaves out keeps what it had. A batch's lead is set the first
+  // time it is seen, from the lead its rows name, and nothing later changes
+  // it: the message's own agent can be another lead, or on a reload the
+  // agent whose process is active.
   function changed(convoId, msg) {
-    const room = rooms.get(convoId) || { lead: null, batches: new Map() };
+    const room = rooms.get(convoId) || { batches: new Map() };
     rooms.set(convoId, room);
-    if (msg.agentId) room.lead = msg.agentId;
     const rows = Array.isArray(msg.helpers) ? msg.helpers : [];
     const groups = new Map();
     for (const row of rows) groups.set(row.batch || row.toolUseId, (groups.get(row.batch || row.toolUseId) || []).concat(row));
     for (const [key, list] of groups) {
-      const batch = room.batches.get(key) || { rows: [], most: 0, others: new Map(), el: null };
+      if (!room.batches.has(key)) room.batches.set(key, { lead: list[0].lead || msg.agentId || null, rows: [], most: 0, others: new Map(), el: null });
+    }
+    for (const [key, list] of groups) {
+      const batch = room.batches.get(key);
       batch.rows = list;
       batch.most = Math.max(batch.most, Number(msg.most && msg.most[key]) || 0);
-      // Whoever else runs while this batch runs, named by a batch of one.
+      // Whoever else runs while this batch runs, named by a batch of one,
+      // each under its own batch's lead.
       if (list.some((r) => r.state === 'running')) {
-        for (const r of rows) if (!list.includes(r) && r.state === 'running') batch.others.set(r.toolUseId, r);
+        for (const r of rows) if (!list.includes(r) && r.state === 'running') batch.others.set(r.toolUseId, member(r, batchOf(room, r).lead));
       }
-      room.batches.set(key, batch);
     }
     draw(convoId);
   }
@@ -95,7 +105,7 @@
     if (room && messages && typeof activeConversation !== 'undefined' && activeConversation && activeConversation.id === convoId) {
       for (const [key, batch] of room.batches) {
         if (!batch.el || !batch.el.isConnected) batch.el = place(convoId, messages, key);
-        fill(convoId, room, batch);
+        fill(convoId, batch);
       }
     }
     note(convoId);
@@ -121,17 +131,19 @@
     return panel;
   }
 
-  function fill(convoId, room, batch) {
+  // The batch's title, rate line and Codex notice all name the lead that
+  // started it.
+  function fill(convoId, batch) {
     const W = words();
-    const lead = nameOf(room.lead);
+    const lead = nameOf(batch.lead);
     const { rows, el: panel } = batch;
     const head = panel.querySelector('.room-head');
     setText(head.querySelector('.room-title'), W.title(lead, rows.filter((r) => r.kind === 'teammate').map((r) => nameOf(r.agent)), rows.filter((r) => r.kind !== 'teammate').length));
     const stopAll = head.querySelector('.room-stop-all');
     if (rows.some(unfinished) && !stopAll) head.append(button('room-stop-all', 'Stop all', () => send({ type: 'cancel', conversationId: convoId })));
     if (!rows.some(unfinished) && stopAll) stopAll.remove();
-    const others = W.names(lead, [...batch.others.values()].map(member));
-    setText(panel.querySelector('.room-rate'), W.rateLine(lead, rows.filter((r) => !r.capped).map(member), batch.most + 1, others));
+    const others = W.names(lead, [...batch.others.values()]);
+    setText(panel.querySelector('.room-rate'), W.rateLine(lead, rows.filter((r) => !r.capped).map((r) => member(r, batch.lead)), batch.most + 1, others));
     const notice = panel.querySelector('.room-notice');
     setText(notice, rows.some((r) => r.firstBatch) ? W.codexNotice(lead, rows.length) : '');
     notice.hidden = !notice.textContent;
@@ -208,9 +220,9 @@
     if (!box) return;
     const room = rooms.get(convoId);
     const state = getConvoState(convoId);
-    const running = room && !state.isProcessing ? [...room.batches.values()].flatMap((b) => b.rows).filter((r) => r.state === 'running') : [];
+    const running = room && !state.isProcessing ? runningIn(room) : [];
     const to = nameOf(state.activeAgentId || activeConversation.agentId);
-    setText(box, running.length ? words().noteWords(nameOf(room.lead), to, running.map(member)) : '');
+    setText(box, running.length ? words().noteWords(to, to, running) : '');
     box.hidden = !running.length;
   }
 
@@ -221,7 +233,7 @@
   // Who runs in a conversation now, as a rate line names them.
   function running(convoId) {
     const room = rooms.get(convoId);
-    return room ? [...room.batches.values()].flatMap((b) => b.rows).filter((r) => r.state === 'running').map(member) : [];
+    return room ? runningIn(room) : [];
   }
 
   return { changed, draw, note, bolt, avatar, running };

@@ -23,14 +23,19 @@
 
   // Members in the order they started, each { name } for a teammate or
   // { name: null } for a helper outside the team: teammates by name, the rest
-  // counted as the lead's, where the first of them started.
+  // counted as their lead's, where the first of them started. A member's own
+  // `lead` names whose helper it is; one without takes `lead`.
   function names(lead, members) {
-    const others = members.filter((m) => !m.name).length;
+    const whose = (m) => m.lead || lead;
     const out = [];
-    let counted = false;
+    const counted = new Set();
     for (const m of members) {
       if (m.name) out.push(m.name);
-      else if (!counted) { out.push(others === 1 ? `${lead}'s helper` : `${lead}'s ${others} helpers`); counted = true; }
+      else if (!counted.has(whose(m))) {
+        const others = members.filter((o) => !o.name && whose(o) === whose(m)).length;
+        out.push(others === 1 ? `${whose(m)}'s helper` : `${whose(m)}'s ${others} helpers`);
+        counted.add(whose(m));
+      }
     }
     return out;
   }
