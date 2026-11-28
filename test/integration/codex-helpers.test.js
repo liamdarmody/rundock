@@ -129,6 +129,34 @@ test('a helper whose own turn fails ends failed and stops being counted', async 
   await turnDone(convo, since);
 });
 
+test('a Codex helper\'s ended row carries its last agent message as its report, its turn\'s time and its thread\'s token total', async () => {
+  const convo = open('cxleaves');
+  const report = 'Rates are flat.\n\n**bold** and <b>markup</b>';
+  h.writeCodexScenario([{
+    match: { promptIncludes: 'LEAVES-ONE' }, text: 'Fern waited.', awaitHelpers: true,
+    helpers: [{ nickname: 'rates', text: report, usage: { inputTokens: 8000, outputTokens: 200 } }],
+  }]);
+  const since = say(convo, 'LEAVES-ONE please');
+  const { msg } = await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed', 'the rates row, completed');
+  const row = rowNamed(msg, 'rates');
+  assert.deepStrictEqual([row.report, row.durationMs, row.tokens], [report, 100, 8200]);
+  await turnDone(convo, since);
+});
+
+test('a Codex helper whose thread reports no token usage has null tokens, never 0', async () => {
+  const convo = open('cxnousage');
+  h.writeCodexScenario([{
+    match: { promptIncludes: 'NOUSAGE-ONE' }, text: 'Fern waited.', awaitHelpers: true,
+    helpers: [{ nickname: 'deck', text: 'Deck drafted.', usage: false }],
+  }]);
+  const since = say(convo, 'NOUSAGE-ONE please');
+  const { msg } = await rowsWhere(convo, since, (rows) => stateOf(rows, 'deck') === 'completed', 'the deck row, completed');
+  const row = rowNamed(msg, 'deck');
+  assert.deepStrictEqual([row.report, row.tokens], ['Deck drafted.', null]);
+  assert.strictEqual(row.durationMs, 100, 'its time is still its turn\'s');
+  await turnDone(convo, since);
+});
+
 test('a helper still running when Fern\'s turn ends keeps its row and count, and gets its end state later', async () => {
   const convo = open('cxlate');
   const gate = hold('late');

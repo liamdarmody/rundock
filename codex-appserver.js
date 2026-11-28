@@ -985,6 +985,7 @@ class CodexAppServer extends EventEmitter {
       threadId: item.agentThreadId, leadThreadId: state.threadId, leadTurnId: state.turnId,
       name: info.name || lastPart(item.agentPath) || item.agentThreadId, role: info.role || null,
       state: info.ended || 'running', turnId: info.turnId || null, step: null, file: null, capped: false, notify: state.helpers,
+      report: null, tokens: null, durationMs: null,
     };
     this._helperThreads.set(rec.threadId, rec);
     this._tellHelper(rec, 'start');
@@ -992,8 +993,10 @@ class CodexAppServer extends EventEmitter {
   }
 
   // A notification on a thread with no active turn of ours. A recorded
-  // helper's turn, items and end are its own; its text, usage and errors go
-  // nowhere. True when the notification was a helper's.
+  // helper's turn, items and end are its own, and so are what it leaves: its
+  // last completed agent message (its report), its thread's token total and
+  // its turn's time. Its streamed text and errors go nowhere. True when the
+  // notification was a helper's.
   _onOtherThread(method, params) {
     const rec = this._helperThreads.get(params.threadId);
     const turnId = params.turn && params.turn.id != null ? params.turn.id : null;
@@ -1012,13 +1015,18 @@ class CodexAppServer extends EventEmitter {
       if (rec.state !== 'running') { rec.state = 'running'; this._tellHelper(rec, 'start'); }
       this._tellHelper(rec, 'turn');
     } else if ((method === 'item/started' || method === 'item/completed') && params.item) {
+      if (method === 'item/completed' && params.item.type === 'agentMessage' && typeof params.item.text === 'string') rec.report = params.item.text;
       const before = JSON.stringify([rec.step, rec.file]);
       rec.step = helperStep(params.item);
       const paths = params.item.type === 'fileChange' && Array.isArray(params.item.changes) ? params.item.changes : [];
       if (method === 'item/completed' && paths.length) rec.file = paths[paths.length - 1].path;
       if (JSON.stringify([rec.step, rec.file]) !== before) this._tellHelper(rec, 'update');
+    } else if (method === 'thread/tokenUsage/updated') {
+      const total = params.tokenUsage && params.tokenUsage.total && params.tokenUsage.total.totalTokens;
+      if (isTokenCount(total)) rec.tokens = total;
     } else if (method === 'turn/completed' && rec.state === 'running') {
       rec.state = endState((params.turn || {}).status);
+      rec.durationMs = (params.turn || {}).durationMs;
       this._tellHelper(rec, 'end');
     }
     return true;

@@ -104,6 +104,8 @@
 //                     {"type":"webSearch","query":"q"}],
 //           "approval": {...},               // as the rule's, on the helper's turn
 //           "text": "...", "usage": {...}, "status": "completed",  // or failed
+//                                            // "usage": false sends no
+//                                            // thread/tokenUsage/updated
 //           "delayMs": 0, "untilFile": "...", "holdForInterrupt": true,
 //           "afterLead": true,               // its turn starts only once the
 //                                            // lead's turn has ended
@@ -331,7 +333,7 @@ function runAppServer() {
     send(asfx.itemStartedAgentMessage(threadId, turnId, itemId));
     send(asfx.agentMessageDelta(threadId, turnId, itemId, h.text || 'HELPER-TEXT'));
     send(asfx.itemCompletedAgentMessage(threadId, turnId, itemId, h.text || 'HELPER-TEXT'));
-    send(asfx.tokenUsageUpdated(threadId, turnId, h.usage || { inputTokens: 900, outputTokens: 90 }));
+    if (h.usage !== false) send(asfx.tokenUsageUpdated(threadId, turnId, h.usage || { inputTokens: 900, outputTokens: 90 }));
     finishTurn(ht, h.status || 'completed', h.status === 'failed' ? { message: 'helper failed' } : null);
   }
 

@@ -209,6 +209,23 @@ describe('a lead turn with the helpers option', () => {
     assert.deepStrictEqual(told.filter((t) => t.kind === 'end').map((t) => [t.threadId, t.state]), [['h1', 'completed'], ['h2', 'failed'], ['h3', 'killed']]);
   });
 
+  test("a helper's record keeps its last completed agent message, its thread's last token total and its turn's time, and none reaches the lead", async () => {
+    const c = newClient();
+    const ends = [];
+    const sub = c.server.startTurn(LEAD, 'start some helpers', { helpers: (kind, rec) => { if (kind === 'end') ends.push({ report: rec.report, tokens: rec.tokens, durationMs: rec.durationMs }); } });
+    const events = [];
+    sub.on('event', (e) => events.push(e));
+    await sub.started;
+    feed(c.server, ...activity('h1'), P.turnStarted('h1', 'turn-h1'));
+    feed(c.server, P.itemCompletedAgentMessage('h1', 'turn-h1', 'm1', 'A first draft.'));
+    feed(c.server, P.tokenUsageUpdated('h1', 'turn-h1', { inputTokens: 300, outputTokens: 20 }));
+    feed(c.server, P.itemCompletedAgentMessage('h1', 'turn-h1', 'm2', 'The rates are flat.'));
+    feed(c.server, P.tokenUsageUpdated('h1', 'turn-h1', { inputTokens: 8000, outputTokens: 200 }));
+    feed(c.server, P.turnCompleted('h1', 'turn-h1', 'completed'));
+    assert.deepStrictEqual(ends, [{ report: 'The rates are flat.', tokens: 8200, durationMs: 100 }]);
+    assert.deepStrictEqual(events, [], 'nothing of the helper\'s reached the lead\'s turn');
+  });
+
   test('an interrupted activity item on the lead reads as the helper killed, once', async () => {
     const c = newClient();
     const { told } = await leadTurn(c);
