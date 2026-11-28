@@ -185,6 +185,39 @@ test('a Codex batch is kept once, after Fern\'s message that started it and befo
   assert.strictEqual(records().length, 1, 'once');
 });
 
+test('with helpers off, a Fern turn with a helper keeps no row, report, time, tokens or record, and the transcript, the history and the delta are as they were', async () => {
+  // By design this passes on a server that keeps no record too. Its sibling,
+  // "a Codex batch is kept once, after Fern's message that started it and
+  // before her next, with its rows as they ended", shares its setup and fails
+  // there.
+  const { deltaSince } = require('../../lib/store/transcripts.js');
+  const entry = ({ timestamp, ...rest }) => rest;
+  const convo = open('cxrecordoff');
+  helpers().HELPERS_ENABLED = false;
+  try {
+    h.writeCodexScenario([{ match: { promptIncludes: 'RECORDOFF-ONE' }, text: 'Fern started one.', awaitHelpers: true, helpers: [{ nickname: 'rates', text: 'Rates are flat.', usage: { inputTokens: 8000, outputTokens: 200 } }] }]);
+    const since = say(convo, 'RECORDOFF-ONE please');
+    await turnDone(convo, since);
+    await h.delay(300);
+    assert.deepStrictEqual([changes(convo, since), helpers().helperRows(convo)], [[], []], 'no row');
+    const stored = h.internal.loadTranscript(convo);
+    assert.deepStrictEqual(stored.map(entry), [
+      { role: 'user', agent: 'user', text: 'RECORDOFF-ONE please' },
+      { role: 'agent', agent: 'fern', text: 'Fern started one.' },
+    ], 'the transcript as it was');
+    const asked = client.messages.length;
+    client.send({ type: 'get_session_history', conversationId: convo, sessionIds: [], limit: 200 });
+    const { msg } = await client.waitFor((m) => m.type === 'session_history' && m.conversationId === convo, { since: asked, label: 'the history' });
+    assert.deepStrictEqual(msg.messages.map(entry), [
+      { role: 'user', content: 'RECORDOFF-ONE please', agentId: null },
+      { role: 'assistant', content: 'Fern started one.', agentId: 'fern' },
+    ], 'the history as it was');
+    assert.deepStrictEqual(deltaSince(stored, 'ash', undefined, [], null, true), { text: 'USER: RECORDOFF-ONE please\n\nFERN: Fern started one.', truncated: 0, clipped: 0 }, 'what an arriving agent is told as it was');
+  } finally {
+    helpers().HELPERS_ENABLED = true;
+  }
+});
+
 test('a helper still running when Fern\'s turn ends keeps its row and count, and gets its end state later', async () => {
   const convo = open('cxlate');
   const gate = hold('late');
