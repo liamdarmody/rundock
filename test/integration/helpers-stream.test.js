@@ -278,9 +278,13 @@ test('with helpers on, each helper the lead starts reaches the page as a row, fr
   // Rows join in the order their calls are answered, which the runtime does
   // not fix, so they are compared by id.
   const byId = (rows) => [...rows].sort((a, b) => a.toolUseId.localeCompare(b.toolUseId));
-  assert.deepStrictEqual(byId(all[all.length - 1].helpers), byId([
-    { toolUseId: calls[0].id, agent: 'Explore', kind: 'builtin', task: 'Look around the repo', state: 'completed', step: null, batch: calls[0].id, file: null, lead: 'wren' },
-    { toolUseId: calls[1].id, agent: 'Plan', kind: 'builtin', task: calls[1].input.description, state: 'completed', step: null, batch: calls[0].id, file: null, lead: 'wren' },
+  // An ended row also carries what its helper left: no report and no count
+  // here, and a time from the server's clock, which no test can fix.
+  const final = byId(all[all.length - 1].helpers);
+  for (const r of final) assert.ok(Number.isSafeInteger(r.durationMs) && r.durationMs >= 0, `a time: ${r.durationMs}`);
+  assert.deepStrictEqual(final.map(({ durationMs, ...r }) => r), byId([
+    { toolUseId: calls[0].id, agent: 'Explore', kind: 'builtin', task: 'Look around the repo', state: 'completed', step: null, batch: calls[0].id, file: null, lead: 'wren', report: null, tokens: null },
+    { toolUseId: calls[1].id, agent: 'Plan', kind: 'builtin', task: calls[1].input.description, state: 'completed', step: null, batch: calls[0].id, file: null, lead: 'wren', report: null, tokens: null },
   ]));
   assert.strictEqual(helpers().runningCount(convo), 0);
 });
@@ -1309,6 +1313,120 @@ test('with helpers on, a running helper\'s Agent call, as Claude Code sends a su
   wake('depth-hook');
   await requestDone(convo, since);
   assert.strictEqual(m.runningCount(convo), 0);
+});
+
+// ---------------------------------------------------------------------------
+// What each helper leaves: its report, its time and its tokens
+// ---------------------------------------------------------------------------
+
+// The last rows the page was sent once the lead's turn has ended. A helper
+// that finishes at once ends, and reports, before the turn's result.
+async function rowsAfterTurn(convo, since) {
+  await turnDone(convo, since);
+  const all = helpersChanged(convo, since);
+  assert.ok(all.length, 'helpers_changed was sent');
+  return all[all.length - 1].helpers;
+}
+const REPORT = 'Three notes cover it.\n\n**bold**, [a](javascript:alert(1)) and <img src=x onerror=alert(1)>';
+
+test('with helpers on, a foreground helper\'s report is the lead\'s tool_result for its call, with the time and tokens its notification counted', async () => {
+  names('readLeadResult');
+  const convo = open('leaves-fore');
+  const call = agentCall('Explore');
+  h.writeScenario([{
+    match: { agent: 'wren', promptIncludes: 'one explorer reports' }, helpers: true,
+    reports: { [call.id]: REPORT }, usage: { [call.id]: { total_tokens: 12410, tool_uses: 3, duration_ms: 70000 } },
+    turn: [{ text: 'Starting it.' }, { agentTool: call.input, id: call.id }],
+  }]);
+  const since = say(convo, 'one explorer reports');
+  const row = rowOf(await rowsAfterTurn(convo, since), call);
+  assert.deepStrictEqual([row.state, row.report, row.durationMs, row.tokens], ['completed', REPORT, 70000, 12410]);
+});
+
+test('with helpers on, a report in two text blocks is their text joined by a blank line', async () => {
+  names('readLeadResult');
+  const convo = open('leaves-blocks');
+  const call = agentCall('Explore');
+  h.writeScenario([{
+    match: { agent: 'wren', promptIncludes: 'two block report' }, helpers: true,
+    reports: { [call.id]: [{ type: 'text', text: 'First part.' }, { type: 'image', source: {} }, { type: 'text', text: 'Second part.' }] },
+    turn: [{ agentTool: call.input, id: call.id }],
+  }]);
+  const since = say(convo, 'two block report');
+  assert.strictEqual(rowOf(await rowsAfterTurn(convo, since), call).report, 'First part.\n\nSecond part.');
+});
+
+test('with helpers on, a background helper\'s report is its notification\'s summary, never the launch words its tool_result carried', async () => {
+  names('readLeadResult');
+  const convo = open('leaves-back');
+  const call = agentCall('Explore', { background: true });
+  h.writeScenario([helpersRule('one explorer in the background', [call], {
+    reports: { [call.id]: 'Found it in the second file.' }, usage: { [call.id]: { total_tokens: 8800, tool_uses: 2, duration_ms: 42000 } },
+  })]);
+  const since = say(convo, 'one explorer in the background');
+  await nthResult(convo, since, 1);
+  assert.ok(client.messages.slice(since).some((m) => m.type === 'user' && m._conversationId === convo
+    && JSON.stringify(m.message).includes('Async agent launched')), 'the launch words reached the lead');
+  finishHelper(call.id);
+  const row = rowOf(await rowsWhen(convo, since, (r) => rowOf(r, call) && rowOf(r, call).state === 'completed', 'the helper ended'), call);
+  assert.deepStrictEqual([row.report, row.durationMs, row.tokens], ['Found it in the second file.', 42000, 8800]);
+});
+
+test('with helpers on, a row with no report and no counts has a null report and null tokens, never 0', async () => {
+  names('readLeadResult');
+  const convo = open('leaves-none');
+  const call = agentCall('Plan');
+  h.writeScenario([{ match: { agent: 'wren', promptIncludes: 'a planner with nothing' }, helpers: true, turn: [{ agentTool: call.input, id: call.id }] }]);
+  const since = say(convo, 'a planner with nothing');
+  const row = rowOf(await rowsAfterTurn(convo, since), call);
+  assert.strictEqual(row.state, 'completed');
+  assert.deepStrictEqual([row.report, row.tokens], [null, null]);
+});
+
+test('with helpers on, a notification with no usage takes the time and tokens of the helper\'s last task_progress', async () => {
+  names('readLeadResult');
+  const convo = open('leaves-progress');
+  const call = agentCall('Explore');
+  const progress = (n) => fx.taskProgress({ taskId: `task_${call.id}`, toolUseId: call.id, usage: { total_tokens: n, tool_uses: 1, duration_ms: n * 10 } });
+  h.writeScenario([helpersRule('an explorer with progress', [call], { then: [{ lines: [progress(400), progress(512)] }] })]);
+  const since = say(convo, 'an explorer with progress');
+  assert.ok(await h.waitUntil(() => client.messages.slice(since).filter((m) => m.subtype === 'task_progress' && m._conversationId === convo).length >= 2,
+    { timeout: 20000 }), 'both progress lines arrived');
+  finishHelper(call.id);
+  const row = rowOf(await rowsWhen(convo, since, (r) => rowOf(r, call) && rowOf(r, call).state === 'completed', 'the helper ended'), call);
+  assert.deepStrictEqual([row.durationMs, row.tokens], [5120, 512]);
+});
+
+test('with helpers on, a helper whose runtime counted no time is timed by the server\'s clock, from its start to its end', async () => {
+  names('readLeadResult');
+  const convo = open('leaves-clock');
+  const call = agentCall('Explore');
+  h.writeScenario([helpersRule('an explorer on the clock', [call])]);
+  const since = say(convo, 'an explorer on the clock');
+  await rowsWhen(convo, since, (r) => rowOf(r, call), 'the helper started');
+  const started = Date.now();
+  await h.delay(400);
+  finishHelper(call.id);
+  const row = rowOf(await rowsWhen(convo, since, (r) => rowOf(r, call) && rowOf(r, call).state === 'completed', 'the helper ended'), call);
+  const most = Date.now() - started + 1000;
+  assert.ok(Number.isSafeInteger(row.durationMs) && row.durationMs >= 380 && row.durationMs <= most, `timed ${row.durationMs} ms, at least 380 and at most ${most}`);
+  assert.strictEqual(row.tokens, null, 'and no tokens');
+});
+
+test('with helpers on, the lead\'s tool_result for another tool sets nothing, and reaches the page as before', async () => {
+  names('readLeadResult');
+  const convo = open('leaves-other');
+  const call = agentCall('Explore');
+  const other = fx.leadToolResult(`toolu_stream_read_${++seq}`, 'Not a helper\'s report.');
+  h.writeScenario([helpersRule('an explorer beside a read', [call], { then: [{ lines: [other] }] })]);
+  const since = say(convo, 'an explorer beside a read');
+  const forwarded = () => client.messages.slice(since).find((m) => m.type === 'user' && m._conversationId === convo);
+  assert.ok(await h.waitUntil(forwarded, { timeout: 20000 }), 'the line reached the page');
+  const { _agent, _conversationId, _processId, ...line } = forwarded();
+  assert.deepStrictEqual(line, other, 'unchanged');
+  finishHelper(call.id);
+  const row = rowOf(await rowsWhen(convo, since, (r) => rowOf(r, call) && rowOf(r, call).state === 'completed', 'the helper ended'), call);
+  assert.strictEqual(row.report, null, 'the helper reported nothing');
 });
 
 // Saves a routine on Wren's file, so it runs last.
