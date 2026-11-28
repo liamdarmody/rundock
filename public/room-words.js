@@ -2,7 +2,8 @@
 // The words of the panel under a lead's message while its teammates and
 // helpers work: the title, the line saying how fast the plan's allowance
 // goes, each row's step and state, a helper's label, the note under the
-// composer, the Codex notice and the Allow card's title. Pure: names arrive as
+// composer, the Codex notice and the Allow card's title; and, once the batch
+// has finished, its fold line and each row's Details. Pure: names arrive as
 // strings and words leave as strings, and the views draw them as text. Same
 // UMD pattern as markers.js: a classic script in the browser, required in Node.
 (function (root, factory) {
@@ -132,5 +133,36 @@
     return `Stop ${name}`;
   }
 
-  return { list, names, title, allowTitle, rateLine, fileName, stepWords, stateWords, helperLabel, numbered, noteWords, codexNotice, askedBy, stopLabel };
+  // How a finished batch ended, each member { name, finished }: a teammate by
+  // name, any other helper with a null name. Every row that didn't finish
+  // stopped, a capped one among them.
+  function outcome(members) {
+    const n = members.length;
+    const done = members.filter((m) => m.finished).length;
+    if (!n) return '';
+    if (n === 1) return `${members[0].name || 'The helper'} ${done ? 'has finished' : 'stopped'}.`;
+    const all = n === 2 ? 'Both' : `All ${n}`;
+    if (done === n) return `${all} have finished.`;
+    if (!done) return `${all} stopped.`;
+    return `${done} finished, ${n - done} stopped.`;
+  }
+
+  // A folded panel's one line: the title's words, then how the batch ended.
+  function foldLine(titleWords, said) {
+    return `${titleWords}. ${said}`;
+  }
+
+  // `count` arrives grouped as the page groups any count.
+  function tokensLine(runtime, count) {
+    return `Tokens as ${runtime === 'codex' ? 'Codex' : 'Claude Code'} reported them: ${count} in all.`;
+  }
+
+  function detailsLabel(name) {
+    return `Details for ${name}`;
+  }
+
+  return {
+    list, names, title, allowTitle, rateLine, fileName, stepWords, stateWords, helperLabel, numbered, noteWords, codexNotice, askedBy, stopLabel,
+    outcome, foldLine, tokensLine, detailsLabel,
+  };
 }));
