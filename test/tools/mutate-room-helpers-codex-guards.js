@@ -151,10 +151,10 @@ const MUTATIONS = [
     '    leadOf(run, entry.agentId, entry.process);\n'
       + "    for (const row of (codexRows.get(convoId) || new Map()).values()) if (row.state === 'running') row.state = 'killed';\n"],
   [ROWS, 'a Claude Code lead\'s process closing ends the conversation\'s running Codex helpers',
-    '  endRows(run);\n  changed(convoId);\n  runs.delete(convoId);\n',
+    '  endRows(run);\n  changed(convoId);\n  recordsEnd(convoId);\n  runs.delete(convoId);\n',
     '  endRows(run);\n'
       + "  for (const row of (codexRows.get(convoId) || new Map()).values()) if (row.state === 'running') row.state = 'killed';\n"
-      + '  changed(convoId);\n  runs.delete(convoId);\n'],
+      + '  changed(convoId);\n  recordsEnd(convoId);\n  runs.delete(convoId);\n'],
   [ROWS, 'a Claude Code lead\'s request ending drops the conversation\'s Codex helpers',
     '  runs.delete(convoId);\n  for (const act of run.after) {',
     '  runs.delete(convoId);\n  codexRows.delete(convoId);\n  for (const act of run.after) {'],
