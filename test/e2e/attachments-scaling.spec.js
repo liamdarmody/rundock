@@ -121,6 +121,19 @@ async function openNewConversation(page, title) {
 
 const deleteConvo = (page, id) => page.evaluate((c) => deleteConversation(c, { stopPropagation() {} }), id).catch(() => {});
 
+// What the base lacks, asserted before a test reaches it: the page's scaling
+// module and its exports, read through `typeof` so a page without it fails
+// here on the assertion rather than throwing where the module is first used.
+async function expectScaleModule(page) {
+  const loaded = await page.evaluate(() => {
+    const scale = typeof window.RundockAttachmentScale === 'object' ? window.RundockAttachmentScale : null;
+    const codec = scale && typeof scale.codec === 'object' ? scale.codec : null;
+    return !!scale && typeof scale.animated === 'function' && typeof scale.prepareImage === 'function'
+      && !!codec && typeof codec.decode === 'function' && typeof codec.encode === 'function';
+  });
+  expect(loaded, 'public/attachment-scale.js loads and exports animated, prepareImage and codec').toBe(true);
+}
+
 // The size of `bytes` encoded as PNG by the page's own codec with its longest
 // edge at each of `edges`, and whether the codec read it as opaque.
 function encodedSizes(page, bytes, edges) {
@@ -160,6 +173,7 @@ test('large images are scaled or re-encoded before they are sent, under their ow
   const stored = collectStored(page);
   const convoId = await openNewConversation(page, 'Scaling e2e');
   try {
+    await expectScaleModule(page);
     const glass = await seeThroughFixture(page);
     const noise = noisePng(2000, 1000, false);
     expect(noise.length).toBeGreaterThan(LIMIT);
