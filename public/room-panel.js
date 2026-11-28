@@ -81,8 +81,14 @@
     const rows = Array.isArray(msg.helpers) ? msg.helpers : [];
     const groups = new Map();
     for (const row of rows) groups.set(row.batch || row.toolUseId, (groups.get(row.batch || row.toolUseId) || []).concat(row));
+    const fresh = new Set();
     for (const [key, list] of groups) {
-      if (!room.batches.has(key)) room.batches.set(key, { lead: list[0].lead || msg.agentId || null, rows: [], most: 0, others: new Map(), el: null });
+      if (room.batches.has(key)) continue;
+      fresh.add(key);
+      // Live, the lead message in the thread as its first row arrives is
+      // recorded, on screen or not; a reloaded row has no such record.
+      const anchor = msg.type === 'helpers_changed' ? anchorNow(convoId) : null;
+      room.batches.set(key, { lead: list[0].lead || msg.agentId || null, rows: [], most: 0, others: new Map(), el: null, anchor });
     }
     // Each message lists every row the server holds for the conversation, so
     // a row it leaves out was removed: a lead's close drops its waiting rows
@@ -99,7 +105,31 @@
         for (const r of rows) if (!list.includes(r) && r.state === 'running') batch.others.set(r.toolUseId, member(r, batchOf(room, r).lead));
       }
     }
-    draw(convoId);
+    draw(convoId, fresh);
+  }
+
+  // The lead message in the thread now: the one still being written, else the
+  // last one the conversation recorded. Kept as the agent message before it
+  // and whether it is the next one, since the one being written is recorded
+  // only once it ends.
+  function anchorNow(convoId) {
+    const said = agentMessagesOf(convoId);
+    return { before: said[said.length - 1] || null, next: !!getConvoState(convoId).streamingRawText };
+  }
+  function agentMessagesOf(convoId) {
+    const convo = (typeof conversations !== 'undefined' ? conversations : []).find((c) => c && c.id === convoId);
+    return convo && Array.isArray(convo.messages) ? convo.messages.filter((m) => m && m.role === 'agent') : [];
+  }
+  const agentEls = (messages) => [...messages.children].filter((n) => n.matches('.msg.msg-agent') && n.id !== 'thinking-indicator');
+
+  // The element of a recorded lead message. A conversation drawn again draws
+  // one element per agent message it recorded, in order, then the one still
+  // being written, so the message's place among them finds it.
+  function recordedAt(convoId, messages, anchor) {
+    const said = agentMessagesOf(convoId);
+    const before = anchor.before ? said.indexOf(anchor.before) : -1;
+    if (anchor.before && before === -1) return null;
+    return agentEls(messages)[before + (anchor.next ? 1 : 0)] || null;
   }
 
   // A batch's rows after a message: each as the message lists it, then any it
@@ -112,12 +142,13 @@
 
   // Each batch's panel in the conversation on screen, put in place the first
   // time and filled again each time; then the note under the composer.
-  function draw(convoId) {
+  // `fresh` holds the batches this message showed first.
+  function draw(convoId, fresh) {
     const room = rooms.get(convoId);
     const messages = document.getElementById('messages');
     if (room && messages && typeof activeConversation !== 'undefined' && activeConversation && activeConversation.id === convoId) {
       for (const [key, batch] of room.batches) {
-        if (!batch.el || !batch.el.isConnected) batch.el = place(convoId, messages, key);
+        if (!batch.el || !batch.el.isConnected) batch.el = place(convoId, messages, key, fresh && fresh.has(key) ? null : batch.anchor);
         fill(convoId, batch);
       }
     }
@@ -126,13 +157,16 @@
 
   // Directly after the lead's message in the thread as the batch's first row
   // arrives, the streaming message or else the last agent message, and after
-  // any panel already there. It keeps that place as later messages arrive.
-  function place(convoId, messages, key) {
+  // any panel already there. It keeps that place as later messages arrive,
+  // and a later draw, once the conversation is opened again, puts it under
+  // the message recorded for it. Only a batch with no record, first seen on a
+  // reload, goes after the last agent message.
+  function place(convoId, messages, key, anchor) {
     const panel = el('div', 'room-panel');
     panel.setAttribute('data-batch', key);
     const streaming = getConvoState(convoId).currentStreamingMsg;
-    let at = streaming && streaming.parentNode === messages ? streaming
-      : [...messages.children].filter((n) => n.matches('.msg.msg-agent') && n.id !== 'thinking-indicator').pop();
+    let at = (anchor && recordedAt(convoId, messages, anchor))
+      || (streaming && streaming.parentNode === messages ? streaming : agentEls(messages).pop());
     while (at && at.nextElementSibling && at.nextElementSibling.classList.contains('room-panel')) at = at.nextElementSibling;
     if (at) at.after(panel);
     else messages.appendChild(panel);

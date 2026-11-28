@@ -748,3 +748,58 @@ test('a lone Codex helper the server withdraws is shown ended, its note goes and
   assert.strictEqual(one(one(document, '#perm-allow-after-withdrawn', 'the Allow card'), '.allow-rate', 'its rate line').textContent,
     'Rowan works while Fern carries on, so your plan\'s allowance is used up to twice as fast while Rowan works.');
 });
+
+// ── Where a panel goes when the conversation is drawn again ────────────────
+
+const AWAY = { ...LIVE, isActive: false, viewingChat: false };
+// One message for a conversation that is not on screen.
+function feedAway(convo, message) {
+  const r = cs.reduce(global.getConvoState(convo), { _conversationId: convo, ...message }, AWAY);
+  states[convo] = r.state;
+  executeEffects(convo, r.effects);
+}
+function leadAway(convo, text) {
+  feedAway(convo, sj.contentBlockStartText());
+  feedAway(convo, sj.textDelta(text));
+  feedAway(convo, sj.result({ text }));
+}
+// Opening a conversation as openConversation does: its thread drawn again
+// from its record, then its pending cards and its panels.
+function open(convo) {
+  const c = global.conversations.find((x) => x.id === convo);
+  global.activeConversation = c;
+  const el = document.getElementById('messages');
+  el.replaceChildren();
+  const replay = cutFrom(CONVERSATIONS, 'conversations.js', 'function replayConversationInto(el, c) {', '\n}', 'replayConversationInto()');
+  new Function('el', 'c', `${replay}\nreplayConversationInto(el, c);`)(el, c);
+  const line = cutFrom(CONVERSATIONS, 'conversations.js', 'renderPendingPermissionCards(id);', 'RundockRoomPanel.draw(id);', 'the panels drawn on open');
+  new Function('id', line)(convo);
+}
+
+test('each batch\'s panel goes back under the message it started from when the conversation is opened again after later messages, one batch started while it was off screen', () => {
+  const convo = fresh();
+  feed(convo, sj.contentBlockStartText());
+  feed(convo, sj.textDelta('Starting two.'));
+  changed(convo, [mate('t1', 'ash', { lead: 'wren' }), helper('t2', 'Explore', { lead: 'wren' })], { b1: 2 });
+  feed(convo, sj.result({ text: 'Starting two.' }));
+  lead(convo, 'Ash reported back.');
+  const away = fresh(FERN);
+  open(away);
+  // Off screen, the lead starts another batch, then says more.
+  feedAway(convo, sj.contentBlockStartText());
+  feedAway(convo, sj.textDelta('Starting one more.'));
+  changed(convo, [mate('t1', 'ash', { lead: 'wren', state: 'completed' }), helper('t2', 'Explore', { lead: 'wren', state: 'completed' }),
+    helper('t3', 'Plan', { lead: 'wren', batch: 'b2' })], { b1: 2, b2: 1 });
+  feedAway(convo, sj.result({ text: 'Starting one more.' }));
+  leadAway(convo, 'All reported back.');
+  for (const pass of ['opened again', 'opened once more']) {
+    open(convo);
+    const said = agentMessages();
+    assert.deepStrictEqual(said.map((m) => ['Starting two.', 'Ash reported back.', 'Starting one more.', 'All reported back.'].find((t) => m.textContent.includes(t))),
+      ['Starting two.', 'Ash reported back.', 'Starting one more.', 'All reported back.'], `the thread drawn again, ${pass}`);
+    assert.strictEqual(said[0].nextElementSibling, panel('b1'), `the first batch under "Starting two.", ${pass}`);
+    assert.strictEqual(said[2].nextElementSibling, panel('b2'), `the second under "Starting one more.", ${pass}`);
+    assert.strictEqual(panels().length, 2);
+    open(away);
+  }
+});
