@@ -485,5 +485,8 @@ return {
   renderRunDetail, openRunDetail, runArrived, runDetailBack,
   runDetailStop, stopRequestArrived, runDetailRosterUpdated,
   runDetailOpenFile, runDetailTreeUpdated,
+  // The panel of a lead's helpers links a finished row's file by this rule
+  // too (room-panel.js), so it is published beside the screen's own.
+  treePathOf,
 };
 }));

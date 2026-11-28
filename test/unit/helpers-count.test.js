@@ -159,7 +159,7 @@ describe('the count, read from the lead\'s task lines', () => {
     const convo = freshConvo();
     assert.strictEqual(line(convo, fx.taskStarted({ taskId: 'k9', toolUseId: 'toolu_unknown', description: 'Plan it', subagentType: 'Plan' })), true);
     assert.strictEqual(helpers().runningCount(convo), 1);
-    assert.deepStrictEqual(helpers().helperRows(convo)[0], { toolUseId: 'toolu_unknown', agent: 'Plan', kind: 'builtin', task: 'Plan it', state: 'running', step: null });
+    assert.deepStrictEqual(helpers().helperRows(convo)[0], { toolUseId: 'toolu_unknown', agent: 'Plan', kind: 'builtin', task: 'Plan it', state: 'running', step: null, batch: 'toolu_unknown', file: null, lead: 'wren' });
   });
 
   test('a task_started naming a teammate gives a teammate row', () => {
@@ -173,7 +173,7 @@ describe('the count, read from the lead\'s task lines', () => {
     const convo = freshConvo();
     line(convo, fx.taskStarted({ taskId: 'k1', toolUseId: 'u1', description: 'Look', subagentType: 'Explore' }));
     line(convo, fx.taskProgress({ taskId: 'k1', toolUseId: 'u1', lastToolName: 'Grep' }));
-    assert.strictEqual(helpers().helperRows(convo)[0].step, 'Grep');
+    assert.deepStrictEqual(helpers().helperRows(convo)[0].step, { type: 'Grep', detail: null });
     assert.strictEqual(helpers().runningCount(convo), 1);
   });
 
@@ -263,10 +263,11 @@ describe('helpers_changed', () => {
     line(convo, fx.taskProgress({ taskId: 'k1', toolUseId: 't1', lastToolName: 'Read' }));
     line(convo, fx.taskNotification({ taskId: 'k1', toolUseId: 't1', status: 'completed' }));
     const all = changes(convo);
-    assert.deepStrictEqual(all.map((m) => m.helpers.map((r) => [r.state, r.step])), [[['running', null]], [['running', 'Read']], [['completed', 'Read']]]);
+    assert.deepStrictEqual(all.map((m) => m.helpers.map((r) => [r.state, r.step])), [[['running', null]], [['running', { type: 'Read', detail: null }]], [['completed', { type: 'Read', detail: null }]]]);
     assert.deepStrictEqual(all[2], {
       type: 'helpers_changed', _conversationId: convo, agentId: 'wren',
-      helpers: [{ toolUseId: 't1', agent: 'Explore', kind: 'builtin', task: 'Look around', state: 'completed', step: 'Read' }],
+      helpers: [{ toolUseId: 't1', agent: 'Explore', kind: 'builtin', task: 'Look around', state: 'completed', step: { type: 'Read', detail: null }, batch: 't1', file: null, lead: 'wren' }],
+      most: { t1: 1 },
     });
   });
 
@@ -397,8 +398,8 @@ describe('the cap of five helpers at once', () => {
       assert.deepStrictEqual(await answers[5], { allow: false, notice: CAP_NOTICE });
     });
     assert.strictEqual(m.runningCount(convo), 5);
-    assert.deepStrictEqual(states(convo), ['running', 'running', 'running', 'running', 'running'], 'the refused call is dropped');
-    assert.strictEqual(lastRows(convo).length, 5, 'and the page is told');
+    assert.deepStrictEqual(states(convo), ['running', 'running', 'running', 'running', 'running', 'killed'], 'the refused call is kept, stopped');
+    assert.deepStrictEqual(lastRows(convo).map((r) => r.capped === true), [false, false, false, false, false, true], 'and the page is told it was capped');
     assert.deepStrictEqual(outcomes(await capEventsAt(convo, 2)), ['held', 'refused']);
   });
 
@@ -663,5 +664,43 @@ describe('the lead\'s heartbeat while its result is held for its helpers', () =>
     } finally {
       m.HELPERS_ENABLED = true;
     }
+  });
+});
+
+describe('the lead on each row', () => {
+  // A batch's panel names the lead that started it, live and after a reload,
+  // so each row carries that lead: the message's own agent is whoever changed
+  // last, and a reload's row is the active process's agent, which can differ.
+  test('each row names the lead that started it, kept when a later lead starts its own, on helpers_changed and on active_processes', async () => {
+    const m = names('readTaskLine', 'helperRows', 'activeRow');
+    const convo = freshConvo();
+    await allowed(convo, [explore('t1')]);
+    m.readTaskLine(convo, { agentId: 'ash', process: new EventEmitter() },
+      fx.taskStarted({ taskId: 'k2', toolUseId: 'u2', description: 'Check it', subagentType: 'Explore' }));
+    const last = changes(convo).pop();
+    assert.strictEqual(last.agentId, 'ash', 'the message names the lead that changed last');
+    assert.deepStrictEqual(last.helpers.map((r) => [r.toolUseId, r.lead]), [['t1', 'wren'], ['u2', 'ash']]);
+    const row = m.activeRow(convo, { conversationId: convo, agentId: 'sky', idle: false }, null);
+    assert.deepStrictEqual(row.helpers.map((r) => [r.toolUseId, r.lead]), [['t1', 'wren'], ['u2', 'ash']],
+      'a reload names each row\'s lead, whoever the active process is');
+  });
+});
+
+describe('a helper\'s own line', () => {
+  // The step is the line's latest tool call; the file is the latest write
+  // anywhere in the line, so a write followed by a read still names it.
+  test('one helper line holding a Write of out/report.md then a Read of notes.md gives the Read as the step and out/report.md as the file', async () => {
+    const m = names('readHelperLine', 'helperRows');
+    const convo = freshConvo();
+    await allowed(convo, [explore('t1')]);
+    m.readHelperLine(convo, fx.helperLine({ type: 'assistant', message: { role: 'assistant', content: [
+      { type: 'tool_use', id: 'toolu_w', name: 'Write', input: { file_path: 'out/report.md', content: 'The report.' } },
+      { type: 'tool_use', id: 'toolu_r', name: 'Read', input: { file_path: 'notes.md' } },
+    ] } }, 't1'));
+    let row = m.helperRows(convo)[0];
+    assert.deepStrictEqual([row.step, row.file], [{ type: 'Read', detail: 'notes.md' }, 'out/report.md']);
+    m.readHelperLine(convo, fx.helperToolUse('t1', 'Grep', { pattern: 'total' }));
+    row = m.helperRows(convo)[0];
+    assert.deepStrictEqual([row.step, row.file], [{ type: 'Grep', detail: null }, 'out/report.md'], 'a line with no write keeps the file');
   });
 });
