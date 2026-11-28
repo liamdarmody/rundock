@@ -685,3 +685,22 @@ describe('the lead on each row', () => {
       'a reload names each row\'s lead, whoever the active process is');
   });
 });
+
+describe('a helper\'s own line', () => {
+  // The step is the line's latest tool call; the file is the latest write
+  // anywhere in the line, so a write followed by a read still names it.
+  test('one helper line holding a Write of out/report.md then a Read of notes.md gives the Read as the step and out/report.md as the file', async () => {
+    const m = names('readHelperLine', 'helperRows');
+    const convo = freshConvo();
+    await allowed(convo, [explore('t1')]);
+    m.readHelperLine(convo, fx.helperLine({ type: 'assistant', message: { role: 'assistant', content: [
+      { type: 'tool_use', id: 'toolu_w', name: 'Write', input: { file_path: 'out/report.md', content: 'The report.' } },
+      { type: 'tool_use', id: 'toolu_r', name: 'Read', input: { file_path: 'notes.md' } },
+    ] } }, 't1'));
+    let row = m.helperRows(convo)[0];
+    assert.deepStrictEqual([row.step, row.file], [{ type: 'Read', detail: 'notes.md' }, 'out/report.md']);
+    m.readHelperLine(convo, fx.helperToolUse('t1', 'Grep', { pattern: 'total' }));
+    row = m.helperRows(convo)[0];
+    assert.deepStrictEqual([row.step, row.file], [{ type: 'Grep', detail: null }, 'out/report.md'], 'a line with no write keeps the file');
+  });
+});
