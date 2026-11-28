@@ -1056,6 +1056,7 @@ const EFFECT_EXECUTORS = {
     const agentId = ef.agentId || convo?.agentId;
     if (convo) {
       convo.messages.push({ role: 'agent', content: ef.text, agentId, timestamp: new Date().toISOString() });
+      if (typeof RundockRoomPanel !== 'undefined') RundockRoomPanel.keepFinished(convoId);
     }
     const state = getConvoState(convoId);
     if (activeConversation?.id !== convoId) return;
@@ -1165,6 +1166,7 @@ const EFFECT_EXECUTORS = {
     const convo = conversations.find(c => c.id === convoId);
     if (!convo) return;
     convo.messages.push({ role: 'agent', content: ef.text, agentId: ef.agentId, timestamp: new Date().toISOString() });
+    if (typeof RundockRoomPanel !== 'undefined') RundockRoomPanel.keepFinished(convoId);
     convo.lastAgentId = ef.agentId;
     // Markers stripped first or a Doc turn's preview reads "<!-- RUNDOCK:SA...".
     convo.lastMessagePreview = stripMd(stripRundockMarkers(ef.text || '')).trim().substring(0, 80);

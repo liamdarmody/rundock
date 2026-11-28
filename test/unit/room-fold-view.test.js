@@ -21,6 +21,7 @@ const sj = require('../fixtures/stream-json.js');
 
 const ROOT = path.join(__dirname, '..', '..');
 const APP = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
+const CONVERSATIONS = fs.readFileSync(path.join(ROOT, 'public', 'views', 'conversations.js'), 'utf8');
 const PANEL = path.join(ROOT, 'public', 'room-panel.js');
 const WORDS = path.join(ROOT, 'public', 'room-words.js');
 
@@ -363,4 +364,220 @@ test('a folded panel stays folded, and one opened stays open, when a later batch
   assert.deepStrictEqual([shown(fold(panel('b1'))), shown(one(panel('b1'), '.room-rows', 'b1 rows')), show(panel('b1')).textContent], [true, true, 'Hide'], 'b1 stays opened');
   assert.deepStrictEqual([shown(fold(panel('b2'))), shown(one(panel('b2'), '.room-rows', 'b2 rows'))], [true, false], 'b2 stays folded');
   assert.ok(!shown(fold(panel('b3'))) && shown(one(panel('b3'), '.room-rows', 'b3 rows')), 'b3 runs, open');
+});
+
+// ── The batch in the conversation, and both replays ────────────────────────
+
+const AWAY = { ...LIVE, isActive: false, viewingChat: false };
+function feedAway(convo, message) {
+  const r = cs.reduce(global.getConvoState(convo), { _conversationId: convo, ...message }, AWAY);
+  states[convo] = r.state;
+  executeEffects(convo, r.effects);
+}
+const convoOf = (id) => global.conversations.find((c) => c.id === id);
+// Opening a conversation as openConversation does: its thread drawn again
+// from its messages, then its panels.
+function open(id) {
+  const c = convoOf(id);
+  global.activeConversation = c;
+  const el = document.getElementById('messages');
+  el.replaceChildren();
+  const replay = cutFrom(CONVERSATIONS, 'conversations.js', 'function replayConversationInto(el, c) {', '\n}', 'replayConversationInto()');
+  new Function('el', 'c', `${replay}\nreplayConversationInto(el, c);`)(el, c);
+  const line = cutFrom(CONVERSATIONS, 'conversations.js', 'if (typeof RundockRoomPanel !==', 'RundockRoomPanel.draw(id);', 'the panels drawn on open');
+  new Function('id', line)(id);
+}
+// A conversation whose history has not been loaded, opened.
+function reloaded(agent = WREN) {
+  const id = fresh(agent);
+  Object.assign(convoOf(id), { messages: [], persisted: true });
+  return id;
+}
+function history(id, messages) {
+  chat.renderSessionHistory({ conversationId: id, messages, hasMore: false, totalCount: messages.length });
+}
+const asked = (content) => ({ role: 'user', content });
+const said = (content, agentId = 'wren') => ({ role: 'assistant', content, agentId, timestamp: '2026-01-01T10:00:00.000Z' });
+const kept = (agent, kind, extra = {}) => ({
+  agent, kind, role: null, task: kind === 'codex' ? null : `Look into ${agent}`, state: 'completed', file: null,
+  report: 'Found it.', durationMs: 70000, tokens: 12410, capped: false, firstBatch: false, ...extra,
+});
+const record = (batch, rows, extra = {}) => ({
+  role: 'system', content: '', agentId: 'wren', type: 'helpers', helpers: { batch, runtime: 'claude', most: 2, rows }, timestamp: '2026-01-01T10:01:00.000Z', ...extra,
+});
+// The thread on screen, in order: each agent message by its words, each panel
+// by its batch and fold line, each other line by its class and words.
+function thread() {
+  return [...document.querySelectorAll('#messages > *')].filter((n) => n.id !== 'history-divider' && n.id !== 'thinking-indicator').map((n) => {
+    if (n.classList.contains('room-panel')) return [n.getAttribute('data-batch'), shown(fold(n)) ? fold(n).textContent : `live: ${one(n, '.room-title', 'the title').textContent}`];
+    if (n.classList.contains('msg')) return one(n, '.msg-bubble', 'the bubble').textContent.trim();
+    return [n.className, n.textContent];
+  });
+}
+const keptIn = (id) => convoOf(id).messages.map((m) => (m.type === 'helpers' ? ['helpers', m.helpers.batch] : m.content));
+const BOTH = 'Wren started 2 teammates. Both have finished.';
+const closed = (p) => { assert.deepStrictEqual([...buttonState(show(p)).slice(0, 3), shown(one(p, '.room-rows', 'the rows'))], ['Show', 'button', 'false', false], 'closed'); };
+const two = (extra = () => ({})) => [mate('t1', 'ash', extra()), mate('t2', 'example-research-lead', extra())];
+
+test('history draws a batch folded and closed where its record is, with Show and each row\'s Details', () => {
+  const convo = reloaded();
+  history(convo, [asked('Go'), said('Starting two.'), record('b1', [kept('ash', 'teammate'), kept('example-research-lead', 'teammate', { file: 'out/report.md' })]), said('Both back.')]);
+  assert.deepStrictEqual(thread(), ['Go', 'Starting two.', ['b1', BOTH], 'Both back.']);
+  closed(panel());
+  show().onclick();
+  assert.deepStrictEqual(rowEls().map((r) => buttonState(details(r))), [['Details', 'button', 'false', 'Details for Ash'], ['Details', 'button', 'false', 'Details for Rowan']]);
+  details(rowEls()[1]).onclick();
+  assert.deepStrictEqual([...one(rowEls()[1], '.room-detail', 'its detail').children].map((c) => c.textContent), ['Found it.', 'Worked 1 min 10 s', 'Tokens as Claude Code reported them: 12,410 in all.']);
+  assert.ok(one(panel(), '.room-rate', 'the rate line').textContent.startsWith('Ash and Rowan work at the same time'), 'the rate line, from its most at once');
+  assert.ok(!panel().querySelector('.room-stop, .room-stop-all'), 'no Stop, no Stop all');
+});
+
+test('history draws a Codex batch with its notice, its roles and its tokens as Codex reported them', () => {
+  const convo = reloaded(FERN);
+  history(convo, [asked('Go'), said('Two helpers.', 'fern'), record('turn-1', [kept('rates', 'codex', { role: 'reviewer', tokens: 8200, firstBatch: true }), kept('deck', 'codex')],
+    { agentId: 'fern', helpers: { batch: 'turn-1', runtime: 'codex', most: 2, rows: [kept('rates', 'codex', { role: 'reviewer', tokens: 8200, firstBatch: true }), kept('deck', 'codex')] } })]);
+  assert.deepStrictEqual(thread(), ['Go', 'Two helpers.', ['turn-1', 'Fern started 2 helpers. Both have finished.']]);
+  const p = panel('turn-1');
+  show(p).onclick();
+  assert.ok(shown(one(p, '.room-notice', 'the notice')), 'the notice');
+  assert.deepStrictEqual([one(rowEls(p)[0], '.room-role', 'the role').textContent, one(rowEls(p)[0], '.room-tokens', 'its tokens').textContent],
+    ['reviewer', 'Tokens as Codex reported them: 8,200 in all.']);
+});
+
+test('history keeps each record with the conversation, so switching away and back draws the same fold in the same place, and no empty line', () => {
+  const convo = reloaded();
+  history(convo, [asked('Go'), said('Starting two.'), record('b1', [kept('ash', 'teammate'), kept('example-research-lead', 'teammate')]), said('Both back.')]);
+  const before = thread();
+  show().onclick();
+  const away = fresh(FERN);
+  open(away);
+  open(convo);
+  assert.deepStrictEqual(thread(), before);
+  assert.deepStrictEqual(thread(), ['Go', 'Starting two.', ['b1', BOTH], 'Both back.']);
+  closed(panel());
+  assert.strictEqual(document.querySelectorAll('#messages > .msg-system').length, 0, 'no empty line');
+  assert.ok(!panel().classList.contains('history-msg') && document.querySelectorAll('#messages > .history-msg').length === 3, 'the panel is as it was, its messages from history');
+});
+
+test('a batch that folds while its lead is still writing is kept directly after that message, and coming back draws the same fold', () => {
+  const convo = fresh();
+  feed(convo, sj.contentBlockStartText());
+  feed(convo, sj.textDelta('Starting two.'));
+  changed(convo, two(), { b1: 2 });
+  assert.deepStrictEqual(keptIn(convo), ['hello'], 'a running batch is not kept');
+  changed(convo, two(() => done({ report: 'Early.' })), { b1: 2 });
+  feed(convo, sj.result({ text: 'Starting two.' }));
+  assert.deepStrictEqual(keptIn(convo), ['hello', 'Starting two.', ['helpers', 'b1']]);
+  changed(convo, two(() => done({ report: 'Found it.' })), { b1: 2 });
+  lead(convo, 'Both back.');
+  assert.deepStrictEqual(keptIn(convo), ['hello', 'Starting two.', ['helpers', 'b1'], 'Both back.'], 'kept once');
+  const held = convoOf(convo).messages[2];
+  assert.deepStrictEqual([held.role, held.content, held.agentId, Object.keys(held.helpers), held.helpers.rows[0]],
+    ['system', '', 'wren', ['batch', 'runtime', 'most', 'rows'], kept('ash', 'teammate', { role: null, capped: null, firstBatch: null })], 'the rows as they last were');
+  open(fresh(FERN));
+  open(convo);
+  assert.deepStrictEqual(thread(), ['hello', 'Starting two.', ['b1', BOTH], 'Both back.']);
+  closed(panel());
+  assert.strictEqual(document.querySelectorAll('#messages > .msg-system').length, 0, 'no empty line');
+});
+
+test('a batch that folds after later replies is kept after the message it started from, and a batch running beside it is drawn live there', () => {
+  const convo = fresh();
+  lead(convo, 'Starting two.');
+  changed(convo, two(), { b1: 2 });
+  lead(convo, 'And one more.');
+  changed(convo, [...two(), helper('t3', 'Explore', { batch: 'b2' })], { b1: 2, b2: 1 });
+  lead(convo, 'Waiting.');
+  changed(convo, [...two(done), helper('t3', 'Explore', { batch: 'b2' })], { b1: 2, b2: 1 });
+  assert.deepStrictEqual(keptIn(convo), ['hello', 'Starting two.', ['helpers', 'b1'], 'And one more.', 'Waiting.']);
+  open(fresh(FERN));
+  open(convo);
+  assert.deepStrictEqual(thread(), ['hello', 'Starting two.', ['b1', BOTH], 'And one more.', ['b2', 'live: Wren started a helper'], 'Waiting.']);
+});
+
+test('a batch that folds while its conversation is off screen is kept, and drawn when it is opened', () => {
+  const convo = fresh();
+  lead(convo, 'Starting two.');
+  changed(convo, two(), { b1: 2 });
+  open(fresh(FERN));
+  changed(convo, two(done), { b1: 2 });
+  feedAway(convo, sj.contentBlockStartText());
+  feedAway(convo, sj.textDelta('Both back.'));
+  feedAway(convo, sj.result({ text: 'Both back.' }));
+  assert.deepStrictEqual(keptIn(convo), ['hello', 'Starting two.', ['helpers', 'b1'], 'Both back.']);
+  open(convo);
+  assert.deepStrictEqual(thread(), ['hello', 'Starting two.', ['b1', BOTH], 'Both back.']);
+});
+
+test('a batch started before its lead has said anything is kept after its first message, and two under one message are kept in order', () => {
+  const convo = fresh();
+  changed(convo, two(done), { b1: 2 });
+  assert.deepStrictEqual(keptIn(convo), ['hello']);
+  changed(convo, [...two(done), helper('t3', 'Explore', done({ batch: 'b2' }))], { b1: 2, b2: 1 });
+  lead(convo, 'All back.');
+  assert.deepStrictEqual(keptIn(convo), ['hello', 'All back.', ['helpers', 'b1'], ['helpers', 'b2']]);
+});
+
+test('a reload mid-batch draws the live panel, which is kept after the message it sits under once it folds', () => {
+  const convo = reloaded();
+  const proc = (helpers) => [{ conversationId: convo, processId: PID, agentId: 'wren', idle: false, responseText: '', delegation: null, replying: false, most: { b1: 2 }, helpers }];
+  global.handleActiveProcesses(proc(two()));
+  history(convo, [asked('Go'), said('Starting two.')]);
+  assert.deepStrictEqual(thread().filter(Array.isArray), [['b1', 'live: Wren started 2 teammates']], 'live, with no fold');
+  changed(convo, two(), { b1: 2 });
+  lead(convo, 'Still waiting.');
+  changed(convo, two(done), { b1: 2 });
+  assert.deepStrictEqual(keptIn(convo), ['Go', 'Starting two.', ['helpers', 'b1'], 'Still waiting.']);
+});
+
+test('a reload after the batch ended draws the fold from its record, with no live panel beside it, whether or not the process still lists its rows', () => {
+  const rows = [kept('ash', 'teammate'), kept('example-research-lead', 'teammate')];
+  const replayed = [asked('Go'), said('Starting two.'), record('b1', rows), said('Both back.')];
+  const proc = (id, helpers) => [{ conversationId: id, processId: PID, agentId: 'wren', idle: true, responseText: '', delegation: null, replying: false, most: { b1: 2 }, helpers }];
+  const expected = ['Go', 'Starting two.', ['b1', BOTH], 'Both back.'];
+  const gone = reloaded();
+  history(gone, replayed);
+  assert.deepStrictEqual(thread(), expected, 'its process gone');
+  document.getElementById('messages').replaceChildren();
+  const before = reloaded();
+  global.handleActiveProcesses(proc(before, two(done)));
+  history(before, replayed);
+  assert.deepStrictEqual(thread(), expected, 'its rows listed before its history');
+  document.getElementById('messages').replaceChildren();
+  const after = reloaded();
+  history(after, replayed);
+  global.handleActiveProcesses(proc(after, two(done)));
+  assert.deepStrictEqual(thread(), expected, 'its rows listed after its history');
+  assert.strictEqual(convoOf(after).messages.filter((m) => m.type === 'helpers').length, 1, 'kept once');
+});
+
+test('a record holding the wrong types draws only what it can, one whose rows are not a list draws nothing, and the messages around them are drawn', () => {
+  const convo = reloaded();
+  const odd = { agent: 7, kind: 'boss', role: {}, task: ['x'], state: 'running', file: 3, report: { a: 1 }, durationMs: '4', tokens: -2, capped: 'yes', firstBatch: 1 };
+  history(convo, [
+    said('One.'), record('b1', 'none'), record('b2', null), { ...record('b3', []), helpers: null }, record('b4', [null, 7]), said('Two.'),
+    { ...record('b5', []), helpers: { batch: { x: 1 }, runtime: 4, most: 'many', rows: [odd, kept('Explore', 'builtin', { report: REPORT })] } }, said('Three.'),
+  ]);
+  assert.deepStrictEqual(thread().map((t) => (Array.isArray(t) ? t[1] : t)), ['One.', 'Two.', 'Wren started 2 helpers. 1 finished, 1 stopped.', 'Three.']);
+  const [p] = panels();
+  show(p).onclick();
+  assert.deepStrictEqual(rowEls(p).map((r) => [one(r, '.room-name', 'its name').textContent, one(r, '.room-task', 'its task').textContent, one(r, '.room-state', 'its state').textContent, !!r.querySelector('.room-details')]),
+    [['Helper', '', 'Stopped before finishing', false], ['Search helper', 'Look into Explore', 'Done', true]]);
+  assert.deepStrictEqual([one(p, '.room-report', 'the report').textContent, p.querySelectorAll('img, a, strong').length], [REPORT, 0]);
+});
+
+test('a conversation\'s count on the agent profile leaves a kept batch out', () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="view-profile"><div id="profile-content"></div></div></body></html>', { runScripts: 'dangerously' });
+  const w = dom.window;
+  try {
+    for (const f of [['schedule-days.js'], ['routine-editor-model.js'], ['skills-model.js'], ['routines-model.js'], ['views', 'routines.js'], ['views', 'profile.js']]) w.eval(fs.readFileSync(path.join(ROOT, 'public', ...f), 'utf8'));
+    Object.assign(w, {
+      agents: [{ id: 'wren', displayName: 'Wren', role: 'Lead', colour: '#888888', icon: 'W', status: 'onTeam', runtime: 'claude', model: 'sonnet', routines: [] }],
+      skills: [], esc: (s) => String(s == null ? '' : s), formatTimeAgo: () => 'a while ago', getGuide: () => ({ id: 'doc', displayName: 'Guide' }),
+      ws: { send: () => {} }, setNavState: () => {}, showView: () => {}, closeFindBar: () => {},
+      conversations: [{ id: 'c1', agentId: 'wren', title: 'Helped', messages: [asked('Go'), said('Starting.'), record('b1', [kept('ash', 'teammate')])] }],
+    });
+    w.showProfile('wren');
+    assert.strictEqual(w.document.querySelector('.profile-existing-meta').textContent, '2 messages');
+  } finally { dom.window.close(); }
 });

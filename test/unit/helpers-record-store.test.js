@@ -215,6 +215,18 @@ describe('a batch is written once, where its panel sits', () => {
     assert.deepStrictEqual(kinds(convo), ['two explorers', 'Started two.', 'helpers:k1']);
   });
 
+  test('a batch that can\'t be kept never stops the close: its rows end and its run is over', async () => {
+    const m = names('transcriptMark', 'turnStored', 'readLeadResult');
+    const convo = fresh([user('one explorer')]);
+    await start(m, convo, [call('x1')]);
+    storeTurn(m, convo, 'wren', 'Started one.');
+    const { appendHelpersRecord } = transcripts;
+    const tried = [];
+    transcripts.appendHelpersRecord = (id, kept) => { tried.push(kept.batch); throw new Error('the disk is full'); };
+    try { m.leadClosed(convo, null); } finally { transcripts.appendHelpersRecord = appendHelpersRecord; }
+    assert.deepStrictEqual([tried, m.helperRows(convo), m.runningCount(convo)], [['x1'], [], 0]);
+  });
+
   test('two batches in one request are two records, each after its own entry', async () => {
     const m = names('transcriptMark', 'turnStored', 'readLeadResult');
     const convo = fresh([user('two batches')]);
