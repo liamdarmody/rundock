@@ -803,3 +803,22 @@ test('each batch\'s panel goes back under the message it started from when the c
     open(away);
   }
 });
+
+// ── The clock ──────────────────────────────────────────────────────────────
+
+// The clock as the panel draws it, the same whatever the row holds.
+const CLOCK = '<svg class="room-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+  + 'stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>';
+
+test('a waiting row draws the clock before its words, a fixed stroked icon holding nothing from the row, and a running row draws none', () => {
+  const convo = fresh();
+  lead(convo, 'Six.');
+  changed(convo, [helper('t1', 'Explore', { task: MARKUP }), helper('t2', MARKUP, { state: 'waiting', task: MARKUP })]);
+  const [running, waiting] = rowEls();
+  const state = one(waiting, '.room-state', 'the state');
+  const clock = one(state, 'svg.room-clock', 'the clock');
+  assert.strictEqual(state.firstChild, clock, 'before its words');
+  assert.strictEqual(state.textContent, 'Waiting. Starts when one finishes');
+  assert.strictEqual(clock.outerHTML, CLOCK, 'constant markup');
+  assert.strictEqual(running.querySelector('.room-clock'), null, 'a running row has none');
+});

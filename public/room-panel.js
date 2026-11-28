@@ -47,17 +47,27 @@
     return b;
   }
 
-  // The helper icon: a bolt drawn as a stroked path, for every helper outside the team.
-  function bolt() {
+  // A fixed icon drawn as stroked shapes: constant markup that holds no value
+  // from a message.
+  function icon(className, shapes, size) {
     const svg = document.createElementNS(SVG_NS, 'svg');
-    const attributes = { class: 'room-bolt', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8',
-      'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
+    const attributes = { class: className, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8',
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', ...(size ? { width: size, height: size } : {}) };
     for (const [key, value] of Object.entries(attributes)) svg.setAttribute(key, value);
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', 'M13 2 3 14h9l-1 8 10-12h-9l1-8z');
-    svg.appendChild(path);
+    for (const [tag, shape] of shapes) {
+      const node = document.createElementNS(SVG_NS, tag);
+      for (const [key, value] of Object.entries(shape)) node.setAttribute(key, value);
+      svg.appendChild(node);
+    }
     return svg;
   }
+  // The helper icon: a bolt, for every helper outside the team.
+  const bolt = () => icon('room-bolt', [['path', { d: 'M13 2 3 14h9l-1 8 10-12h-9l1-8z' }]]);
+  // The clock before the words of a row waiting for a slot.
+  const clock = () => icon('room-clock', [['circle', { cx: '12', cy: '12', r: '10' }], ['polyline', { points: '12 6 12 12 16 14' }]]);
+  // The people icon heading the Allow card, in place of the risk icon.
+  const people = () => icon('permission-icon room-people', [['path', { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' }],
+    ['circle', { cx: '9', cy: '7', r: '4' }], ['path', { d: 'M22 21v-2a4 4 0 0 0-3-3.87' }], ['path', { d: 'M16 3.13a4 4 0 0 1 0 7.75' }]], '16');
 
   // A teammate's avatar, its glyph drawn by CSS from data-icon.
   function avatar(id) {
@@ -237,6 +247,7 @@
   function stateEl(row) {
     const W = words();
     const state = el('div', 'room-state', W.stateWords(row));
+    if (row.state === 'waiting' && !row.capped) state.prepend(clock());
     if (row.state !== 'completed' || !row.file || row.capped) return state;
     const name = W.fileName(row.file);
     state.textContent = 'Done: ';
@@ -283,5 +294,5 @@
     return room ? runningIn(room) : [];
   }
 
-  return { changed, draw, note, bolt, avatar, running };
+  return { changed, draw, note, bolt, avatar, running, people };
 }));

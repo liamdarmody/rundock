@@ -52,6 +52,7 @@ const PAIRS = [
   ['the Stop label', '.room-stop', 'color', '--text-2-strong', '--surface', 4.5],
   ['the Stop all label', '.room-stop-all', 'color', '--text-2-strong', '--surface', 4.5],
   ['the bolt', '.room-bolt', 'color', '--text-2-strong', '--surface', 3],
+  ['the clock', '.room-clock', 'color', '--text-2-strong', '--surface', 3],
   ['the working dot', '.room-row[data-state="running"] .room-state::before', 'background', '--working-text', '--surface', 3],
   ['the Stop outline', '.room-stop', 'border', '--border-strong', '--surface', 3],
   ['the Stop all outline', '.room-stop-all', 'border', '--border-strong', '--surface', 3],

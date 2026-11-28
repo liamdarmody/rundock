@@ -241,3 +241,18 @@ test('a card a teammate whose agent name differs from its id raised reads "Asked
   assert.strictEqual(one(origins[0], '.avatar', 'Rowan\'s avatar').getAttribute('data-icon'), 'R');
   assert.strictEqual(origins[0].querySelector('svg'), null, 'no bolt');
 });
+
+// The people icon as the Allow card draws it, the same whatever the card holds.
+const PEOPLE = '<svg class="permission-icon room-people" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
+  + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" width="16" height="16"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>'
+  + '<circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>';
+
+test('the Allow card is headed by the people icon in place of the risk icon, a fixed stroked icon holding nothing from the card', () => {
+  const card = draw(allowRequest([{ agent: 'evil', task: MARKUP }], 1));
+  const header = one(card, '.permission-header', 'the header');
+  const icons = [...header.querySelectorAll('svg')];
+  assert.strictEqual(icons.length, 1, 'one icon');
+  assert.strictEqual(header.firstElementChild, icons[0], 'before the title');
+  assert.strictEqual(icons[0].outerHTML, PEOPLE, 'constant markup');
+  assert.strictEqual(text(one(header, '.permission-summary', 'the title')), `Wren wants to start ${MARKUP}`);
+});

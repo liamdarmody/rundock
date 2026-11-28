@@ -11,6 +11,7 @@
 .room-who { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; color: var(--text-1); }
 .room-who > .avatar::before { content: attr(data-icon); }
 .room-bolt { width: 14px; height: 14px; flex-shrink: 0; color: var(--text-2-strong); }
+.room-clock { width: 14px; height: 14px; flex-shrink: 0; color: var(--text-2-strong); }
 .room-role { font-size: var(--label); font-weight: 400; color: var(--text-2-strong); }
 /* The task as the server cut it; CSS cuts it further, the text never changes. */
 .room-task { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-1); }

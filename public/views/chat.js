@@ -1483,6 +1483,8 @@ function renderPermissionCard(d, convoId, host, settled) {
   }
   // A batch is asked about each time: Allow and Deny, no standing answer.
   if (allowCard) card.querySelectorAll('[data-perm-action="always"]').forEach((b) => b.remove());
+  // The people icon heads it, in place of the risk icon.
+  if (allowCard) card.querySelector('.permission-header > .permission-icon').replaceWith(RundockRoomPanel.people());
   // A card a helper raised names the helper and the lead it helps.
   if (d._helper && owner.kind === 'conversation' && typeof RundockRoomPanel !== 'undefined') {
     const line = helperOrigin(d);
