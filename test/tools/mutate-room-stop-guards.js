@@ -44,6 +44,11 @@ const CONTROL = path.join(ROOT, 'lib', 'protocol', 'handlers', 'process-control.
 const ROW = { src: HELPERS, suite: 'test/unit/helpers-stop.test.js' };
 const COUNT = { src: HELPERS, suite: 'test/unit/helpers-count.test.js' };
 const CARDS = { src: path.join(ROOT, 'public', 'conversation-state.js'), suite: 'test/unit/room-stop-view.test.js' };
+// A Codex lead's turns through the wiring a conversation uses, with no server.
+const PLACE_SUITE = 'test/unit/codex-helpers-place.test.js';
+const MARK = { src: HELPERS, suite: PLACE_SUITE };
+const TURNS = { src: path.join(ROOT, 'codex-appserver.js'), suite: PLACE_SUITE };
+const WIRING = { src: path.join(ROOT, 'lib', 'runtime', 'codex-glue.js'), suite: PLACE_SUITE };
 // The server end to end, against the stub Claude and the stub Codex.
 const STOP_SUITE = 'test/integration/helpers-stop.test.js';
 const CODEX_SUITE = 'test/integration/codex-helpers.test.js';
@@ -66,6 +71,10 @@ function only(target, testName) {
   return named.get(key);
 }
 
+// Named as well: placed without the stopped set, the whole suite waits out a held call.
+const PLACED = 'a lone call for a stopped teammate, once no helper runs, is refused and never a handoff';
+const LONE = 'a lone call for a stopped teammate, once no helper runs, is refused and starts nobody';
+
 const MUTATIONS = [
   // ===== A ROW'S STOP ENDS THAT HELPER =====
   [ROW, 'a row\'s Stop does not check the row belongs to the conversation\'s run',
@@ -77,6 +86,18 @@ const MUTATIONS = [
   [ROW, 'the stopped set is not emptied at the request\'s end',
     '  if (state) state.stopped.clear();\n',
     ''],
+  [only(ROW, PLACED), 'a message is placed without the teammates the person stopped',
+    '    ...placeCalls(entry.agentId, calls, { stopped: state.stopped, busy: helpersBusy(convoId) }),',
+    '    ...placeCalls(entry.agentId, calls, { busy: helpersBusy(convoId) }),'],
+  [only(CLAUDE, LONE), 'a message is placed without the teammates the person stopped, through the server',
+    '    ...placeCalls(entry.agentId, calls, { stopped: state.stopped, busy: helpersBusy(convoId) }),',
+    '    ...placeCalls(entry.agentId, calls, { busy: helpersBusy(convoId) }),'],
+  [only(ROW, PLACED), 'a lone call for a stopped teammate is not checked',
+    '  const placed = calls.map(({ id, input }) => ({ id, input, verdict: classifyCall(leadId, input, { stopped }) }));',
+    '  const placed = calls.map(({ id, input }) => ({ id, input, verdict: classifyCall(leadId, input, { stopped: calls.length > 1 ? stopped : null }) }));'],
+  [only(CLAUDE, LONE), 'a lone call for a stopped teammate is not checked, through the server',
+    '  const placed = calls.map(({ id, input }) => ({ id, input, verdict: classifyCall(leadId, input, { stopped }) }));',
+    '  const placed = calls.map(({ id, input }) => ({ id, input, verdict: classifyCall(leadId, input, { stopped: calls.length > 1 ? stopped : null }) }));'],
 
   // ===== THE CONVERSATION'S STOP ENDS ONLY THE REPLY =====
   [only(REPLY, 'the reply stops, the batch goes on'), 'the reply\'s Stop kills the process',
@@ -113,6 +134,21 @@ const MUTATIONS = [
   [only(CODEX, 'interrupt error'), 'an interrupt error is drawn as "Stopped by you"',
     "    if (!worked) {\n      if (row.state === 'running') row.stopFailed = true;",
     "    if (!worked && row.state !== 'running') {\n      if (row.state === 'running') row.stopFailed = true;"],
+  [MARK, 'a Codex row\'s Stop marks its helper stopped whenever the interrupt works',
+    '    if (entry._turnThreadId === rec.leadThreadId) rec.stopped = true;\n',
+    '    rec.stopped = true;\n'],
+  [MARK, 'a Codex row\'s Stop never marks its helper stopped',
+    '    if (entry._turnThreadId === rec.leadThreadId) rec.stopped = true;\n',
+    ''],
+  [TURNS, 'a helper given more work in a later turn is still told to the turn that first recorded it',
+    '      rec.notify = this._activeTurns.get(rec.leadThreadId).helpers || rec.notify;\n',
+    ''],
+  [WIRING, 'a turn is never the person\'s to have stopped',
+    '      cancelled: () => entry.cancelled === true,\n',
+    '      cancelled: () => false,\n'],
+  [WIRING, 'whether the person stopped the turn is taken out of the wiring',
+    '      cancelled: () => entry.cancelled === true,\n',
+    ''],
   [ROW, 'a Codex batch is kept before its row\'s Stop is answered',
     "(row.kind === 'codex' ? !keptOf(row).stopping : ",
     "(row.kind === 'codex' ? true : "],
