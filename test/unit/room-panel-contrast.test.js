@@ -1,11 +1,13 @@
 'use strict';
-// The colors of the helpers panel and the note under the composer, measured
-// in the dark theme and the light theme from the token values in tokens.css,
-// in the form of turn-used-contrast.test.js.
+// The colors of the helpers panel, the note under the composer and the notice
+// for a file two helpers edited, measured in the dark theme and the light
+// theme from the token values in tokens.css, in the form of
+// turn-used-contrast.test.js.
 //
 // Each row names a rule in room-panel.css, the property carrying the color and
 // the token it must read, and the surface it sits on: the panel's own
-// background, --surface, or the composer's area, --elevated. 4.5:1 for text,
+// background, --surface, the composer's area, --elevated, or the notice's,
+// --card. 4.5:1 for text,
 // 3:1 for an icon or an edge. Nothing is a number typed beside a token.
 const { test, describe } = require('node:test');
 const assert = require('node:assert');
@@ -68,7 +70,18 @@ const PAIRS = [
   ['a helper\'s report', '.room-report', 'color', '--text-1', '--surface', 4.5],
   ['the time a helper worked', '.room-worked', 'color', '--text-2-strong', '--surface', 4.5],
   ['a helper\'s tokens', '.room-tokens', 'color', '--text-2-strong', '--surface', 4.5],
+  ['a file two helpers edited', '.overlap-text', 'color', '--text-1', '--card', 4.5],
+  ['what isn\'t checked', '.overlap-more', 'color', '--text-2-strong', '--card', 4.5],
+  ['the caution icon', '.msg-stopped.msg-overlap > svg', 'color', '--attention-text', '--card', 3],
 ];
+
+describe('the notice for a file two helpers edited is drawn on --card', () => {
+  test('.msg-stopped takes --card for its background, the overlap rules set none, and its edge is the caution hue', () => {
+    assert.strictEqual(rules('public/styles/views/chat.css').get('.msg-stopped').get('background'), 'var(--card)');
+    assert.strictEqual(tokenOf('.msg-stopped.msg-overlap', 'border-color'), '--attention');
+    for (const [selector, rule] of SHEET) if (/overlap/.test(selector)) assert.deepStrictEqual([...rule.keys()].filter((k) => k.startsWith('background')), [], selector);
+  });
+});
 
 describe('the panel is drawn on --surface', () => {
   test('.room-panel takes --surface for its background', () => {

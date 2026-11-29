@@ -348,7 +348,34 @@ function buildDelegateStoppedNotice(content) {
   return n;
 }
 
-// Draw that notice at the foot of the open thread, live.
+// The notice for a file two helpers of a batch edited, built from the server's
+// line: its sentences, and what isn't checked apart from them. Set as text, as
+// above: the names and the paths come from agents.
+const OVERLAP_UNCHECKED = "Edits made by shell commands aren't checked.";
+function buildOverlapNotice(content) {
+  const SVG = 'http://www.w3.org/2000/svg';
+  const n = document.createElement('div');
+  n.className = 'msg-stopped msg-overlap';
+  n.setAttribute('role', 'status');
+  const icon = document.createElementNS(SVG, 'svg');
+  for (const [k, v] of [['width', '16'], ['height', '16'], ['viewBox', '0 0 24 24'], ['fill', 'none'], ['stroke', 'currentColor'],
+    ['stroke-width', '1.8'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']]) icon.setAttribute(k, v);
+  for (const d of ['m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3', 'M12 9v4', 'M12 17h.01']) {
+    const stroke = document.createElementNS(SVG, 'path');
+    stroke.setAttribute('d', d);
+    icon.appendChild(stroke);
+  }
+  n.appendChild(icon);
+  const text = String(content || '');
+  const told = text.endsWith(OVERLAP_UNCHECKED);
+  const part = (cls, words) => { const el = document.createElement('div'); el.className = cls; el.textContent = words; n.appendChild(el); };
+  part('overlap-text', told ? text.slice(0, -OVERLAP_UNCHECKED.length).trimEnd() : text);
+  if (told) part('overlap-more', OVERLAP_UNCHECKED);
+  return n;
+}
+
+// Draw either notice at the foot of the open thread, live.
+function addOverlapMsg(content) { document.getElementById('messages').appendChild(buildOverlapNotice(content)); scrollBottom(); }
 function addDelegateStoppedMsg(content) { document.getElementById('messages').appendChild(buildDelegateStoppedNotice(content)); scrollBottom(); }
 
 // THE CARD SHOWN WHEN CLAUDE CODE'S SESSION HAS EXPIRED (a 401), with one
@@ -567,10 +594,10 @@ function renderSessionHistory(d) {
       if (typeof msg.key === 'string' && msg.key) frag.appendChild(createSummarisedDivider({ key: msg.key }));
       continue;
     }
-    // A delegate that stopped before finishing: the server's stored line,
-    // drawn as the notice it was live.
-    if (msg.type === 'delegation') {
-      const notice = buildDelegateStoppedNotice(msg.content || '');
+    // A delegate that stopped before finishing, or a file two helpers edited:
+    // the server's stored line, drawn as the notice it was live.
+    if (msg.type === 'delegation' || msg.type === 'overlap') {
+      const notice = msg.type === 'overlap' ? buildOverlapNotice(msg.content || '') : buildDelegateStoppedNotice(msg.content || '');
       notice.classList.add('history-msg');
       notice.style.animation = 'none';
       frag.appendChild(notice);
@@ -650,13 +677,13 @@ function renderSessionHistory(d) {
   // and the replay loop skips them (auto-divider on the following agent triggers).
   const historyMsgs = d.messages.filter(m => !m.content || !m.content.includes('[WORKSPACE_ANALYSIS]')).map(m => ({
     role: m.type === 'routing' ? 'routing' : (m.role === 'user' || m.role === 'system' ? m.role : 'agent'),
-    // The stopped line is the server's own words, kept exactly as stored.
-    content: m.type === 'delegation' ? (m.content || '') : (m.role !== 'user' ? stripRundockMarkers(m.content || '').trim() : m.content),
+    // These lines are the server's own words, kept exactly as stored.
+    content: m.type === 'delegation' || m.type === 'overlap' ? (m.content || '') : (m.role !== 'user' ? stripRundockMarkers(m.content || '').trim() : m.content),
     agentId: m.agentId || convo.agentId,
     timestamp: m.timestamp || null,
     isHistory: true,
     ...(m.type === 'compaction' ? { type: 'compaction', key: m.key } : {}),
-    ...(m.type === 'delegation' ? { type: 'delegation' } : {}),
+    ...(m.type === 'delegation' || m.type === 'overlap' ? { type: m.type } : {}),
     ...(m.type === 'helpers' ? { type: 'helpers', helpers: m.helpers } : {})
   }));
   // Prepend to existing messages (load-more adds older messages before existing ones)
@@ -2301,7 +2328,7 @@ function helperOrigin(d) {
 return {
   dispatchMessage, sendMessage, startProcessing, finishProcessing,
   cancelProcessing, handleActiveProcesses, addAgentMsg, addUserMsg,
-  addSystemMsg, addDelegateStoppedMsg, toolAllowFailed, streamTextAfterCut, buildDelegationDivider, buildDelegateStoppedNotice, renderAuthErrorCard, copyAuthCmd, agentDisplayName,
+  addSystemMsg, addDelegateStoppedMsg, addOverlapMsg, toolAllowFailed, streamTextAfterCut, buildDelegationDivider, buildDelegateStoppedNotice, buildOverlapNotice, renderAuthErrorCard, copyAuthCmd, agentDisplayName,
   renderCodexQuotaCard, renderCodexGuidanceCard, renderCodexErrorPill,
   createHistoryDivider, renderSessionHistory, classifyRisk,
   describeToolRequest, toolAllowKey, handlePermissionRequest, setStandingToolAllows,
