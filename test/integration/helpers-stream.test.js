@@ -1699,6 +1699,8 @@ test('the next call after a refused start', async () => {
   say(convo, 'asked again');
   const rows = await rowsWhen(convo, since, (r) => r.length === 2, 'the next call for that work');
   assert.deepStrictEqual(rows.map((r) => [r.toolUseId, r.state]), [[ran.id, 'running'], [again.id, 'running']], 'is placed as any call is');
+  // The row is listed before the stub has written the hook's answer.
+  assert.ok(await h.waitUntil(() => hookAnswer(again.id), { timeout: 20000 }), 'it was answered');
   assert.deepStrictEqual(hookAnswer(again.id), allowedAnswer(false));
   for (const c of [again, ran]) finishHelper(c.id);
 });
