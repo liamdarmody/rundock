@@ -264,9 +264,12 @@ describe('helpers_changed', () => {
     line(convo, fx.taskNotification({ taskId: 'k1', toolUseId: 't1', status: 'completed' }));
     const all = changes(convo);
     assert.deepStrictEqual(all.map((m) => m.helpers.map((r) => [r.state, r.step])), [[['running', null]], [['running', { type: 'Read', detail: null }]], [['completed', { type: 'Read', detail: null }]]]);
-    assert.deepStrictEqual(all[2], {
+    // The ended row's time is the server's clock, which no test can fix.
+    const { durationMs, ...ended } = all[2].helpers[0];
+    assert.ok(Number.isSafeInteger(durationMs) && durationMs >= 0, `a time: ${durationMs}`);
+    assert.deepStrictEqual({ ...all[2], helpers: [ended] }, {
       type: 'helpers_changed', _conversationId: convo, agentId: 'wren',
-      helpers: [{ toolUseId: 't1', agent: 'Explore', kind: 'builtin', task: 'Look around', state: 'completed', step: { type: 'Read', detail: null }, batch: 't1', file: null, lead: 'wren' }],
+      helpers: [{ toolUseId: 't1', agent: 'Explore', kind: 'builtin', task: 'Look around', state: 'completed', step: { type: 'Read', detail: null }, batch: 't1', file: null, lead: 'wren', report: null, tokens: null }],
       most: { t1: 1 },
     });
   });
@@ -345,6 +348,48 @@ async function capEventsAt(convo, count) {
 // close together can land in either order: outcomes are compared sorted, and
 // the order calls start in is read from their answers.
 const outcomes = (events) => events.map((e) => e.d && e.d.outcome).sort();
+
+describe('what an ended row carries', () => {
+  // Claude Code's progress lines carry a usage from the start, zeros
+  // included; a helper that ran took time and tokens, so a zero is none.
+  test('a count of 0 is none counted: the tokens are null and the time is the server\'s clock', async () => {
+    names('readLeadResult');
+    const convo = freshConvo();
+    await allowed(convo, [explore('z1')]);
+    line(convo, fx.taskStarted({ taskId: 'task_z1', toolUseId: 'z1', subagentType: 'Explore' }));
+    line(convo, fx.taskProgress({ taskId: 'task_z1', toolUseId: 'z1', lastToolName: 'Read' }));
+    await tick(40);
+    finishTask(convo, 'z1');
+    const row = lastRows(convo)[0];
+    assert.strictEqual(row.tokens, null, 'never 0 in place of a count');
+    assert.ok(row.durationMs >= 30, `timed by the clock, ${row.durationMs} ms`);
+  });
+
+  test('a capped row never ran: no report, no time and no tokens', async () => {
+    names('readLeadResult');
+    const convo = freshConvo();
+    await withHold(40, async () => {
+      const answers = ask(convo, explores(6, 40));
+      await Promise.all(answers);
+    });
+    const m = helpers();
+    m.readLeadResult(convo, fx.leadToolResult('c45', 'At most five helpers run at once.'));
+    const capped = lastRows(convo).find((r) => r.capped);
+    assert.ok(capped, 'one row is capped');
+    assert.deepStrictEqual([capped.report, capped.durationMs, capped.tokens], [null, null, null]);
+  });
+
+  test('the first tool_result for a helper\'s call is its report, and a user line with no results sets nothing', async () => {
+    const m = names('readLeadResult');
+    const convo = freshConvo();
+    await allowed(convo, [explore('h1')]);
+    m.readLeadResult(convo, { type: 'user', message: { role: 'user', content: 'plain words' } });
+    m.readLeadResult(convo, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'h1', content: 'first answer' }] } });
+    m.readLeadResult(convo, fx.leadToolResult('h1', 'a later answer'));
+    finishTask(convo, 'h1');
+    assert.strictEqual(lastRows(convo)[0].report, 'first answer', 'the first result for the call is its report');
+  });
+});
 
 describe('the cap of five helpers at once', () => {
   test('as shipped, a held call waits 100 seconds for a slot and at most five helpers run at once', () => {

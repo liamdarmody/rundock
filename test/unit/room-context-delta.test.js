@@ -1071,3 +1071,30 @@ describe('the stored conversation can only reach a delegate through the cap', ()
     }
   });
 });
+
+// A BATCH OF HELPERS KEPT FOR THE PERSON (lib/store/transcripts.js,
+// appendHelpersRecord) is in the transcript beside the turns, filed under its
+// lead. It is no agent's turn, the lead's included.
+describe('a batch of helpers kept in the transcript never reaches an agent', () => {
+  const record = (extra = {}) => ({ role: 'system', agent: 'wren', text: '', type: 'helpers', batch: 'b1', runtime: 'claude', most: 2, rows: [], ...extra });
+
+  test('a record put at the end, after turns the lead missed, leaves them missed', () => {
+    const t = [{ role: 'agent', agent: 'wren', text: 'Starting two.' }, { role: 'agent', agent: 'ash', text: 'ASH FINDINGS' }, record()];
+    const d = deltaSince(t, 'wren');
+    assert.match(String(d.text), /ASH FINDINGS/, 'the record is not the lead\'s last turn');
+  });
+
+  test('a record holding text is left out of the delta, and what was missed beside it is kept', () => {
+    const t = [{ role: 'agent', agent: 'wren', text: 'Starting two.' }, record({ agent: 'ash', text: 'RECORD WORDS' }), { role: 'agent', agent: 'ash', text: 'ASH FINDINGS' }];
+    const d = deltaSince(t, 'wren');
+    assert.match(String(d.text), /ASH FINDINGS/);
+    assert.doesNotMatch(String(d.text), /RECORD WORDS/);
+  });
+
+  test('an arriving agent is given the conversation without the record', () => {
+    const t = [{ role: 'user', text: 'go' }, { role: 'agent', agent: 'wren', text: 'Starting two.' }, record({ text: 'RECORD WORDS' })];
+    const d = deltaSince(t, 'vox', undefined, [], null, true);
+    assert.match(String(d.text), /Starting two\./);
+    assert.doesNotMatch(String(d.text), /RECORD WORDS/);
+  });
+});

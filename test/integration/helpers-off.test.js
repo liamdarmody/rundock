@@ -437,6 +437,62 @@ test('with helpers off, active_processes carries no helpers, most or replying, a
   fs.writeFileSync(gate, 'go');
 });
 
+// WHAT A HELPER LEAVES, WITH HELPERS OFF. A Wren turn that calls Agent for
+// Explore and Ash, with every line a report, a time and a token count are read
+// from: no row, nothing kept in the transcript, and the history the page is
+// sent and what a returning agent is told are the same as before.
+//
+// By design these pass on a server that keeps no record too. Their sibling in
+// helpers-stream.test.js, "with helpers on, a foreground batch is kept once,
+// directly after the lead's message that started it", reads the same kinds of
+// line and fails there.
+const { deltaSince } = require('../../lib/store/transcripts.js');
+const LEFT_FIELDS = ['report', 'durationMs', 'tokens', 'helpers'];
+const carriesLeft = (value) => value !== null && typeof value === 'object'
+  && (LEFT_FIELDS.some((k) => k in value) || Object.values(value).some(carriesLeft));
+async function historyOf(convo) {
+  const since = client.messages.length;
+  client.send({ type: 'get_session_history', conversationId: convo, sessionIds: [], limit: 200 });
+  const { msg } = await client.waitFor((m) => m.type === 'session_history' && m.conversationId === convo, { since, label: 'the history' });
+  return msg.messages;
+}
+const entry = ({ timestamp, ...rest }) => rest;
+
+test('with helpers off, a Wren turn that calls Agent for Explore and Ash keeps no row, report, time, tokens or record, and the transcript, the history and the delta are as they were', async () => {
+  const convo = open('off-record');
+  const explore = agentCall('Explore');
+  const ash = agentCall('ash');
+  h.writeScenario([
+    { match: { agent: 'wren', promptIncludes: 'off record turn' }, turn: [
+      { text: 'Two at once.' },
+      { agentTool: explore.input, id: explore.id },
+      { raw: fx.taskStarted({ taskId: 'task_off_record', toolUseId: explore.id, description: 'Look', subagentType: 'Explore' }) },
+      { raw: fx.taskNotification({ taskId: 'task_off_record', toolUseId: explore.id, status: 'completed', summary: 'EXPLORE-SUMMARY', usage: { total_tokens: 12410, tool_uses: 2, duration_ms: 70000 } }) },
+      { raw: fx.leadToolResult(explore.id, 'EXPLORE-REPORT') },
+      { agentTool: ash.input, id: ash.id },
+    ] },
+    { match: { agent: 'ash', promptIncludes: ash.input.prompt }, turn: [{ text: 'Ash is done.' }] },
+  ]);
+  const since = say(convo, 'off record turn');
+  await client.waitFor((m) => m.type === 'result' && m._conversationId === convo && m._agent === 'ash', { since, timeout: 20000, label: 'Ash\'s result' });
+  await h.delay(500);
+  assert.deepStrictEqual(helpersChanged(convo), [], 'no row reached the page');
+  assert.deepStrictEqual(helpers().helperRows(convo), [], 'and the server holds none');
+  const stored = h.internal.loadTranscript(convo);
+  assert.deepStrictEqual(stored.filter((t) => t.type === 'helpers' || carriesLeft(t)), [], 'nothing kept');
+  assert.deepStrictEqual(stored.map(entry), [
+    { role: 'user', agent: 'user', text: 'off record turn' },
+    { role: 'agent', agent: 'wren', text: '[Agent]\nTwo at once.' },
+    { role: 'agent', agent: 'ash', text: 'Ash is done.' },
+  ], 'the transcript as it was');
+  assert.deepStrictEqual((await historyOf(convo)).map(entry), [
+    { role: 'user', content: 'off record turn', agentId: null },
+    { role: 'assistant', content: 'Two at once.', agentId: 'wren' },
+    { role: 'assistant', content: 'Ash is done.', agentId: 'ash' },
+  ], 'the history as it was');
+  assert.deepStrictEqual(deltaSince(stored, 'wren'), { text: 'ASH: Ash is done.', truncated: 0, clipped: 0 }, 'what Wren is told as it was');
+});
+
 // A CODEX LEAD'S HELPERS WITH HELPERS OFF. Fern's turn on the app-server
 // starts helpers of its own; with the switch off, nothing of theirs reaches
 // Fern's turn, the page or the conversation.

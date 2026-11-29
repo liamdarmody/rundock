@@ -7,12 +7,16 @@
 // required in Node.
 //
 // Everything a helper or agent wrote (a task, a step, a file name, a nickname,
-// a role) is drawn with textContent, never markup. A finished row's file is a
-// link only while treePathOf finds it in the workspace's tree, asked again at
-// click time, and it opens through openWorkspaceFilePath.
+// a role, a report) is drawn with textContent, never markup. A finished row's
+// file is a link only while treePathOf finds it in the workspace's tree, asked
+// again at click time, and it opens through openWorkspaceFilePath. Once every
+// row has ended the panel folds to one line, opened with Show, and each
+// finished row has Details: what its helper reported, how long it worked and
+// the tokens its runtime counted.
 //
 // Reached at call time: activeConversation, agents, getConvoState, ws,
-// treePathOf, openWorkspaceFilePath, RundockRoomWords and RundockChatMarkup.
+// treePathOf, openWorkspaceFilePath, turnWorkedLabel, groupThousands,
+// RundockRoomWords and RundockChatMarkup.
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.RundockRoomPanel = factory();
@@ -25,6 +29,12 @@
 
   const words = () => RundockRoomWords;
   const unfinished = (row) => !row.capped && (row.state === 'running' || row.state === 'waiting');
+  const ended = (row) => ['completed', 'failed', 'killed'].includes(row.state);
+  const counted = (n) => Number.isSafeInteger(n) && n >= 0;
+  const reported = (row) => typeof row.report === 'string' && row.report !== '';
+  const hasTokens = (row) => counted(row.tokens) && row.tokens > 0;
+  // A finished row has Details when it ran and left something to show.
+  const hasDetails = (row) => ended(row) && !row.capped && (reported(row) || counted(row.durationMs) || hasTokens(row));
   const agentOf = (id) => (typeof agents !== 'undefined' ? agents : []).find((a) => a && a.id === id) || null;
   const nameOf = (id) => (agentOf(id) ? agentOf(id).displayName : String(id || ''));
   // A row as the words name it: a teammate by name, any other helper as its
@@ -91,6 +101,8 @@
     const rows = Array.isArray(msg.helpers) ? msg.helpers : [];
     const groups = new Map();
     for (const row of rows) groups.set(row.batch || row.toolUseId, (groups.get(row.batch || row.toolUseId) || []).concat(row));
+    // A batch drawn from its record is as it ended: live rows change nothing.
+    for (const key of groups.keys()) if (room.batches.has(key) && room.batches.get(key).recorded) groups.delete(key);
     const fresh = new Set();
     for (const [key, list] of groups) {
       if (room.batches.has(key)) continue;
@@ -98,7 +110,7 @@
       // Live, the lead message in the thread as its first row arrives is
       // recorded, on screen or not; a reloaded row has no such record.
       const anchor = msg.type === 'helpers_changed' ? anchorNow(convoId) : null;
-      room.batches.set(key, { lead: list[0].lead || msg.agentId || null, rows: [], most: 0, others: new Map(), el: null, anchor });
+      room.batches.set(key, { lead: list[0].lead || msg.agentId || null, rows: [], most: 0, others: new Map(), el: null, anchor, shown: false, open: new Set() });
     }
     // Each message lists every row the server holds for the conversation, so
     // a row it leaves out was removed: a lead's close drops its waiting rows
@@ -117,6 +129,74 @@
     }
     draw(convoId, fresh);
   }
+
+  // A FINISHED BATCH IN THE CONVERSATION. Once it has folded it is kept in the
+  // conversation's messages, directly after the message its panel sits under,
+  // so the conversation drawn again in this session draws its fold there. That
+  // message is recorded only as the lead's turn ends, so this is asked again
+  // whenever one is, and a batch first seen on a reload is under the last one.
+  function keepFinished(convoId) {
+    const room = rooms.get(convoId);
+    for (const [key, batch] of room ? room.batches : []) {
+      if (!batch.anchor && agentMessagesOf(convoId).length) batch.anchor = anchorNow(convoId);
+      if (batch.anchor) keep(convoId, key, batch);
+    }
+  }
+  const ROW_FIELDS = ['agent', 'kind', 'role', 'task', 'state', 'file', 'report', 'durationMs', 'tokens', 'capped', 'firstBatch'];
+  function keep(convoId, key, batch) {
+    if (batch.recorded || !batch.rows.length || !batch.rows.every(ended)) return;
+    const convo = (typeof conversations !== 'undefined' ? conversations : []).find((c) => c && c.id === convoId);
+    if (!convo || !Array.isArray(convo.messages)) return;
+    const helpers = {
+      batch: key, runtime: batch.rows.some((r) => r.kind === 'codex') ? 'codex' : 'claude', most: batch.most,
+      rows: batch.rows.map((r) => Object.fromEntries(ROW_FIELDS.map((f) => [f, r[f] === undefined ? null : r[f]]))),
+    };
+    const held = convo.messages.find((m) => m && m.type === 'helpers' && m.helpers && m.helpers.batch === key);
+    if (held) { held.helpers = helpers; return; }
+    const said = agentMessagesOf(convoId);
+    const { before, next } = batch.anchor;
+    const i = before ? said.indexOf(before) : -1;
+    if (before && i === -1) return;
+    const under = next || !before ? said[i + 1] : before;
+    if (!under) return;
+    let at = convo.messages.indexOf(under) + 1;
+    while (convo.messages[at] && convo.messages[at].type === 'helpers') at += 1;
+    // The line under an earlier session's messages stays where it is.
+    if (at < (convo._historyCount || 0)) convo._historyCount += 1;
+    convo.messages.splice(at, 0, { role: 'system', type: 'helpers', content: '', agentId: batch.lead, helpers, timestamp: new Date().toISOString() });
+  }
+
+  // A kept batch, or one history sent, drawn as its folded panel, closed, from
+  // its record: the batch already here is drawn again in its place. Only the
+  // fields a record holds are read, each of the right type, and a record with
+  // no rows draws nothing.
+  function recorded(convoId, record, leadId) {
+    const rows = record && Array.isArray(record.rows) ? rowsOf(record.rows) : [];
+    if (!rows.length) return null;
+    const room = rooms.get(convoId) || { batches: new Map() };
+    rooms.set(convoId, room);
+    const key = typeof record.batch === 'string' && record.batch ? record.batch : `record-${++recordSeq}`;
+    let batch = room.batches.get(key);
+    if (!batch) {
+      batch = { lead: leadId || null, rows, most: counted(record.most) ? record.most : 0, others: new Map(), el: null, anchor: null, recorded: true };
+      room.batches.set(key, batch);
+    }
+    if (batch.el) batch.el.remove();
+    Object.assign(batch, { shown: false, open: new Set() });
+    batch.el = shell(key);
+    fill(convoId, batch);
+    return batch.el;
+  }
+  function rowsOf(rows) {
+    const str = (v) => (typeof v === 'string' ? v : null);
+    const num = (v) => (counted(v) ? v : null);
+    return rows.filter((r) => r && typeof r === 'object').map((r) => ({
+      agent: str(r.agent) || '', kind: ['teammate', 'builtin', 'codex'].includes(r.kind) ? r.kind : 'builtin', role: str(r.role), task: str(r.task),
+      state: ended(r) ? r.state : 'killed', step: null, file: str(r.file), report: str(r.report), durationMs: num(r.durationMs), tokens: num(r.tokens),
+      capped: r.capped === true, firstBatch: r.firstBatch === true,
+    }));
+  }
+  let recordSeq = 0;
 
   // The lead message in the thread now: the one still being written, else the
   // last one the conversation recorded. Kept as the agent message before it
@@ -154,10 +234,13 @@
   // time and filled again each time; then the note under the composer.
   // `fresh` holds the batches this message showed first.
   function draw(convoId, fresh) {
+    keepFinished(convoId);
     const room = rooms.get(convoId);
     const messages = document.getElementById('messages');
     if (room && messages && typeof activeConversation !== 'undefined' && activeConversation && activeConversation.id === convoId) {
       for (const [key, batch] of room.batches) {
+        // A recorded batch is drawn only where its record is.
+        if (batch.recorded && !batch.el.isConnected) continue;
         if (!batch.el || !batch.el.isConnected) batch.el = place(convoId, messages, key, fresh && fresh.has(key) ? null : batch.anchor);
         fill(convoId, batch);
       }
@@ -172,16 +255,26 @@
   // the message recorded for it. Only a batch with no record, first seen on a
   // reload, goes after the last agent message.
   function place(convoId, messages, key, anchor) {
-    const panel = el('div', 'room-panel');
-    panel.setAttribute('data-batch', key);
+    const panel = shell(key);
     const streaming = getConvoState(convoId).currentStreamingMsg;
     let at = (anchor && recordedAt(convoId, messages, anchor))
       || (streaming && streaming.parentNode === messages ? streaming : agentEls(messages).pop());
     while (at && at.nextElementSibling && at.nextElementSibling.classList.contains('room-panel')) at = at.nextElementSibling;
     if (at) at.after(panel);
     else messages.appendChild(panel);
+    return panel;
+  }
+  // A panel's parts: the title line, with the fold line and Show beside it
+  // for when the batch has finished, then the rate line, the notice and the rows.
+  function shell(key) {
+    const panel = el('div', 'room-panel');
+    panel.setAttribute('data-batch', key);
     const head = el('div', 'room-head');
-    head.append(el('span', 'room-title'));
+    const fold = el('span', 'room-fold');
+    const show = button('room-show', 'Show');
+    fold.hidden = true;
+    show.hidden = true;
+    head.append(el('span', 'room-title'), fold, show);
     const rows = el('div', 'room-rows');
     rows.setAttribute('aria-live', 'polite');
     panel.append(head, el('div', 'room-rate'), el('div', 'room-notice'), rows);
@@ -203,14 +296,30 @@
     setText(panel.querySelector('.room-rate'), W.rateLine(lead, rows.filter((r) => !r.capped).map((r) => member(r, batch.lead)), batch.most + 1, others));
     const notice = panel.querySelector('.room-notice');
     setText(notice, rows.some((r) => r.firstBatch) ? W.codexNotice(lead, rows.length) : '');
-    notice.hidden = !notice.textContent;
+    const box = panel.querySelector('.room-rows');
+    // Once every row has ended the panel is one line, the title's words then
+    // how the batch ended, with Show; opened, the rest shows as it last read.
+    const folded = rows.length > 0 && rows.every(ended);
+    const open = !folded || batch.shown;
+    const title = head.querySelector('.room-title');
+    const fold = head.querySelector('.room-fold');
+    const show = head.querySelector('.room-show');
+    title.hidden = folded;
+    fold.hidden = !folded;
+    show.hidden = !folded;
+    setText(fold, folded ? W.foldLine(title.textContent, W.outcome(rows.map((r) => ({ name: r.kind === 'teammate' ? nameOf(r.agent) : null, finished: r.state === 'completed' && !r.capped })))) : '');
+    setText(show, batch.shown ? 'Hide' : 'Show');
+    show.setAttribute('aria-expanded', String(batch.shown));
+    show.onclick = () => { batch.shown = !batch.shown; fill(convoId, batch); };
+    panel.querySelector('.room-rate').hidden = !open;
+    notice.hidden = !open || !notice.textContent;
+    box.hidden = !open;
     // A row is drawn again only when something in it changed, so a step that
     // changes is read once.
-    const box = panel.querySelector('.room-rows');
     const labels = labelsOf(rows);
     const old = [...box.children];
     rows.forEach((row, i) => {
-      const drawn = rowEl(convoId, row, labels[i]);
+      const drawn = rowEl(convoId, row, labels[i], batch, i);
       if (old[i] && old[i].outerHTML === drawn.outerHTML) return;
       if (old[i]) old[i].replaceWith(drawn);
       else box.append(drawn);
@@ -226,7 +335,7 @@
     return rows.map((r) => (r.kind === 'teammate' ? nameOf(r.agent) : r.kind === 'builtin' ? labels.shift() : String(r.agent || '')));
   }
 
-  function rowEl(convoId, row, label) {
+  function rowEl(convoId, row, label, batch, at) {
     const box = el('div', 'room-row');
     box.setAttribute('data-state', row.capped ? 'capped' : String(row.state));
     const who = el('span', 'room-who');
@@ -240,7 +349,31 @@
       stop.setAttribute('aria-label', words().stopLabel(label));
       box.append(stop);
     }
+    if (hasDetails(row)) box.append(...detailsEls(row, label, batch, at));
     return box;
+  }
+
+  // Details, which opens in place under its row what the helper reported, how
+  // long it worked and the tokens its runtime counted. Whether a row is open
+  // is kept with the batch, so a row drawn again stays as it was.
+  function detailsEls(row, label, batch, at) {
+    const W = words();
+    const detail = el('div', 'room-detail');
+    // Text only: its Markdown marks, links and markup show as typed.
+    if (reported(row)) detail.append(el('div', 'room-report', row.report));
+    if (counted(row.durationMs)) detail.append(el('div', 'room-worked', turnWorkedLabel(row.durationMs)));
+    if (hasTokens(row)) detail.append(el('div', 'room-tokens', W.tokensLine(row.kind === 'codex' ? 'codex' : 'claude', groupThousands(row.tokens))));
+    const details = button('room-details', 'Details', () => {
+      if (!batch.open.delete(at)) batch.open.add(at);
+      set();
+    });
+    const set = () => {
+      details.setAttribute('aria-expanded', String(batch.open.has(at)));
+      detail.hidden = !batch.open.has(at);
+    };
+    details.setAttribute('aria-label', W.detailsLabel(label));
+    set();
+    return [details, detail];
   }
 
   // "Done: <name>", the name a link while the tree has the file.
@@ -294,5 +427,5 @@
     return room ? runningIn(room) : [];
   }
 
-  return { changed, draw, note, bolt, avatar, running, people };
+  return { changed, draw, note, bolt, avatar, running, people, recorded, keepFinished };
 }));

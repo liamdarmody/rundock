@@ -60,6 +60,14 @@ const PAIRS = [
   ['the focus ring', '.room-stop:focus-visible', 'outline', '--accent-control', '--surface', 3],
   ['the note under the composer', '.helpers-note', 'color', '--text-2-strong', '--elevated', 4.5],
   ['the note\'s working dot', '.helpers-note::before', 'background', '--working-text', '--elevated', 3],
+  ['a finished batch\'s fold line', '.room-fold', 'color', '--text-2-strong', '--surface', 4.5],
+  ['the Show and Hide label', '.room-show', 'color', '--text-2-strong', '--surface', 4.5],
+  ['the Show and Hide outline', '.room-show', 'border', '--border-strong', '--surface', 3],
+  ['the Details label', '.room-details', 'color', '--text-2-strong', '--surface', 4.5],
+  ['the Details outline', '.room-details', 'border', '--border-strong', '--surface', 3],
+  ['a helper\'s report', '.room-report', 'color', '--text-1', '--surface', 4.5],
+  ['the time a helper worked', '.room-worked', 'color', '--text-2-strong', '--surface', 4.5],
+  ['a helper\'s tokens', '.room-tokens', 'color', '--text-2-strong', '--surface', 4.5],
 ];
 
 describe('the panel is drawn on --surface', () => {
@@ -70,6 +78,16 @@ describe('the panel is drawn on --surface', () => {
     for (const selector of ['.room-stop:focus-visible', '.room-stop-all:focus-visible', '.room-file:focus-visible']) {
       assert.strictEqual(tokenOf(selector, 'outline'), '--accent-control', selector);
     }
+  });
+  test('the focus ring is on Show and on Details', () => {
+    for (const selector of ['.room-show:focus-visible', '.room-details:focus-visible']) {
+      assert.strictEqual(tokenOf(selector, 'outline'), '--accent-control', selector);
+    }
+  });
+  test('a report keeps its own line breaks', () => {
+    const report = SHEET.get('.room-report');
+    assert.ok(report, 'room-panel.css has a .room-report rule');
+    assert.strictEqual(report.get('white-space'), 'pre-wrap');
   });
 });
 

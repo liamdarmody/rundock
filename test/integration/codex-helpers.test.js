@@ -129,6 +129,120 @@ test('a helper whose own turn fails ends failed and stops being counted', async 
   await turnDone(convo, since);
 });
 
+test('a Codex helper\'s ended row carries its last agent message as its report, its turn\'s time and its thread\'s token total', async () => {
+  const convo = open('cxleaves');
+  const report = 'Rates are flat.\n\n**bold** and <b>markup</b>';
+  h.writeCodexScenario([{
+    match: { promptIncludes: 'LEAVES-ONE' }, text: 'Fern waited.', awaitHelpers: true,
+    helpers: [{ nickname: 'rates', text: report, usage: { inputTokens: 8000, outputTokens: 200 } }],
+  }]);
+  const since = say(convo, 'LEAVES-ONE please');
+  const { msg } = await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed', 'the rates row, completed');
+  const row = rowNamed(msg, 'rates');
+  assert.deepStrictEqual([row.report, row.durationMs, row.tokens], [report, 100, 8200]);
+  await turnDone(convo, since);
+});
+
+test('a Codex helper whose thread reports no token usage has null tokens, never 0', async () => {
+  const convo = open('cxnousage');
+  h.writeCodexScenario([{
+    match: { promptIncludes: 'NOUSAGE-ONE' }, text: 'Fern waited.', awaitHelpers: true,
+    helpers: [{ nickname: 'deck', text: 'Deck drafted.', usage: false }],
+  }]);
+  const since = say(convo, 'NOUSAGE-ONE please');
+  const { msg } = await rowsWhere(convo, since, (rows) => stateOf(rows, 'deck') === 'completed', 'the deck row, completed');
+  const row = rowNamed(msg, 'deck');
+  assert.deepStrictEqual([row.report, row.tokens], ['Deck drafted.', null]);
+  assert.strictEqual(row.durationMs, 100, 'its time is still its turn\'s');
+  await turnDone(convo, since);
+});
+
+test('a Codex batch is kept once, after Fern\'s message that started it and before her next, with its rows as they ended', async () => {
+  assert.strictEqual(typeof helpers().turnStored, 'function', 'helpers.js exports turnStored');
+  const convo = open('cxrecord');
+  const ratesGate = hold('record-rates');
+  const gate = hold('record');
+  h.writeCodexScenario([
+    { match: { promptIncludes: 'RECORD-ONE' }, text: 'Fern started two.', helpers: [{ nickname: 'rates', untilFile: ratesGate, text: 'Rates are flat.' }, { nickname: 'deck', untilFile: gate, text: 'Deck drafted.' }] },
+    { match: { promptIncludes: 'RECORD-TWO' }, text: 'Fern carries on.' },
+  ]);
+  const since = say(convo, 'RECORD-ONE please');
+  await turnDone(convo, since);
+  const records = () => (h.internal.loadTranscript(convo) || []).filter((t) => t.type === 'helpers');
+  // Both run until the page has shown both running, so two ran at once.
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'running' && stateOf(rows, 'deck') === 'running', 'both rows, running');
+  release(ratesGate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed', 'the rates row, completed');
+  await h.delay(200);
+  assert.deepStrictEqual(records(), [], 'deck still runs');
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'deck') === 'completed', 'the deck row, completed');
+  assert.ok(await h.waitUntil(() => records().length > 0, { timeout: 5000 }), 'the batch was kept');
+  await turnDone(convo, say(convo, 'RECORD-TWO please'));
+  const order = (h.internal.loadTranscript(convo) || []).map((t) => (t.type === 'helpers' ? 'record' : t.text));
+  assert.deepStrictEqual(order.slice(-4), ['Fern started two.', 'record', 'RECORD-TWO please', 'Fern carries on.']);
+  const [record] = records();
+  assert.deepStrictEqual([record.agent, record.runtime, record.most], ['fern', 'codex', 2]);
+  assert.deepStrictEqual(record.rows.map((r) => [r.agent, r.kind, r.state, r.report, r.tokens]).sort(), [['deck', 'codex', 'completed', 'Deck drafted.', 990], ['rates', 'codex', 'completed', 'Rates are flat.', 990]]);
+  await h.delay(200);
+  assert.strictEqual(records().length, 1, 'once');
+});
+
+test('a Codex batch whose last helper ends after Fern\'s second turn has been stored is kept after her message that started it, above the person\'s second message and her second reply', async () => {
+  assert.strictEqual(typeof helpers().turnStored, 'function', 'helpers.js exports turnStored');
+  const convo = open('cxplace');
+  const gate = hold('place');
+  h.writeCodexScenario([
+    { match: { promptIncludes: 'PLACE-ONE' }, text: 'Fern started two.', helpers: [{ nickname: 'rates', text: 'Rates are flat.' }, { nickname: 'deck', untilFile: gate, text: 'Deck drafted.' }] },
+    { match: { promptIncludes: 'PLACE-TWO' }, text: 'Fern carries on.' },
+  ]);
+  const stored = () => (h.internal.loadTranscript(convo) || []).map((t) => (t.type === 'helpers' ? 'record' : t.text));
+  const since = say(convo, 'PLACE-ONE please');
+  await turnDone(convo, since);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed' && stateOf(rows, 'deck') === 'running', 'rates completed and deck running');
+  await turnDone(convo, say(convo, 'PLACE-TWO please'));
+  // Deck is let go only now, so the batch can't be kept before her second
+  // reply is stored, and one added at the end would stand below it.
+  assert.deepStrictEqual(stored(), ['PLACE-ONE please', 'Fern started two.', 'PLACE-TWO please', 'Fern carries on.'], 'her second turn is stored while deck runs');
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'deck') === 'completed', 'the deck row, completed');
+  assert.ok(await h.waitUntil(() => stored().includes('record'), { timeout: 5000 }), 'the batch was kept');
+  assert.deepStrictEqual(stored(), ['PLACE-ONE please', 'Fern started two.', 'record', 'PLACE-TWO please', 'Fern carries on.']);
+});
+
+test('with helpers off, a Fern turn with a helper keeps no row, report, time, tokens or record, and the transcript, the history and the delta are as they were', async () => {
+  // By design this passes on a server that keeps no record too. Its sibling,
+  // "a Codex batch is kept once, after Fern's message that started it and
+  // before her next, with its rows as they ended", shares its setup and fails
+  // there.
+  const { deltaSince } = require('../../lib/store/transcripts.js');
+  const entry = ({ timestamp, ...rest }) => rest;
+  const convo = open('cxrecordoff');
+  helpers().HELPERS_ENABLED = false;
+  try {
+    h.writeCodexScenario([{ match: { promptIncludes: 'RECORDOFF-ONE' }, text: 'Fern started one.', awaitHelpers: true, helpers: [{ nickname: 'rates', text: 'Rates are flat.', usage: { inputTokens: 8000, outputTokens: 200 } }] }]);
+    const since = say(convo, 'RECORDOFF-ONE please');
+    await turnDone(convo, since);
+    await h.delay(300);
+    assert.deepStrictEqual([changes(convo, since), helpers().helperRows(convo)], [[], []], 'no row');
+    const stored = h.internal.loadTranscript(convo);
+    assert.deepStrictEqual(stored.map(entry), [
+      { role: 'user', agent: 'user', text: 'RECORDOFF-ONE please' },
+      { role: 'agent', agent: 'fern', text: 'Fern started one.' },
+    ], 'the transcript as it was');
+    const asked = client.messages.length;
+    client.send({ type: 'get_session_history', conversationId: convo, sessionIds: [], limit: 200 });
+    const { msg } = await client.waitFor((m) => m.type === 'session_history' && m.conversationId === convo, { since: asked, label: 'the history' });
+    assert.deepStrictEqual(msg.messages.map(entry), [
+      { role: 'user', content: 'RECORDOFF-ONE please', agentId: null },
+      { role: 'assistant', content: 'Fern started one.', agentId: 'fern' },
+    ], 'the history as it was');
+    assert.deepStrictEqual(deltaSince(stored, 'ash', undefined, [], null, true), { text: 'USER: RECORDOFF-ONE please\n\nFERN: Fern started one.', truncated: 0, clipped: 0 }, 'what an arriving agent is told as it was');
+  } finally {
+    helpers().HELPERS_ENABLED = true;
+  }
+});
+
 test('a helper still running when Fern\'s turn ends keeps its row and count, and gets its end state later', async () => {
   const convo = open('cxlate');
   const gate = hold('late');

@@ -575,6 +575,12 @@ function renderSessionHistory(d) {
       frag.appendChild(notice);
       continue;
     }
+    // A batch of helpers that ran: its folded panel, closed, where it sat.
+    if (msg.type === 'helpers') {
+      const panel = typeof RundockRoomPanel !== 'undefined' && RundockRoomPanel.recorded(convo.id, msg.helpers, msg.agentId || convo.agentId);
+      if (panel) frag.appendChild(panel);
+      continue;
+    }
     const div = document.createElement('div');
     div.style.animation = 'none';
     if (msg.role === 'system') {
@@ -649,7 +655,8 @@ function renderSessionHistory(d) {
     timestamp: m.timestamp || null,
     isHistory: true,
     ...(m.type === 'compaction' ? { type: 'compaction', key: m.key } : {}),
-    ...(m.type === 'delegation' ? { type: 'delegation' } : {})
+    ...(m.type === 'delegation' ? { type: 'delegation' } : {}),
+    ...(m.type === 'helpers' ? { type: 'helpers', helpers: m.helpers } : {})
   }));
   // Prepend to existing messages (load-more adds older messages before existing ones)
   convo.messages = [...historyMsgs, ...convo.messages];
@@ -2299,5 +2306,6 @@ return {
   reconcilePendingPermissions, cardArming,
   formatToolName, formatToolShort, buildActivitySummary, scrollBottom,
   createSummarisedDivider, drawCompactionDivider, showSummarising, clearSummarising,
+  turnWorkedLabel, groupThousands,
 };
 }));

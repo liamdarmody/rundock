@@ -1,0 +1,190 @@
+'use strict';
+// WHERE A CODEX BATCH IS KEPT, THROUGH THE WIRING A CONVERSATION'S TURN USES.
+//
+// A Codex lead's batch is kept directly after the entry its turn stored,
+// however much the conversation holds by the time the last helper ends. What
+// says which entry that is belongs to the turn's own wiring
+// (lib/runtime/codex-glue.js codexHelperOpts): where the transcript stood as
+// the turn started, the turn's end, and the turn's id. So these tests run the
+// real turns, on a private copy of the host, against the real runtime client
+// with its transport replaced and each server line fed in. A later turn's
+// reply is always stored before the last helper ends, so a record that is
+// merely added at the end stands in the wrong place.
+//
+// Never the server, so it writes nothing into the checkout: the only folders
+// it makes are temporary ones, removed when the process ends. Its turns run
+// the answer-file guard, which watches the home folder's shell startup files.
+require('../helpers/made-up-home.js');
+const { test, before, after } = require('node:test');
+const assert = require('node:assert');
+
+const appserver = require('../../codex-appserver.js');
+const codex = require('../../codex.js');
+const config = require('../../lib/config.js');
+const prompt = require('../../lib/agents/prompt.js');
+const helpers = require('../../lib/delegation/helpers.js');
+const transcripts = require('../../lib/store/transcripts.js');
+const { makeWorkspace, agentFile } = require('../helpers/workspace.js');
+const P = require('../fixtures/codex-appserver-protocol.js');
+
+const THREAD_A = '019f5515-d017-7c50-9b98-caa1b5fb1001';
+const THREAD_B = '019f5515-d017-7c50-9b98-caa1b5fb1002';
+
+const GLUE_KEY = require.resolve('../../lib/runtime/codex-glue.js');
+// A private copy of the host, so its app-server is this file's own.
+function freshGlue() {
+  const cached = require.cache[GLUE_KEY];
+  delete require.cache[GLUE_KEY];
+  const mod = require(GLUE_KEY);
+  delete require.cache[GLUE_KEY];
+  if (cached) require.cache[GLUE_KEY] = cached;
+  return mod;
+}
+
+// The runtime client with no process: it answers each request itself, the
+// threads and turns it starts taken in order from the test's own.
+function quietClient() {
+  const server = realCreate({ binPath: 'codex-not-started', log: () => {} });
+  server.threads = [];
+  server.turns = [];
+  server.start = async () => { server.emit('ready', { version: '0.144.3' }); };
+  server.isReady = () => true;
+  server._writeLine = () => true;
+  server.request = async (method, params) => {
+    if (method === 'thread/start') return { thread: { id: server.threads.shift() } };
+    if (method === 'thread/resume') return { thread: { id: params.threadId } };
+    if (method === 'turn/start') return { turn: { id: server.turns.shift() } };
+    return {};
+  };
+  server.feed = (...msgs) => server._onData(msgs.map((m) => JSON.stringify(m) + '\n').join(''));
+  return server;
+}
+
+const realCreate = appserver.createCodexAppServer;
+const realBin = codex.resolveCodexBin;
+const chats = new Map();
+let glue;
+let client;
+let prevDeps;
+let prevPrompt;
+let wasEnabled;
+before(() => {
+  config.setWorkspace(makeWorkspace({ agents: { fern: agentFile({ name: 'fern', displayName: 'Fern', role: 'Lead', order: 1, runtime: 'codex' }) }, seenBefore: false }));
+  client = quietClient();
+  appserver.createCodexAppServer = () => client;
+  codex.resolveCodexBin = () => 'codex-not-started';
+  wasEnabled = helpers.HELPERS_ENABLED;
+  helpers.HELPERS_ENABLED = true;
+  prevDeps = helpers.wireHelpersDeps({ safeSend: () => {} });
+  // What a fresh thread's first prompt asks the server for.
+  prevPrompt = prompt.wirePromptDeps({ discoverSkills: () => [], detectCodexCached: () => ({ installed: false, authenticated: false, version: null }) });
+  glue = freshGlue();
+  glue.wireCodexGlueDeps({
+    chatProcesses: () => chats,
+    recentSpawnErrors: () => new Map(),
+    safeSend: () => {},
+    appendTranscript: (convo, role, agent, text) => { keep(convo, role, agent, text); },
+    endConvoTransition: () => {},
+    registerChildPid: () => null,
+    unregisterChildPid: () => {},
+    killProcessTree: () => {},
+    requestServerPermission: () => {},
+    getActualPort: () => 0,
+    getPermissionTimeoutMs: () => 1000,
+  });
+});
+after(() => {
+  appserver.createCodexAppServer = realCreate;
+  codex.resolveCodexBin = realBin;
+  helpers.HELPERS_ENABLED = wasEnabled;
+  helpers.wireHelpersDeps(prevDeps);
+  prompt.wirePromptDeps(prevPrompt);
+  config.setWorkspace(null);
+});
+
+function keep(convo, role, agent, text) {
+  transcripts.loadTranscript(convo).push({ role, agent, text, timestamp: new Date().toISOString() });
+}
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+let n = 0;
+const fresh = () => String(1766000000000 + (++n));
+
+// The person's message, stored as the server stores it, and Fern's turn for
+// it: `thread` is the thread it opens, resumed when `session` names it.
+// Returns the turn's process entry once the turn has started.
+async function say(convo, words, { thread, turn, session } = {}) {
+  keep(convo, 'user', 'user', words);
+  if (!session) client.threads.push(thread);
+  client.turns.push(turn);
+  glue.startCodexTurn(convo, { content: words, sessionId: session }, { id: 'fern' });
+  const entry = chats.get(convo);
+  for (let i = 0; i < 200 && !entry.subscription; i++) await settled();
+  assert.ok(entry.subscription, `the turn for ${words} started`);
+  assert.deepStrictEqual(await entry.subscription.started, { turnId: turn });
+  return entry;
+}
+// Fern's reply and her turn's end; stored by the time this settles.
+async function reply(thread, turn, words) {
+  client.feed(P.itemCompletedAgentMessage(thread, turn, `m-${turn}`, words), P.turnCompleted(thread, turn, 'completed'));
+  await settled();
+}
+// A helper of the turn's, started and running its own turn.
+function startHelper(thread, turn, id) {
+  const item = { id: `act-${id}`, agentPath: `root/${id}`, agentThreadId: id, kind: 'started' };
+  client.feed(P.subAgentActivityItem(thread, turn, item, 'started'), P.subAgentActivityItem(thread, turn, item, 'completed'), P.turnStarted(id, `turn-${id}`));
+}
+const endHelper = (id) => client.feed(P.turnCompleted(id, `turn-${id}`, 'completed'));
+const states = (convo) => helpers.helperRows(convo).map((r) => [r.agent, r.state]);
+const order = (convo) => transcripts.loadTranscript(convo).map((t) => (t.type === 'helpers' ? `record of ${t.batch}` : t.text));
+
+test('a Codex batch whose last helper ends after Fern\'s next reply is kept after the message that started it, above the person\'s next message and that reply', async () => {
+  const convo = fresh();
+  await say(convo, 'FIRST please', { thread: THREAD_A, turn: 'turn-1' });
+  startHelper(THREAD_A, 'turn-1', 'place-rates');
+  startHelper(THREAD_A, 'turn-1', 'place-deck');
+  await reply(THREAD_A, 'turn-1', 'Fern started two.');
+  endHelper('place-rates');
+  await say(convo, 'SECOND please', { session: THREAD_A, turn: 'turn-2' });
+  await reply(THREAD_A, 'turn-2', 'Fern carries on.');
+  assert.deepStrictEqual(states(convo), [['place-rates', 'completed'], ['place-deck', 'running']]);
+  assert.deepStrictEqual(order(convo), ['FIRST please', 'Fern started two.', 'SECOND please', 'Fern carries on.'], 'nothing is kept while deck runs');
+  endHelper('place-deck');
+  assert.deepStrictEqual(order(convo), ['FIRST please', 'Fern started two.', 'record of turn-1', 'SECOND please', 'Fern carries on.']);
+});
+
+test('two Codex batches whose helpers end after both replies are each kept after their own message', async () => {
+  const convo = fresh();
+  await say(convo, 'FIRST please', { thread: THREAD_A, turn: 'turn-1' });
+  startHelper(THREAD_A, 'turn-1', 'two-rates');
+  await reply(THREAD_A, 'turn-1', 'Fern started one.');
+  await say(convo, 'SECOND please', { session: THREAD_A, turn: 'turn-2' });
+  startHelper(THREAD_A, 'turn-2', 'two-deck');
+  await reply(THREAD_A, 'turn-2', 'Fern started another.');
+  await say(convo, 'THIRD please', { session: THREAD_A, turn: 'turn-3' });
+  await reply(THREAD_A, 'turn-3', 'Fern carries on.');
+  endHelper('two-deck');
+  endHelper('two-rates');
+  assert.deepStrictEqual(order(convo), ['FIRST please', 'Fern started one.', 'record of turn-1', 'SECOND please', 'Fern started another.', 'record of turn-2', 'THIRD please', 'Fern carries on.']);
+});
+
+test('a stopped Fern turn that ends late and stores nothing never places the batch of the turn after it', async () => {
+  const convo = fresh();
+  const first = await say(convo, 'FIRST please', { thread: THREAD_A, turn: 'turn-1' });
+  // The person stops it, as the stop does: its interrupt is sent, and the
+  // turn's own end has not come yet.
+  Object.assign(first, { cancelled: true, exited: true });
+  first.interrupt();
+  chats.delete(convo);
+  // The next message opens on a fresh thread and its turn starts a helper.
+  await say(convo, 'SECOND please', { thread: THREAD_B, turn: 'turn-2' });
+  startHelper(THREAD_B, 'turn-2', 'late-rates');
+  // Only now does the stopped turn end.
+  client.feed(P.turnCompleted(THREAD_A, 'turn-1', 'interrupted'));
+  await settled();
+  await reply(THREAD_B, 'turn-2', 'Fern started one.');
+  await say(convo, 'THIRD please', { session: THREAD_B, turn: 'turn-3' });
+  await reply(THREAD_B, 'turn-3', 'Fern carries on.');
+  assert.deepStrictEqual(states(convo), [['late-rates', 'running']]);
+  endHelper('late-rates');
+  assert.deepStrictEqual(order(convo), ['FIRST please', 'SECOND please', 'Fern started one.', 'record of turn-2', 'THIRD please', 'Fern carries on.']);
+});

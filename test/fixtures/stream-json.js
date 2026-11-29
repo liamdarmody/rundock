@@ -135,6 +135,14 @@ function helperLine(envelope, parentToolUseId) {
   return { ...envelope, parent_tool_use_id: parentToolUseId };
 }
 
+// The lead's own user line answering one of its calls, as Claude Code writes
+// it: a tool_result for the call's id, its content a string or text blocks.
+// For an Agent call that waited for its helper, the content is what the
+// helper reported. A lead's line carries no parent id.
+function leadToolResult(toolUseId, content) {
+  return { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content }] }, parent_tool_use_id: null };
+}
+
 // A helper's own assistant line with one tool call, as Claude Code writes a
 // subagent's: the message's tool_use block, marked with the call that
 // started the helper.
@@ -164,10 +172,12 @@ function taskUpdated(taskId, status) {
 }
 
 // status: completed, failed or stopped (a stopped helper is a killed one).
-function taskNotification({ taskId, toolUseId, status = 'completed', summary = '' } = {}) {
+// `usage` is what Claude Code counted for the helper: { total_tokens,
+// tool_uses, duration_ms }.
+function taskNotification({ taskId, toolUseId, status = 'completed', summary = '', usage } = {}) {
   return {
     type: 'system', subtype: 'task_notification', task_id: taskId, tool_use_id: toolUseId,
-    status, summary,
+    status, summary, ...(usage ? { usage } : {}),
   };
 }
 
@@ -176,5 +186,5 @@ module.exports = {
   toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop,
   assistantMessage, result, textTurn, toLines, MARKERS, sandboxOverrideDenied, toolResult,
   helperLine, taskStarted, taskProgress, taskUpdated, taskNotification,
-  helperToolUse,
+  helperToolUse, leadToolResult,
 };

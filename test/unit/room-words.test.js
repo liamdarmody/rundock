@@ -208,3 +208,41 @@ describe('the Codex notice and the Allow card\'s title', () => {
     assert.deepStrictEqual(['Ash', 'Search helper', 'rates'].map(stopLabel), ['Stop Ash', 'Stop Search helper', 'Stop rates']);
   });
 });
+
+describe('a finished batch folds to one line', () => {
+  const done = (name = null) => ({ name, finished: true });
+  const stopped = (name = null) => ({ name, finished: false });
+  // [title's lead, teammates, helpers, members, the line]
+  const cases = [
+    ['Wren', ['Ash', 'Rowan'], 0, [done('Ash'), done('Rowan')], 'Wren started 2 teammates. Both have finished.'],
+    ['Wren', ['Ash', 'Rowan', 'Birch', 'Elm'], 0, [done('Ash'), done('Rowan'), done('Birch'), done('Elm')], 'Wren started 4 teammates. All 4 have finished.'],
+    ['Wren', ['Ash', 'Rowan', 'Birch', 'Elm'], 0, [done('Ash'), done('Rowan'), stopped('Birch'), done('Elm')], 'Wren started 4 teammates. 3 finished, 1 stopped.'],
+    ['Wren', ['Ash', 'Rowan'], 0, [stopped('Ash'), done('Rowan')], 'Wren started 2 teammates. 1 finished, 1 stopped.'],
+    ['Wren', ['Ash', 'Rowan'], 0, [stopped('Ash'), stopped('Rowan')], 'Wren started 2 teammates. Both stopped.'],
+    ['Wren', ['Ash', 'Rowan', 'Birch', 'Elm'], 0, [stopped('Ash'), stopped('Rowan'), stopped('Birch'), stopped('Elm')], 'Wren started 4 teammates. All 4 stopped.'],
+    ['Wren', ['Ash', 'Rowan'], 1, [done('Ash'), done('Rowan'), done()], 'Wren started 2 teammates and a helper. All 3 have finished.'],
+    ['Fern', [], 2, [done(), done()], 'Fern started 2 helpers. Both have finished.'],
+    ['Wren', ['Rowan'], 0, [done('Rowan')], 'Wren started Rowan. Rowan has finished.'],
+    ['Wren', ['Rowan'], 0, [stopped('Rowan')], 'Wren started Rowan. Rowan stopped.'],
+    ['Wren', [], 1, [done()], 'Wren started a helper. The helper has finished.'],
+    ['Wren', [], 1, [stopped()], 'Wren started a helper. The helper stopped.'],
+  ];
+  for (const [lead, teammates, helpers, members, said] of cases) {
+    test(`"${said}"`, () => {
+      const { title, foldLine, outcome } = words('title', 'foldLine', 'outcome');
+      assert.strictEqual(foldLine(title(lead, teammates, helpers), outcome(members)), said);
+    });
+  }
+});
+
+describe('a finished row\'s Details', () => {
+  test('the token sentence names the runtime that counted them, the count grouped as given', () => {
+    const { tokensLine } = words('tokensLine');
+    assert.deepStrictEqual([tokensLine('claude', '12,410'), tokensLine('codex', '8,200')],
+      ['Tokens as Claude Code reported them: 12,410 in all.', 'Tokens as Codex reported them: 8,200 in all.']);
+  });
+  test('Details names its row', () => {
+    const { detailsLabel } = words('detailsLabel');
+    assert.deepStrictEqual(['Rowan', 'Search helper', 'rates'].map(detailsLabel), ['Details for Rowan', 'Details for Search helper', 'Details for rates']);
+  });
+});

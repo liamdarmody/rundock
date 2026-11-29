@@ -112,7 +112,9 @@
 // answered with the runtime's error as a line of the helper ("parent") that
 // made it. "helperTools": { "<tool_use id>": [{ "name", "input" }] } has that
 // helper, once started, write each tool call as an assistant line of its own,
-// in order, as a subagent's lines carry its calls.
+// in order, as a subagent's lines carry its calls. "reports" and "usage",
+// keyed the same way, are what a helper reported and what its runtime
+// counted: see startHelper below.
 // First matching rule wins; rules are re-read from disk on every message so
 // tests can rewrite the script mid-scenario. The stub also appends every
 // invocation to `stub-invocations.jsonl` (cwd) for spawn-arg assertions.
@@ -1011,14 +1013,29 @@ function askAgentHooks(calls, then, allowed = () => {}) {
 }
 // An allowed call's helper, as Claude Code reports it: started, then finished
 // at once unless the rule keeps it running or names a file that finishes it.
+// A rule's "reports": { "<tool_use id>": content } is what that helper
+// reported, a string or text blocks. A call that waits for its helper is
+// answered once the helper finishes, after its task_notification, by the
+// lead's user line carrying the content as the call's tool_result. A call
+// sent to the background is answered at once with the runtime's launch text,
+// and its own finish carries the content as the notification's summary.
+// "usage": { "<tool_use id>": {...} } is the usage its notification carries.
+const LAUNCHED = 'Async agent launched successfully.';
 function startHelper(rule, call) {
   const input = call.input || {};
   const taskId = `task_${call.id}`;
+  const background = input.run_in_background === true;
+  const reported = !!rule.reports && Object.prototype.hasOwnProperty.call(rule.reports, call.id);
   writeOut(JSON.stringify(fx.taskStarted({ taskId, toolUseId: call.id, description: input.description || '', subagentType: input.subagent_type })) + '\n');
+  if (background && reported) writeOut(JSON.stringify(fx.leadToolResult(call.id, LAUNCHED)) + '\n');
   ((rule.helperTools && rule.helperTools[call.id]) || []).forEach((tool, i) => {
     writeOut(JSON.stringify(fx.helperToolUse(call.id, tool.name, tool.input || {}, `${call.id}_tool_${i}`)) + '\n');
   });
-  const finish = () => writeOut(JSON.stringify(fx.taskNotification({ taskId, toolUseId: call.id, status: 'completed' })) + '\n');
+  const finish = () => {
+    const summary = background && reported ? rule.reports[call.id] : '';
+    writeOut(JSON.stringify(fx.taskNotification({ taskId, toolUseId: call.id, status: 'completed', summary, usage: rule.usage && rule.usage[call.id] })) + '\n');
+    if (!background && reported) writeOut(JSON.stringify(fx.leadToolResult(call.id, rule.reports[call.id])) + '\n');
+  };
   const finishOn = rule.finishOn && rule.finishOn[call.id];
   if (finishOn) whenFileExists(finishOn, finish);
   else if (!rule.running) finish();
