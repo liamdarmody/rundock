@@ -674,6 +674,7 @@ class CodexAppServer extends EventEmitter {
     state.approvals.clear();
     state.finished = true;
     if (this._activeTurns.get(state.threadId) === state) this._activeTurns.delete(state.threadId);
+    this._endTurnHelpers(state);
     if (!isTokenCount(durationMs)) durationMs = clock.now() - state.startedAt;
     // Kept on the subscription too, for a caller that holds the turn's
     // subscription when it reports the turn rather than its done event.
@@ -934,7 +935,8 @@ class CodexAppServer extends EventEmitter {
   //                ended before the lead's thread recorded it
   //   'turn'       its own turn id is known (rec.turnId)
   //   'update'     its name, role, step or last file changed
-  //   'end'        its turn ended; rec.state is completed, failed or killed
+  //   'end'        its turn ended, or its lead's did; rec.state is completed,
+  //                failed or killed
   //   'withdrawn'  it proved to be upkeep or a helper's own helper
   // A turn started without one records nothing.
   _onThreadStarted(thread) {
@@ -1012,6 +1014,13 @@ class CodexAppServer extends EventEmitter {
     }
     if (method === 'turn/started') {
       rec.turnId = turnId;
+      // Its lead's turn has ended, so it ends too: interrupted here, or by the
+      // cap when that is what stops it, and never shown running.
+      if (!this._activeTurns.has(rec.leadThreadId)) {
+        if (rec.capped) this._tellHelper(rec, 'turn');
+        else this.interruptTurn(rec.threadId, turnId).catch(() => {});
+        return true;
+      }
       if (rec.state !== 'running') { rec.state = 'running'; this._tellHelper(rec, 'start'); }
       this._tellHelper(rec, 'turn');
     } else if ((method === 'item/started' || method === 'item/completed') && params.item) {
@@ -1034,6 +1043,21 @@ class CodexAppServer extends EventEmitter {
 
   _tellHelper(rec, kind) {
     try { rec.notify(kind, rec); } catch (e) { this._log(`codex app-server: helper ${kind} handling failed: ${e.message}`); }
+  }
+
+  // A lead's turn has ended, however it did: each of its helpers still running
+  // is interrupted and ends with it, whether or not it ever reports an end,
+  // so none is left counted. One the cap stopped has its own interrupt.
+  _endTurnHelpers(state) {
+    if (!state.helpers) return;
+    for (const rec of this._helperThreads.values()) {
+      if (rec.leadThreadId !== state.threadId) continue;
+      rec.stopped = false; // the lead's next turn may give it more work
+      if (rec.state !== 'running') continue;
+      rec.state = 'killed';
+      if (!rec.capped) this.interruptTurn(rec.threadId, rec.turnId).catch(() => {});
+      this._tellHelper(rec, 'end');
+    }
   }
 
   // The process has gone: every running helper failed with it.

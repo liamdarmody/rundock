@@ -88,7 +88,7 @@ test('a helper Fern starts is a row on Fern\'s list, named, counted while it run
   const convo = open('cxrow');
   const gate = hold('row');
   h.writeCodexScenario([{
-    match: { promptIncludes: 'ROW-ONE' }, text: 'Fern on it.',
+    match: { promptIncludes: 'ROW-ONE' }, text: 'Fern on it.', awaitHelpers: true,
     helpers: [{ nickname: 'rates', role: 'worker', untilFile: gate, items: [{ type: 'commandExecution', command: 'ls rates' }] }],
   }]);
   assert.strictEqual(typeof helpers().codexHelper, 'function', 'helpers.js exports codexHelper');
@@ -163,11 +163,10 @@ test('a Codex batch is kept once, after Fern\'s message that started it and befo
   const ratesGate = hold('record-rates');
   const gate = hold('record');
   h.writeCodexScenario([
-    { match: { promptIncludes: 'RECORD-ONE' }, text: 'Fern started two.', helpers: [{ nickname: 'rates', untilFile: ratesGate, text: 'Rates are flat.' }, { nickname: 'deck', untilFile: gate, text: 'Deck drafted.' }] },
+    { match: { promptIncludes: 'RECORD-ONE' }, text: 'Fern started two.', awaitHelpers: true, helpers: [{ nickname: 'rates', untilFile: ratesGate, text: 'Rates are flat.' }, { nickname: 'deck', untilFile: gate, text: 'Deck drafted.' }] },
     { match: { promptIncludes: 'RECORD-TWO' }, text: 'Fern carries on.' },
   ]);
   const since = say(convo, 'RECORD-ONE please');
-  await turnDone(convo, since);
   const records = () => (h.internal.loadTranscript(convo) || []).filter((t) => t.type === 'helpers');
   // Both run until the page has shown both running, so two ran at once.
   await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'running' && stateOf(rows, 'deck') === 'running', 'both rows, running');
@@ -177,6 +176,7 @@ test('a Codex batch is kept once, after Fern\'s message that started it and befo
   assert.deepStrictEqual(records(), [], 'deck still runs');
   release(gate);
   await rowsWhere(convo, since, (rows) => stateOf(rows, 'deck') === 'completed', 'the deck row, completed');
+  await turnDone(convo, since);
   assert.ok(await h.waitUntil(() => records().length > 0, { timeout: 5000 }), 'the batch was kept');
   await turnDone(convo, say(convo, 'RECORD-TWO please'));
   const order = (h.internal.loadTranscript(convo) || []).map((t) => (t.type === 'helpers' ? 'record' : t.text));
@@ -221,29 +221,13 @@ test('with helpers off, a Fern turn with a helper keeps no row, report, time, to
   }
 });
 
-test('a helper still running when Fern\'s turn ends keeps its row and count, and gets its end state later', async () => {
-  const convo = open('cxlate');
-  const gate = hold('late');
-  h.writeCodexScenario([{
-    match: { promptIncludes: 'LATE-ONE' }, text: 'Fern is done for now.',
-    helpers: [{ nickname: 'deck', untilFile: gate }],
-  }]);
-  const since = say(convo, 'LATE-ONE please');
-  await turnDone(convo, since);
-  const last = changes(convo, since).pop();
-  assert.ok(last, 'the deck row was listed');
-  assert.strictEqual(stateOf(last.helpers, 'deck'), 'running', 'the row still runs after Fern\'s turn');
-  assert.strictEqual(helpers().runningCount(convo), 1);
-  release(gate);
-  await rowsWhere(convo, since, (rows) => stateOf(rows, 'deck') === 'completed', 'the deck row, completed after Fern\'s turn');
-  assert.strictEqual(helpers().runningCount(convo), 0, 'and the count comes down');
-});
 
 test('a helper given more work after it completed runs and is counted again', async () => {
   const convo = open('cxagain');
   const gate = hold('again');
+  const lead = hold('again-lead');
   h.writeCodexScenario([{
-    match: { promptIncludes: 'AGAIN-ONE' }, text: 'Fern sent more.',
+    match: { promptIncludes: 'AGAIN-ONE' }, text: 'Fern sent more.', untilFile: lead,
     helpers: [{ nickname: 'hooks', again: { untilFile: gate } }],
   }]);
   const since = say(convo, 'AGAIN-ONE please');
@@ -254,13 +238,15 @@ test('a helper given more work after it completed runs and is counted again', as
   await rowsWhere(convo, index + 1, (rows) => stateOf(rows, 'hooks') === 'completed', 'the hooks row, completed again');
   const rows = changes(convo, since).pop().helpers.filter((r) => r.agent === 'hooks');
   assert.strictEqual(rows.length, 1, 'still one row for the helper');
+  release(lead);
+  await turnDone(convo, since);
 });
 
 test('an upkeep thread announced after its activity item is withdrawn from the list and the count', async () => {
   const convo = open('cxupkeep');
   const gate = hold('upkeep');
   h.writeCodexScenario([{
-    match: { promptIncludes: 'UPKEEP-LATE' }, text: 'Fern tidied.',
+    match: { promptIncludes: 'UPKEEP-LATE' }, text: 'Fern tidied.', awaitHelpers: true,
     helpers: [{ nickname: 'rates', untilFile: gate }, { nickname: 'tidy', source: 'review', untilFile: gate }],
   }]);
   const since = say(convo, 'UPKEEP-LATE please');
@@ -606,7 +592,7 @@ test('a helper\'s approval with no Fern turn running is declined at once and rai
   h.clearInvocations();
   h.writeCodexScenario([{
     match: { promptIncludes: 'NOLEAD-ONE' }, text: 'Fern is done.',
-    helpers: [{ nickname: 'rates', untilFile: gate, approval: { command: 'rm -rf build' } }],
+    helpers: [{ nickname: 'rates', untilFile: gate, interruptFails: true, approval: { command: 'rm -rf build' } }],
   }]);
   const since = say(convo, 'NOLEAD-ONE please');
   await turnDone(convo, since);
@@ -840,7 +826,8 @@ test('when Fern\'s turn has ended before a sixth helper\'s turn is known, it is 
   const { msg } = await rowsWhere(convo, since, stopped('inbox'), 'the inbox row, stopped');
   const inbox = rowNamed(msg, 'inbox');
   assert.deepStrictEqual([inbox.state, inbox.capped], ['killed', true]);
-  assert.deepStrictEqual(appServer('turn/interrupt').map((s) => s.params.threadId), [inbox.toolUseId], 'the inbox\'s own turn was interrupted');
+  const five = FIVE.map((name) => rowNamed(msg, name).toolUseId);
+  assert.deepStrictEqual(appServer('turn/interrupt').map((s) => s.params.threadId).filter((id) => !five.includes(id)), [inbox.toolUseId], 'the inbox\'s own turn was interrupted, beside the five that ended with Fern\'s');
   assert.ok(await h.waitUntil(() => capEvents(convo).length === 1), 'the refusal was recorded');
   await h.delay(200);
   assert.deepStrictEqual(appServer('turn/steer'), [], 'no steer reached Fern\'s ended turn');
@@ -854,17 +841,28 @@ test('when Fern\'s turn has ended before a sixth helper\'s turn is known, it is 
   release(gate);
 });
 
-test('while five run from an earlier turn, a helper Fern starts in a later turn is stopped and she reads why in that turn', async () => {
+// Rows of Fern's that run while no turn of hers on this app-server does, as a
+// turn in progress elsewhere would report them: the end of her own turn ends
+// the helpers it started. Resolves a function that ends them.
+function fernHasRunning(convo, tag, names) {
+  const recs = names.map((name) => ({ threadId: `thread-${tag}-${name}`, leadThreadId: `thread-${tag}`, leadTurnId: `turn-${tag}`, name, role: null, state: 'running', turnId: `turn-${tag}-${name}`, step: null, file: null, capped: false }));
+  const ctl = { interrupt: async () => {}, steer: async () => {}, queue: () => {} };
+  for (const rec of recs) helpers().codexHelper(convo, 'fern', rec, 'start', ctl);
+  return () => { for (const rec of recs) helpers().codexHelper(convo, 'fern', Object.assign(rec, { state: 'completed' }), 'end', ctl); };
+}
+
+test('while five others of hers run, a helper Fern starts in a later turn is stopped and she reads why in that turn', async () => {
   const convo = open('cxcaplater');
   const gate = hold('caplater');
   h.clearInvocations();
   h.writeCodexScenario([
-    { match: { promptIncludes: 'LATER-ONE' }, text: 'Five started.', helpers: fiveOn(gate) },
+    { match: { promptIncludes: 'LATER-ONE' }, text: 'Five started.' },
     { match: { promptIncludes: 'LATER-TWO' }, text: 'Fern waits.', awaitHelpers: true, helpers: [{ nickname: 'inbox', holdForInterrupt: true }] },
   ]);
   const first = say(convo, 'LATER-ONE please');
   await turnDone(convo, first);
-  assert.strictEqual(helpers().runningCount(convo), 5, 'five still run');
+  const end = fernHasRunning(convo, 'LATER', FIVE);
+  assert.strictEqual(helpers().runningCount(convo), 5, 'five run');
   const since = say(convo, 'LATER-TWO please');
   await rowsWhere(convo, since, stopped('inbox'), 'the inbox row, stopped');
   assert.ok(await h.waitUntil(() => appServer('turn/steer').length === 1), 'Fern was steered');
@@ -873,6 +871,7 @@ test('while five run from an earlier turn, a helper Fern starts in a later turn 
   assert.strictEqual(maxRunning(convo, first), 5);
   release(gate);
   await turnDone(convo, since);
+  end();
 });
 
 test('after a helper is stopped and one of the five ends, Fern can start it again and it runs', async () => {
@@ -888,15 +887,17 @@ test('after a helper is stopped and one of the five ends, Fern can start it agai
   ]);
   const first = say(convo, 'RETRYCAP-ONE please');
   await rowsWhere(convo, first, stopped('inbox'), 'the inbox row, stopped');
-  release(leadGate);
-  await turnDone(convo, first);
   release(ratesGate);
   await rowsWhere(convo, first, (rows) => stateOf(rows, 'rates') === 'completed', 'rates done');
+  assert.strictEqual(appServer('turn/interrupt').length, 1, 'only the inbox was stopped');
+  release(leadGate);
+  await turnDone(convo, first);
   const since = say(convo, 'RETRYCAP-TWO please');
   const { msg } = await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'inbox' && r.state === 'running'), 'the new inbox row, running');
-  assert.strictEqual(running(msg.helpers), 5, 'five again');
+  assert.strictEqual(running(msg.helpers), 1, 'the rest ended with Fern\'s first turn');
   await turnDone(convo, since);
-  assert.strictEqual(appServer('turn/interrupt').length, 1, 'only the first was stopped');
+  const again = msg.helpers.find((r) => r.agent === 'inbox' && r.state === 'running').toolUseId;
+  assert.ok(!appServer('turn/interrupt').some((i) => i.params.threadId === again), 'the new one was not stopped');
   assert.strictEqual(capEvents(convo).length, 1);
   release(gate);
 });
@@ -1115,21 +1116,19 @@ test('an upkeep thread that was the only one of Fern\'s first turn leaves her fi
 // holds nothing: an agent that answers while one runs gets its done at once.
 const doneFor = (agent, convo, since) => client.messages.slice(since)
   .filter((m) => m.type === 'system' && m.subtype === 'done' && m._conversationId === convo && m._agent === agent).length;
-// Fern starts `names` and her turn ends with them still running.
-async function fernLeavesRunning(convo, tag, names, gate) {
-  h.writeCodexScenario([{ match: { promptIncludes: tag }, text: 'Fern started them.', helpers: names.map((nickname) => ({ nickname, untilFile: gate })) }]);
+// Fern's turn ends, and rows of hers run (fernHasRunning, above).
+async function fernLeavesRunning(convo, tag, names) {
+  h.writeCodexScenario([{ match: { promptIncludes: tag }, text: 'Fern started them.' }]);
   const since = say(convo, `${tag} please`);
   await turnDone(convo, since);
-  const last = changes(convo, since).pop();
-  assert.ok(last, 'Fern\'s helpers were listed');
-  assert.deepStrictEqual(names.map((name) => stateOf(last.helpers, name)), names.map(() => 'running'), 'and still run after her turn');
-  return since;
+  const end = fernHasRunning(convo, tag, names);
+  await rowsWhere(convo, since, (rows) => names.every((name) => stateOf(rows, name) === 'running'), 'Fern\'s helpers, running');
+  return end;
 }
 
 test('while Fern\'s helper still runs, Ash answering in the same conversation gets his done with his result and is left idle', async () => {
   const convo = open('cxholdash');
-  const gate = hold('holdash');
-  await fernLeavesRunning(convo, 'HOLD-FERN', ['rates'], gate);
+  const end = await fernLeavesRunning(convo, 'HOLD-FERN', ['rates']);
   h.writeScenario([{ match: { agent: 'ash', promptIncludes: 'HOLD-ASH' }, turn: [{ text: 'Ash answers.' }] }]);
   const since = sayAs('ash', convo, 'HOLD-ASH please');
   await client.waitFor((m) => m.type === 'result' && m._conversationId === convo && m._agent === 'ash', { since, timeout: 20000, label: 'Ash\'s result' });
@@ -1138,7 +1137,7 @@ test('while Fern\'s helper still runs, Ash answering in the same conversation ge
   const ash = h.internal.chatProcesses.get(convo);
   assert.ok(ash && ash.agentId === 'ash', 'Ash answered');
   assert.strictEqual(ash.idle, true, 'and is idle');
-  release(gate);
+  end();
 });
 
 // A Codex helper ends only on its own: Ash starting a helper of his own, or
@@ -1146,8 +1145,7 @@ test('while Fern\'s helper still runs, Ash answering in the same conversation ge
 const fx = require('../fixtures/stream-json.js');
 test('after Fern hands over with five helpers running, Ash starting a helper and his process closing leave hers running and counted, so her next is still stopped', async () => {
   const convo = open('cxhandash');
-  const gate = hold('handash');
-  await fernLeavesRunning(convo, 'HAND-FERN', FIVE, gate);
+  const end = await fernLeavesRunning(convo, 'HAND-FERN', FIVE);
   h.writeScenario([{ match: { agent: 'ash', promptIncludes: 'HAND-ASH' }, turn: [
     { raw: fx.taskStarted({ taskId: 'task_hand_ash', toolUseId: 'toolu_hand_ash', description: 'Look around', subagentType: 'Explore' }) },
     { text: 'Ash started one.' },
@@ -1164,8 +1162,8 @@ test('after Fern hands over with five helpers running, Ash starting a helper and
   const next = say(convo, 'HAND-NEXT please');
   await rowsWhere(convo, next, stopped('inbox'), 'the inbox row, stopped');
   assert.strictEqual(maxRunning(convo, next), 5, 'never more than five');
-  release(gate);
   await turnDone(convo, next);
+  end();
 });
 
 // A ROW'S STOP. The person stops one of Fern's helpers: its turn alone is
@@ -1185,10 +1183,10 @@ async function handled() {
 }
 // Fern starts these helpers, each in a turn of its own the client knows, and
 // her own turn stays open until `lead` is released.
-async function fernHolds(convo, tag, specs, { more = [], config } = {}) {
+async function fernHolds(convo, tag, specs, { more = [], config, rule = {} } = {}) {
   const lead = hold(`${tag}-lead`);
   h.clearInvocations();
-  h.writeCodexScenario([{ match: { promptIncludes: tag }, text: 'Fern is done.', untilFile: lead, helpers: specs }, ...more], config);
+  h.writeCodexScenario([{ match: { promptIncludes: tag }, text: 'Fern is done.', untilFile: lead, ...rule, helpers: specs }, ...more], config);
   const since = say(convo, `${tag} please`);
   const { msg } = await rowsWhere(convo, since, (rows) => specs.every((s) => stateOf(rows, s.nickname) === 'running'), 'every helper, running');
   const ids = Object.fromEntries(specs.map((s) => [s.nickname, rowNamed(msg, s.nickname).toolUseId]));
@@ -1458,6 +1456,140 @@ test('reply stop falls back to Stop all: a Codex lead', async () => {
   const cancelled = client.messages.slice(since).filter((m) => m.type === 'system' && m.subtype === 'cancelled' && m._conversationId === convo);
   assert.deepStrictEqual(cancelled.map((m) => 'replyOnly' in m), [false]);
   assert.ok(changes(convo, since).every((m) => !('replyStop' in m)));
+});
+
+// FERN'S TURN ENDS WITH HELPERS RUNNING, however it ends: each is interrupted
+// and ends with it, so none is left counted.
+const rowsOf = (convo, since, names) => { const all = changes(convo, since); return names.map((n) => { const r = all.length ? rowNamed(all[all.length - 1], n) : undefined; return r && [r.state, r.stoppedBy]; }); };
+const recordsIn = (convo) => (h.internal.loadTranscript(convo) || []).filter((t) => t.type === 'helpers');
+const ENDINGS = [
+  ['', {}, async ({ lead }) => release(lead)],
+  [': interrupted', {}, async ({ server }) => { await server.interruptTurn(fernThread()); }],
+  [': failed', { error: { message: 'the turn failed', codexErrorInfo: 'other' } }, async ({ lead }) => release(lead)],
+];
+for (const [how, rule, finish] of ENDINGS) {
+  test(`turn end ends running helpers${how}`, async () => {
+    const convo = open('cxturnend');
+    const gate = hold(`cxturnend${how.length}`);
+    const tag = `TURNEND-${how.length}`;
+    const { since, lead, ids, server } = await fernHolds(convo, tag, ['rates', 'deck'].map((nickname) => ({ nickname, untilFile: gate })), { rule });
+    await finish({ lead, server });
+    await turnDone(convo, since);
+    assert.deepStrictEqual(rowsOf(convo, since, ['rates', 'deck']), [['killed', undefined], ['killed', undefined]], 'each reads as stopped before finishing');
+    assert.strictEqual(helpers().runningCount(convo), 0);
+    assert.ok(await h.waitUntil(() => Object.values(ids).every((id) => interrupts(id).length === 1), { timeout: 15000 }), 'each thread was interrupted');
+    assert.ok(await h.waitUntil(() => recordsIn(convo).length === 1, { timeout: 5000 }), 'the batch is stored');
+    assert.deepStrictEqual(recordsIn(convo)[0].rows.map((r) => [r.agent, r.state, r.stoppedBy]).sort(), [['deck', 'killed', undefined], ['rates', 'killed', undefined]]);
+    release(gate);
+    await h.delay(200);
+    assert.deepStrictEqual([steers(), notices(convo, since)], [[], []], 'no one is told anything was stopped');
+    assert.deepStrictEqual(rowsOf(convo, since, ['rates', 'deck']), [['killed', undefined], ['killed', undefined]], 'and nothing changes after');
+  });
+}
+
+// By design this passes before Fern's turn ended her helpers. "turn end ends
+// running helpers" shares its setup and fails there.
+test('turn end with no helpers', async () => {
+  const convo = open('cxturnendnone');
+  const gate = hold('cxturnendnone');
+  const { since, lead, ids } = await fernHolds(convo, 'ENDNONE-ONE', [{ nickname: 'rates', untilFile: gate }]);
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed', 'the rates row, completed');
+  const at = client.messages.length;
+  release(lead);
+  await turnDone(convo, since);
+  assert.deepStrictEqual([changes(convo, at), interrupts(ids.rates)], [[], []], 'nothing is sent and nothing interrupted');
+  assert.strictEqual(listedLast(convo, since, 'rates').state, 'completed');
+});
+
+test('a silent thread is swept', async () => {
+  const convo = open('cxsilent');
+  const lead = hold('cxsilent-lead');
+  h.clearInvocations();
+  h.writeCodexScenario([{ match: { promptIncludes: 'SILENT-ONE' }, text: 'Fern is done.', untilFile: lead, helpers: [{ nickname: 'rates', silent: true }] }]);
+  const since = say(convo, 'SILENT-ONE please');
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'running', 'the rates row, running');
+  assert.strictEqual(helpers().runningCount(convo), 1);
+  release(lead);
+  await turnDone(convo, since);
+  assert.deepStrictEqual(rowsOf(convo, since, ['rates']), [['killed', undefined]]);
+  assert.strictEqual(helpers().runningCount(convo), 0, 'it has left the count');
+});
+
+test('a helper whose turn starts after Fern\'s has ended is interrupted and never shown running again', async () => {
+  const convo = open('cxlatestart');
+  h.clearInvocations();
+  h.writeCodexScenario([{ match: { promptIncludes: 'LATESTART-ONE' }, text: 'Fern is done.', helpers: [{ nickname: 'rates', afterLead: true, holdForInterrupt: true }] }]);
+  const since = say(convo, 'LATESTART-ONE please');
+  await turnDone(convo, since);
+  const row = listedLast(convo, since, 'rates');
+  assert.strictEqual(row.state, 'killed');
+  const at = client.messages.length;
+  assert.ok(await h.waitUntil(() => interrupts(row.toolUseId).length === 1, { timeout: 15000 }), 'its turn was interrupted');
+  await h.delay(200);
+  assert.deepStrictEqual(changes(convo, at), [], 'and the page is sent nothing');
+  assert.strictEqual(helpers().runningCount(convo), 0);
+});
+
+test('a sweep whose interrupt errors', async () => {
+  const convo = open('cxsweeperr');
+  const gate = hold('cxsweeperr');
+  const { since, lead, ids } = await fernHolds(convo, 'SWEEPERR-ONE', [{ nickname: 'rates', untilFile: gate, interruptFails: true }, { nickname: 'deck', untilFile: gate }]);
+  release(lead);
+  await turnDone(convo, since);
+  assert.deepStrictEqual(rowsOf(convo, since, ['rates', 'deck']), [['killed', undefined], ['killed', undefined]], 'both rows end');
+  assert.strictEqual(helpers().runningCount(convo), 0, 'and both leave the count');
+  assert.ok(await h.waitUntil(() => interrupts(ids.rates).length === 1, { timeout: 15000 }), 'the interrupt was tried');
+  release(gate);
+  await h.delay(300);
+  assert.deepStrictEqual(rowsOf(convo, since, ['rates', 'deck']), [['killed', undefined], ['killed', undefined]], 'its own end changes nothing');
+});
+
+test('the sweep runs once', async () => {
+  const convo = open('cxsweeponce');
+  const gate = hold('cxsweeponce');
+  const { since, lead, ids, server } = await fernHolds(convo, 'ONCE-ONE', [{ nickname: 'rates', untilFile: gate }]);
+  const thread = fernThread();
+  const turnId = h.internal.chatProcesses.get(convo).subscription.turnId;
+  release(lead);
+  await turnDone(convo, since);
+  assert.ok(await h.waitUntil(() => interrupts(ids.rates).length === 1, { timeout: 15000 }), 'rates was interrupted');
+  const at = client.messages.length;
+  server._onNotification('turn/completed', { threadId: thread, turn: { id: turnId, status: 'completed' } });
+  server._onNotification('turn/completed', { threadId: thread, turn: { id: turnId, status: 'interrupted' } });
+  await handled();
+  assert.deepStrictEqual(changes(convo, at), [], 'a second end for the turn changes nothing');
+  assert.strictEqual(interrupts(ids.rates).length, 1, 'and interrupts nothing');
+  assert.strictEqual(recordsIn(convo).length, 1, 'the batch is kept once');
+});
+
+test('a new request after the sweep', async () => {
+  const convo = open('cxsweepnext');
+  const gate = hold('cxsweepnext');
+  const more = hold('cxsweepnext-more');
+  const nextLead = hold('cxsweepnext-lead');
+  const { since, lead, ids, server } = await fernHolds(convo, 'SWEEPNEXT-ONE', [{ nickname: 'rates', holdForInterrupt: true, again: { untilFile: more, holdForInterrupt: true } }, { nickname: 'deck', untilFile: gate }],
+    { more: [{ match: { promptIncludes: 'SWEEPNEXT-TWO' }, text: 'Fern again.', untilFile: nextLead, helpers: [{ nickname: 'hooks', untilFile: gate }] }] });
+  stopRow(convo, ids.rates);
+  await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'rates' && r.stoppedBy === 'person'), 'the rates row, stopped');
+  release(lead);
+  await turnDone(convo, since);
+  assert.deepStrictEqual(rowsOf(convo, since, ['rates', 'deck']), [['killed', 'person'], ['killed', undefined]], 'the turn\'s end left one the person\'s');
+  // Fern's next turn, on the same thread.
+  const at = client.messages.length;
+  client.send({ type: 'chat', conversationId: convo, agent: 'fern', content: 'SWEEPNEXT-TWO please', sessionId: fernThread() });
+  await rowsWhere(convo, at, (rows) => stateOf(rows, 'hooks') === 'running', 'the new helper, running');
+  assert.strictEqual(helpers().runningCount(convo), 1, 'the only one counted');
+  assert.strictEqual(appServer('turn/start').at(-1).params.threadId, fernThread(), 'on the same thread');
+  const before = interrupts(ids.rates).length;
+  release(more);
+  await rowsWhere(convo, at, (rows) => stateOf(rows, 'rates') === 'running', 'a helper stopped in the last request may be given work in this one');
+  assert.strictEqual(helpers().runningCount(convo), 2);
+  assert.strictEqual(interrupts(ids.rates).length, before, 'and is not interrupted');
+  assert.ok(server._helperThreads.get(ids.rates), 'by its own record');
+  release(nextLead);
+  await turnDone(convo, at);
+  assert.strictEqual(helpers().runningCount(convo), 0, 'and ends with it');
 });
 
 test('when the app-server goes, every running helper row fails and the count is zero', async () => {

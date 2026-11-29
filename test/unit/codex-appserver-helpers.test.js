@@ -266,14 +266,62 @@ describe('a lead turn with the helpers option', () => {
     assert.deepStrictEqual(told.map((t) => [t.kind, t.state, t.turnId]), [['start', 'running', 'turn-2'], ['turn', 'running', 'turn-2']]);
   });
 
-  test('a helper that ends after its lead turn has ended still reports its end', async () => {
+  const ends = (told) => told.filter((t) => t.kind === 'end').map((t) => [t.threadId, t.state]);
+  const interrupted = (c) => c.requests.filter((r) => r.method === 'turn/interrupt').map((r) => [r.params.threadId, r.params.turnId]);
+  for (const status of ['completed', 'interrupted', 'failed']) {
+    test(`a lead's turn that ends ${status} ends each helper still running, interrupted once, before its done, and their own ends change nothing after`, async () => {
+      const c = newClient();
+      const { told, events } = await leadTurn(c);
+      const order = [];
+      for (const id of ['h1', 'h2', 'h3']) feed(c.server, ...activity(id), P.turnStarted(id, `turn-${id}`));
+      feed(c.server, P.turnCompleted('h2', 'turn-h2', 'completed'));
+      c.server._activeTurns.get(LEAD).sub.on('event', (e) => { if (e.type === 'done') order.push(told.filter((t) => t.kind === 'end').length); });
+      feed(c.server, P.turnCompleted(LEAD, LEAD_TURN, status, status === 'failed' ? { message: 'turn failed' } : null));
+      assert.strictEqual(events.filter((e) => e.type === 'done').length, 1, "the lead's turn ended");
+      assert.deepStrictEqual(ends(told), [['h2', 'completed'], ['h1', 'killed'], ['h3', 'killed']]);
+      assert.deepStrictEqual(order, [3], 'every end is told before the done');
+      assert.deepStrictEqual(interrupted(c), [['h1', 'turn-h1'], ['h3', 'turn-h3']], 'each by its own turn');
+      feed(c.server, P.turnCompleted('h1', 'turn-h1', 'completed'), P.turnCompleted(LEAD, LEAD_TURN, status));
+      assert.deepStrictEqual([ends(told).length, interrupted(c).length], [3, 2], 'once');
+    });
+  }
+
+  test("a helper whose turn starts after its lead's has ended is interrupted and never told of", async () => {
     const c = newClient();
-    const { told, events } = await leadTurn(c);
-    feed(c.server, ...activity('h1'), P.turnStarted('h1', 'turn-h1'));
+    const { told } = await leadTurn(c);
+    feed(c.server, ...activity('h1'));
     feed(c.server, P.turnCompleted(LEAD, LEAD_TURN, 'completed'));
-    assert.strictEqual(events.filter((e) => e.type === 'done').length, 1, "the lead's turn ended");
-    feed(c.server, P.turnCompleted('h1', 'turn-h1', 'completed'));
-    assert.deepStrictEqual(told.filter((t) => t.kind === 'end').map((t) => t.state), ['completed']);
+    assert.deepStrictEqual([ends(told), interrupted(c)], [[['h1', 'killed']], []], 'it ended, its turn not known');
+    feed(c.server, P.turnStarted('h1', 'turn-h1'));
+    assert.deepStrictEqual(interrupted(c), [['h1', 'turn-h1']]);
+    feed(c.server, P.turnCompleted('h1', 'turn-h1', 'interrupted'));
+    assert.deepStrictEqual(kinds(told), ['start', 'end'], 'nothing after its end');
+  });
+
+  test("a lead's turn ending leaves another lead's helpers running", async () => {
+    const c = newClient();
+    const { told } = await leadTurn(c);
+    feed(c.server, ...activity('h1'), P.turnStarted('h1', 'turn-h1'));
+    c.server.request = async () => ({ turn: { id: 'turn-other' } });
+    const other = c.server.startTurn('thread-other', 'something else', { helpers: () => {} });
+    await other.started;
+    feed(c.server, P.turnCompleted('thread-other', 'turn-other', 'completed'));
+    assert.deepStrictEqual(ends(told), [], 'h1 runs on');
+    feed(c.server, P.turnCompleted(LEAD, LEAD_TURN, 'completed'));
+    assert.deepStrictEqual(ends(told), [['h1', 'killed']], 'until its own lead ends');
+  });
+
+  test("a helper the cap is stopping is left to it: its lead's end sends no second interrupt, and its late turn is still the cap's", async () => {
+    const c = newClient();
+    const { told } = await leadTurn(c);
+    feed(c.server, ...activity('h1'), P.turnStarted('h1', 'turn-h1'), ...activity('h2'));
+    c.server._helperThreads.get('h1').capped = true;
+    c.server._helperThreads.get('h2').capped = true;
+    feed(c.server, P.turnCompleted(LEAD, LEAD_TURN, 'completed'));
+    feed(c.server, P.turnStarted('h2', 'turn-h2'));
+    assert.deepStrictEqual(interrupted(c), []);
+    assert.deepStrictEqual(kinds(told, 'h2'), ['start', 'end', 'turn']);
+    assert.deepStrictEqual(ends(told), [['h1', 'killed'], ['h2', 'killed']], 'both have ended with it');
   });
 
   test('the process exiting ends every running helper as failed, and only the running ones', async () => {
@@ -329,6 +377,20 @@ describe("a helper's notifications stay off the lead's turn", () => {
 });
 
 describe('a lead turn without the helpers option', () => {
+  // By design this passes before a lead's end ended its helpers too. Its
+  // sibling, "a lead's turn that ends completed ends each helper still
+  // running, interrupted once, before its done, and their own ends change
+  // nothing after", fails there.
+  test('ending changes nothing in the helpers the client keeps, and interrupts none', async () => {
+    const c = newClient();
+    const { told } = await leadTurn(c);
+    feed(c.server, ...activity('h1'), P.turnStarted('h1', 'turn-h1'));
+    c.server._activeTurns.get(LEAD).helpers = null;
+    feed(c.server, P.turnCompleted(LEAD, LEAD_TURN, 'completed'));
+    assert.deepStrictEqual(kinds(told), ['start', 'turn']);
+    assert.strictEqual(c.server._helperThreads.get('h1').state, 'running');
+    assert.deepStrictEqual(c.requests.filter((r) => r.method === 'turn/interrupt'), []);
+  });
   // By design this passes before helpers existed too. Its sibling, "a started
   // activity item records a helper once per item id, its name the last part
   // of agentPath until thread/started says more", fails without helpers.

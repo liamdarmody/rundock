@@ -107,6 +107,7 @@
 //                                            // "usage": false sends no
 //                                            // thread/tokenUsage/updated
 //           "delayMs": 0, "untilFile": "...", "holdForInterrupt": true,
+//           "silent": true,                  // nothing is sent for its turn at all
 //           "afterLead": true,               // its turn starts only once the
 //                                            // lead's turn has ended
 //           "interruptFails": true,          // turn/interrupt answered with an
@@ -294,6 +295,7 @@ function runAppServer() {
 
   async function helperTurnBody(ht, h) {
     const { threadId, turnId } = ht;
+    if (h.silent) return;
     if (h.afterLead) {
       const until = Date.now() + 30000;
       while (!ht.lead.finished && Date.now() < until) await tick(5);

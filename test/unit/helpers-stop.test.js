@@ -447,6 +447,24 @@ describe('Stop all', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// A Codex lead's turn ending
+// ---------------------------------------------------------------------------
+
+test('a Codex row that ends with its lead\'s turn is the person\'s when they stopped that turn, and no one\'s otherwise', () => {
+  const rec = (id) => ({ threadId: id, leadThreadId: 'thread-fern', leadTurnId: 'turn-fern', name: id, role: null, state: 'running', turnId: `turn-${id}`, step: null, file: null, capped: false });
+  const ctl = (cancelled) => ({ interrupt: async () => {}, steer: async () => {}, queue: () => {}, cancelled: () => cancelled });
+  const seen = [true, false].map((cancelled, i) => {
+    const convo = `stop-unit-codex-${i}`;
+    const r = rec(`rates-${i}`);
+    helpers.codexHelper(convo, 'fern', r, 'start', ctl(cancelled));
+    helpers.codexHelper(convo, 'fern', Object.assign(r, { state: 'killed' }), 'end', ctl(cancelled));
+    const [ended] = changes(convo).pop().helpers;
+    return [ended.state, ended.stoppedBy];
+  });
+  assert.deepStrictEqual(seen, [['killed', 'person'], ['killed', undefined]]);
+});
+
 // Each message names a row the conversation's own run doesn't hold running,
 // so nothing is written. Each test also stops a row that may be, which is.
 describe('stop_helper outside its run is ignored', () => {
