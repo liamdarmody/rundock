@@ -612,7 +612,10 @@ test('with helpers on, nothing in a hook request or a page message changes the c
   const known = m.helperRows(convo);
   assert.deepStrictEqual(Object.fromEntries(known.map((r) => [r.toolUseId, r.state])),
     { [finished.id]: 'completed', [running[0].id]: 'running', [running[1].id]: 'running' });
-  assert.deepStrictEqual(helpersChanged(convo, since).pop().helpers, known, 'the page has these rows');
+  // The page is sent the change after the count has moved, so wait for it.
+  const last = () => (helpersChanged(convo, since).pop() || {}).helpers;
+  await h.waitUntil(() => JSON.stringify(last()) === JSON.stringify(known), { timeout: 20000 });
+  assert.deepStrictEqual(last(), known, 'the page has these rows');
   async function unchanged(what, from) {
     await h.delay(200);
     assert.strictEqual(m.runningCount(convo), 2, `${what}: the count is unchanged`);
@@ -1699,6 +1702,8 @@ test('the next call after a refused start', async () => {
   say(convo, 'asked again');
   const rows = await rowsWhen(convo, since, (r) => r.length === 2, 'the next call for that work');
   assert.deepStrictEqual(rows.map((r) => [r.toolUseId, r.state]), [[ran.id, 'running'], [again.id, 'running']], 'is placed as any call is');
+  // The row is listed before the stub has written the hook's answer.
+  assert.ok(await h.waitUntil(() => hookAnswer(again.id), { timeout: 20000 }), 'it was answered');
   assert.deepStrictEqual(hookAnswer(again.id), allowedAnswer(false));
   for (const c of [again, ran]) finishHelper(c.id);
 });

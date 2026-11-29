@@ -308,6 +308,89 @@ describe('a lead turn with the helpers option', () => {
     assert.deepStrictEqual(told.map((t) => [t.kind, t.state, t.turnId]), [['start', 'running', 'turn-2'], ['turn', 'running', 'turn-2']]);
   });
 
+  // What a helper leaves, as its record holds it each time the handler is told.
+  async function leaving() {
+    const c = newClient();
+    const told = [];
+    const sub = c.server.startTurn(LEAD, 'start some helpers', { helpers: (kind, rec) => told.push([kind, rec.state, rec.report, rec.durationMs, rec.tokens]) });
+    await sub.started;
+    return { server: c.server, told };
+  }
+  // A turn's end carrying the time the server measured for it.
+  function endedIn(durationMs, threadId, turnId, status = 'completed') {
+    const msg = P.turnCompleted(threadId, turnId, status);
+    msg.params.turn.durationMs = durationMs;
+    return msg;
+  }
+  const says = (threadId, turnId, text) => P.itemCompletedAgentMessage(threadId, turnId, `m-${text}`, text);
+
+  test('a helper whose messages, token totals and end all arrived before the lead recorded it is recorded with its last message, its turn\'s time and its last total', async () => {
+    const { server, told } = await leaving();
+    feed(server, P.turnStarted('h1', 'turn-h1'), says('h1', 'turn-h1', 'A first draft.'), P.tokenUsageUpdated('h1', 'turn-h1', { inputTokens: 300, outputTokens: 20 }));
+    feed(server, says('h1', 'turn-h1', 'Rates are flat.'), P.tokenUsageUpdated('h1', 'turn-h1', { inputTokens: 8000, outputTokens: 200 }));
+    feed(server, endedIn(4000, 'h1', 'turn-h1'));
+    assert.deepStrictEqual(told, [], 'nothing is recorded yet');
+    feed(server, ...activity('h1'));
+    assert.deepStrictEqual(told, [['start', 'completed', 'Rates are flat.', 4000, 8200]]);
+  });
+
+  test('a helper whose message and token total arrived before the lead recorded it, and which ends after, has both when it starts and, with its turn\'s time, when it ends', async () => {
+    const { server, told } = await leaving();
+    feed(server, P.turnStarted('h1', 'turn-h1'), says('h1', 'turn-h1', 'Rates are flat.'), P.tokenUsageUpdated('h1', 'turn-h1', { inputTokens: 8000, outputTokens: 200 }));
+    feed(server, ...activity('h1'), endedIn(4000, 'h1', 'turn-h1'));
+    assert.deepStrictEqual(told, [
+      ['start', 'running', 'Rates are flat.', null, 8200],
+      ['turn', 'running', 'Rates are flat.', null, 8200],
+      ['end', 'completed', 'Rates are flat.', 4000, 8200],
+    ]);
+  });
+
+  test('before the lead records a helper, an update with no valid total keeps the last one that had it', async () => {
+    const { server, told } = await leaving();
+    const noTotal = P.tokenUsageUpdated('h1', 'turn-h1');
+    noTotal.params.tokenUsage.total.totalTokens = 'many';
+    feed(server, P.turnStarted('h1', 'turn-h1'), P.tokenUsageUpdated('h1', 'turn-h1', { inputTokens: 8000, outputTokens: 200 }), noTotal);
+    feed(server, { method: 'thread/tokenUsage/updated', params: { threadId: 'h1', turnId: 'turn-h1' } });
+    feed(server, endedIn(4000, 'h1', 'turn-h1'), ...activity('h1'));
+    assert.deepStrictEqual(told, [['start', 'completed', null, 4000, 8200]]);
+  });
+
+  test('a newer turn started before the lead recorded the helper clears the earlier turn\'s time, and the thread\'s last message and token total stay, as they do once it is recorded', async () => {
+    const first = [P.turnStarted('h1', 'turn-1'), says('h1', 'turn-1', 'Rates are flat.'), P.tokenUsageUpdated('h1', 'turn-1', { inputTokens: 8000, outputTokens: 200 }), endedIn(4000, 'h1', 'turn-1')];
+    const late = await leaving();
+    feed(late.server, ...first, P.turnStarted('h1', 'turn-2'), ...activity('h1'));
+    assert.deepStrictEqual(late.told, [['start', 'running', 'Rates are flat.', null, 8200], ['turn', 'running', 'Rates are flat.', null, 8200]]);
+    // The earlier turn's end, come again, is not the newer turn's.
+    const again = await leaving();
+    feed(again.server, ...first, P.turnStarted('h1', 'turn-2'), endedIn(4000, 'h1', 'turn-1'), ...activity('h1'));
+    assert.deepStrictEqual(again.told[0], ['start', 'running', 'Rates are flat.', null, 8200]);
+    // A helper recorded first keeps the same message and total.
+    const early = await leaving();
+    feed(early.server, ...activity('h1'), ...first, P.turnStarted('h1', 'turn-2'));
+    assert.deepStrictEqual(early.told.slice(-1)[0].slice(1, 3), ['running', 'Rates are flat.']);
+    assert.strictEqual(early.told.slice(-1)[0][4], 8200);
+  });
+
+  test('an ended helper given more work has no time from its earlier turn: it starts with none, and neither a stop nor the process going gives it one', async () => {
+    const stopped = await leaving();
+    feed(stopped.server, ...activity('h1'), P.turnStarted('h1', 'turn-1'), endedIn(4000, 'h1', 'turn-1'));
+    assert.deepStrictEqual(stopped.told.slice(-1), [['end', 'completed', null, 4000, null]], 'the first turn\'s time');
+    feed(stopped.server, P.turnStarted('h1', 'turn-2'));
+    assert.deepStrictEqual(stopped.told.slice(-2), [['start', 'running', null, null, null], ['turn', 'running', null, null, null]]);
+    feed(stopped.server, ...activity('h1', { id: 'act-stop', kind: 'interrupted' }));
+    assert.deepStrictEqual(stopped.told.slice(-1), [['end', 'killed', null, null, null]]);
+
+    // The same for one recorded after its first turn had ended.
+    const gone = await leaving();
+    feed(gone.server, P.turnStarted('h1', 'turn-1'), endedIn(4000, 'h1', 'turn-1'), ...activity('h1'), P.turnStarted('h1', 'turn-2'));
+    gone.server._onExit(1, null);
+    assert.deepStrictEqual(gone.told, [
+      ['start', 'completed', null, 4000, null],
+      ['start', 'running', null, null, null], ['turn', 'running', null, null, null],
+      ['end', 'failed', null, null, null],
+    ]);
+  });
+
   const ends = (told) => told.filter((t) => t.kind === 'end').map((t) => [t.threadId, t.state]);
   const interrupted = (c) => c.requests.filter((r) => r.method === 'turn/interrupt').map((r) => [r.params.threadId, r.params.turnId]);
   for (const status of ['completed', 'interrupted', 'failed']) {

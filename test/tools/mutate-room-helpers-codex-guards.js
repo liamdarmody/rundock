@@ -131,8 +131,8 @@ const MUTATIONS = [
 
   // ===== A HELPER'S END IS KEPT, WHENEVER IT ARRIVES =====
   [CLIENT, 'a helper\'s end that arrives before its lead records it is dropped',
-    '        if (info.turnId == null || info.turnId === turnId) Object.assign(info, { ended: endState(params.turn.status), error',
-    '        if (info.turnId == null || info.turnId === turnId) Object.assign(info, { ended: null, error'],
+    '          info.ended = endState(params.turn.status);',
+    '          info.ended = null;'],
 
   // ===== A HELPER RECORDED ONCE IS KNOWN UNTIL THE APP-SERVER GOES =====
   [CLIENT, 'an ended helper\'s record is dropped once 256 have started, so more work for it runs unseen',

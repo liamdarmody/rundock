@@ -83,6 +83,10 @@ const rowsWhere = (convo, since, pred, label) => client.waitFor(
   (m) => m.type === 'helpers_changed' && m._conversationId === convo && pred(m.helpers || [], m),
   { since, timeout: 15000, label }).catch((e) => assert.fail(e.message));
 const stateOf = (rows, name) => (rows.find((r) => r.agent === name) || {}).state;
+// Every one of these has ended by itself. A lead whose turn ends first stops
+// the ones still running, and those stops can reach the log after the next
+// test has cleared it, so a test that counts stops waits for this first.
+const finished = (names) => (rows) => names.every((name) => stateOf(rows, name) === 'completed');
 
 test('a helper Fern starts is a row on Fern\'s list, named, counted while it runs and not once it completes', async () => {
   const convo = open('cxrow');
@@ -186,6 +190,34 @@ test('a Codex batch is kept once, after Fern\'s message that started it and befo
   assert.deepStrictEqual(record.rows.map((r) => [r.agent, r.kind, r.state, r.report, r.tokens]).sort(), [['deck', 'codex', 'completed', 'Deck drafted.', 990], ['rates', 'codex', 'completed', 'Rates are flat.', 990]]);
   await h.delay(200);
   assert.strictEqual(records().length, 1, 'once');
+});
+
+test('a Codex batch whose row\'s Stop is answered after Fern\'s second turn has been stored is kept after her message that started it, above the person\'s second message and her second reply', async () => {
+  assert.strictEqual(typeof helpers().turnStored, 'function', 'helpers.js exports turnStored');
+  const convo = open('cxplace');
+  const ratesGate = hold('place-rates');
+  const gate = hold('place');
+  const { since, lead, ids, server } = await fernHolds(convo, 'PLACE-ONE', [{ nickname: 'rates', untilFile: ratesGate }, { nickname: 'deck', untilFile: gate }],
+    { rule: { text: 'Fern started two.' }, more: [{ match: { promptIncludes: 'PLACE-TWO' }, text: 'Fern carries on.' }] });
+  const stored = () => (h.internal.loadTranscript(convo) || []).map((t) => (t.type === 'helpers' ? 'record' : t.text));
+  release(ratesGate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed', 'the rates row, completed');
+  let sent = false;
+  let answer;
+  const answered = new Promise((resolve) => { answer = resolve; });
+  beforeInterrupt(server, () => { sent = true; return answered; });
+  stopRow(convo, ids.deck);
+  await handled();
+  assert.ok(sent, 'deck\'s stop is under way');
+  release(lead);
+  await turnDone(convo, since);
+  await turnDone(convo, say(convo, 'PLACE-TWO please'));
+  // Deck's stop is answered only now, so the batch can't be kept before her
+  // second reply is stored, and one added at the end would stand below it.
+  assert.deepStrictEqual(stored(), ['PLACE-ONE please', 'Fern started two.', 'PLACE-TWO please', 'Fern carries on.'], 'her second turn is stored while deck\'s stop is unanswered');
+  answer();
+  assert.ok(await h.waitUntil(() => stored().includes('record'), { timeout: 5000 }), 'the batch was kept');
+  assert.deepStrictEqual(stored(), ['PLACE-ONE please', 'Fern started two.', 'record', 'PLACE-TWO please', 'Fern carries on.']);
 });
 
 test('with helpers off, a Fern turn with a helper keeps no row, report, time, tokens or record, and the transcript, the history and the delta are as they were', async () => {
@@ -838,6 +870,7 @@ test('when Fern\'s turn has ended before a sixth helper\'s turn is known, it is 
   assert.ok(!prompts[0].includes(CAP_LINE('inbox')));
   assert.ok(prompts[1].includes(CAP_LINE('inbox')), 'the exact line opens Fern\'s next turn');
   assert.strictEqual(capEvents(convo).length, 1, 'recorded once');
+  assert.ok(await h.waitUntil(() => appServer('turn/interrupt').length === FIVE.length + 1, { timeout: 15000 }), 'the five were interrupted with Fern');
   release(gate);
 });
 
@@ -892,6 +925,7 @@ test('after a helper is stopped and one of the five ends, Fern can start it agai
   assert.strictEqual(appServer('turn/interrupt').length, 1, 'only the inbox was stopped');
   release(leadGate);
   await turnDone(convo, first);
+  assert.ok(await h.waitUntil(() => appServer('turn/interrupt').length === FIVE.length, { timeout: 15000 }), 'the four left were interrupted with Fern');
   const since = say(convo, 'RETRYCAP-TWO please');
   const { msg } = await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'inbox' && r.state === 'running'), 'the new inbox row, running');
   assert.strictEqual(running(msg.helpers), 1, 'the rest ended with Fern\'s first turn');
@@ -939,6 +973,7 @@ test('while five run, a helper given more work is stopped the same way, its row 
   assert.ok(await h.waitUntil(() => appServer('turn/steer').length === 1), 'Fern was steered');
   assert.strictEqual(appServer('turn/steer')[0].params.input[0].text, CAP_LINE('rates'));
   release(gate);
+  await rowsWhere(convo, since, finished([...FIVE.slice(1), 'inbox']), 'the five, finished before Fern');
   release(leadGate);
   await turnDone(convo, since);
 });
@@ -965,6 +1000,7 @@ test('a stopped helper given more work while five still run is stopped again, an
   assert.ok(!changes(convo, since).some((m) => stateOf(m.helpers || [], 'inbox') === 'running'), 'the inbox never ran on the list');
   assert.strictEqual(maxRunning(convo, since), 5);
   release(gate);
+  await rowsWhere(convo, since, finished(FIVE), 'the five, finished before Fern');
   release(leadGate);
   await turnDone(convo, since);
 });
@@ -972,9 +1008,10 @@ test('a stopped helper given more work while five still run is stopped again, an
 test('a stopped helper\'s approval is declined at once and raises no card', async () => {
   const convo = open('cxcapask');
   const gate = hold('capask');
+  const leadGate = hold('capask-lead');
   await withRequestLimit(1500, async () => {
     h.clearInvocations();
-    h.writeCodexScenario([{ match: { promptIncludes: 'CAPASK-ONE' }, text: 'Fern waits.', untilFile: gate,
+    h.writeCodexScenario([{ match: { promptIncludes: 'CAPASK-ONE' }, text: 'Fern waits.', untilFile: leadGate,
       helpers: [...fiveOn(gate), { nickname: 'inbox', dropInterrupt: true, delayMs: 200, approval: { command: 'rm -rf inbox' } }] }]);
     const since = say(convo, 'CAPASK-ONE please');
     assert.ok(await h.waitUntil(() => decisions().length === 1), 'the inbox asked');
@@ -984,6 +1021,8 @@ test('a stopped helper\'s approval is declined at once and raises no card', asyn
     assert.deepStrictEqual(cards(convo, since), [], 'no card');
     await rowsWhere(convo, since, (rows) => !!rowNamed({ helpers: rows }, 'inbox'), 'the inbox row once the request times out');
     release(gate);
+    await rowsWhere(convo, since, finished(FIVE), 'the five, finished before Fern');
+    release(leadGate);
     await turnDone(convo, since);
   });
 });

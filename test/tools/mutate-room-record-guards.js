@@ -10,9 +10,12 @@
 // batch is kept once, after the entry its lead's turn stored, no agent is told
 // of it, and a conversation drawn again, from history or in the session, draws
 // its fold and never an empty line. A background helper's report is its
-// notification's, never the words its call was launched with. Each of those
-// can be lost with most tests still green, which is why each is broken on
-// purpose here and a test must go red for it.
+// notification's, never the words its call was launched with, and one that
+// arrives after its row has ended still brings what it carries. What a Codex
+// helper leaves survives arriving before its lead records it, its time is its
+// own turn's, and its batch is kept where its own turn's wiring says. Each of
+// those can be lost with most tests still green, which is why each is broken
+// on purpose here and a test must go red for it.
 //
 // A guard whose mutation turns nothing red is reported as a FAILURE rather
 // than passed over. An experiment that changes nothing has not been run.
@@ -46,6 +49,10 @@ const RECORD_SUITE = 'test/unit/helpers-record-store.test.js';
 const STORE = { src: path.join(ROOT, 'lib', 'store', 'transcripts.js'), suite: RECORD_SUITE };
 const ONCE = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: RECORD_SUITE };
 const DELTA = { src: path.join(ROOT, 'lib', 'store', 'transcripts.js'), suite: 'test/unit/room-context-delta.test.js' };
+// The Codex runtime client against fed protocol lines, and a Codex turn's
+// wiring on a private copy of the host.
+const CLIENT = { src: path.join(ROOT, 'codex-appserver.js'), suite: 'test/unit/codex-appserver-helpers.test.js' };
+const PLACE = { src: path.join(ROOT, 'lib', 'runtime', 'codex-glue.js'), suite: 'test/unit/codex-helpers-place.test.js' };
 // The server end to end, against the stub Claude.
 const REPORT = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: 'test/integration/helpers-stream.test.js' };
 
@@ -113,6 +120,47 @@ const MUTATIONS = [
     'a background call\'s report is read from its tool_result',
     '  const report = k.background ? note.summary : k.result;',
     '  const report = k.result;'],
+
+  // ===== A NOTIFICATION AFTER ITS ROW HAS ENDED =====
+  [ONCE, 'a notification that arrives after another line ended its row brings it nothing',
+    '    if (note && before && left(row) !== left(leaves(row))) changed(convoId);\n',
+    ''],
+
+  // ===== WHAT A CODEX HELPER LEFT BEFORE ITS LEAD RECORDED IT =====
+  [CLIENT, 'a report that arrived before the lead recorded the helper is dropped',
+    'report: info.report ?? null,',
+    'report: null,'],
+  [CLIENT, 'a token total that arrived before the lead recorded the helper is dropped',
+    'tokens: info.tokens ?? null,',
+    'tokens: null,'],
+  [CLIENT, 'the time of a turn that ended before the lead recorded the helper is dropped',
+    'durationMs: info.durationMs ?? null,',
+    'durationMs: null,'],
+  [CLIENT, 'before the lead records the helper, a newer turn keeps the earlier turn\'s time',
+    '{ turnId, ended: null, error: null, durationMs: null });',
+    '{ turnId, ended: null, error: null });'],
+  [CLIENT, 'before the lead records the helper, a newer turn keeps the earlier turn\'s end',
+    '{ turnId, ended: null, error: null, durationMs: null });',
+    '{ turnId, error: null, durationMs: null });'],
+  [ONCE, 'a helper recorded already ended is timed by the clock from when it was recorded',
+    "    keptOf(rec).start = rec.state === 'running' ? Date.now() : null;",
+    '    keptOf(rec).start = Date.now();'],
+
+  // ===== A CODEX HELPER GIVEN MORE WORK =====
+  [CLIENT, 'a recorded helper\'s newer turn keeps the earlier turn\'s time',
+    '      rec.durationMs = null;\n',
+    ''],
+
+  // ===== WHERE A CODEX BATCH IS KEPT, AS ITS TURN'S WIRING SAYS =====
+  [PLACE, 'a Codex turn\'s end is told no place in the transcript',
+    'helpers.turnStored(convoId, entry.agentId, mark, entry.subscription',
+    'helpers.turnStored(convoId, entry.agentId, null, entry.subscription'],
+  [PLACE, 'a Codex turn\'s place is taken once its reply is stored, so its batch has none and is added at the end',
+    'helpers.turnStored(convoId, entry.agentId, mark, entry.subscription',
+    'helpers.turnStored(convoId, entry.agentId, helpers.transcriptMark(convoId), entry.subscription'],
+  [PLACE, 'a Codex turn\'s end places every batch of the lead\'s, not its own alone',
+    'mark, entry.subscription && entry.subscription.turnId, status));',
+    'mark, undefined, status));'],
 ];
 
 const REPORTER = ['--test-reporter', 'spec'];
