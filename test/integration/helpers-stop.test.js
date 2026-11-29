@@ -249,6 +249,39 @@ test('a stop that fails keeps the row\'s Stop', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// A stopped teammate, called again in the same request
+// ---------------------------------------------------------------------------
+
+const STOPPED_ASH = "The person stopped Ash. Don't restart Ash; say plainly that Ash's part wasn't done.";
+test('a lone call for a stopped teammate, once no helper runs, is refused and starts nobody', async () => {
+  const convo = open('stop-lone');
+  const calls = [agentCall('ash'), agentCall('Explore')];
+  const again = { id: `toolu_stop_lone_${++seq}`, input: { subagent_type: 'ash', description: 'Something else entirely', prompt: 'the lone brief for ash' } };
+  // Wren's next turn, as she is woken: one message with one Agent call, put to
+  // the hook once the message has ended.
+  const woken = { untilFile: file('wake-lone'), lines: [...fx.toolUseFlow('Agent', again.input, 1, again.id), fx.messageDelta('tool_use'), fx.messageStop()], helperCalls: [again], turn: [{ text: 'Ash was stopped, so that part was not done.' }] };
+  const ash = { match: { agent: 'ash', promptIncludes: 'the lone brief for ash' }, turn: [{ text: 'Ash is here.' }] };
+  const since = await working(convo, calls, { card: true, extra: { then: [woken], more: [ash] } });
+  finishHelper(calls[1]);
+  await rowsWhen(convo, since, (r) => rowIn(r, calls[1]).state === 'completed', 'the other finished');
+  assert.strictEqual(helpers.runningCount(convo), 1, 'Ash alone runs');
+  stop(convo, calls[0]);
+  const rows = await rowsWhen(convo, since, (r) => rowIn(r, calls[0]).state === 'killed', 'Ash ended');
+  assert.strictEqual(rowIn(rows, calls[0]).stoppedBy, 'person');
+  assert.deepStrictEqual([helpers.runningCount(convo), rows.some((r) => r.capped), dones(convo, since).length], [0, false, 0], 'nothing runs, the cap refused nothing and the request is open');
+  release('wake-lone');
+  await until(() => hookAnswer(again) || switches(convo, since).length, 'the call was answered, or handed over');
+  assert.deepStrictEqual(switches(convo, since).map((m) => m.toAgent), [], 'nobody was handed the conversation');
+  assert.deepStrictEqual(hookAnswer(again), { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: STOPPED_ASH });
+  await until(() => dones(convo, since).length === 1, 'the request ended');
+  assert.strictEqual(of(convo, since, (m) => m.type === 'system' && m.subtype === 'helpers_wake').length, 1, 'Wren was woken in it');
+  assert.ok(wrenWords(convo).includes('Ash was stopped, so that part was not done.'), 'and it was Wren who went on');
+  assert.deepStrictEqual(switches(convo, since), [], 'still nobody');
+  assert.strictEqual(h.readInvocations().filter((i) => i.agent === 'ash' && i.env.RUNDOCK_CONVO_ID === convo).length, 0, 'no Ash process started');
+  assert.ok(!changes(convo, since).some((m) => m.helpers.some((r) => r.toolUseId === again.id)), 'and the call was never a row');
+});
+
+// ---------------------------------------------------------------------------
 // A waiting row's Stop
 // ---------------------------------------------------------------------------
 

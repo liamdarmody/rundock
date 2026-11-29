@@ -644,3 +644,23 @@ describe('a stopped teammate is not started again in the request', () => {
     assert.deepStrictEqual(await answerFor(convo, entry, call('w3', 'Explore')), { allow: true });
   });
 });
+
+test('a lone call for a stopped teammate, once no helper runs, is refused and never a handoff', async () => {
+  const { convo, entry } = open();
+  const [ash, beside] = [call('l1', 'ash'), call('l2', 'Explore')];
+  await running(convo, entry, [ash, beside]);
+  ended(convo, entry, beside);
+  stop({ [convo]: entry }, convo, 'l1');
+  answer(entry, 0);
+  ended(convo, entry, ash, 'stopped');
+  assert.deepStrictEqual([row(convo, 'l1').stoppedBy, helpers.runningCount(convo), helpers.helperRows(convo).some((r) => r.capped)], ['person', 0, false], 'nothing runs, and the cap refused nothing');
+  const again = call('l3', 'ash', 'Something else entirely');
+  const placed = helpers.placeMessage(convo, entry, [again]);
+  assert.strictEqual(placed.kind, 'helpers', 'not a handoff');
+  assert.deepStrictEqual(placed.calls.map((c) => c.verdict), [{ kind: 'refused', notice: STOPPED_ASH }]);
+  const put = (c) => helpers.answerAgentRequest({ convoId: convo, askedBy: entry.agentId, data: { tool_use_id: c.id, tool_input: c.input } });
+  assert.deepStrictEqual(await put(again), { allow: false, notice: STOPPED_ASH }, 'the hook is told why');
+  assert.strictEqual(helpers.runningCount(convo), 0);
+  // Alone in the same request, one who wasn't stopped is handed over to.
+  assert.strictEqual(helpers.placeMessage(convo, entry, [call('l4', 'example-research-lead')]).kind, 'handoff');
+});
