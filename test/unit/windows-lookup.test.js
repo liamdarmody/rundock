@@ -269,3 +269,165 @@ describe('nothing is started and nothing thrown', () => {
     assert.deepStrictEqual(started, []);
   });
 });
+
+// ── The two that start chats ──
+
+// A lookup that prints `output` (or throws it, when it is an error) for the
+// `expected` command, with every command asked recorded. Anything else throws,
+// as a program that isn't there would.
+function lookup(expected, output) {
+  const asked = [];
+  const execSync = (cmd) => {
+    asked.push(cmd);
+    if (cmd !== expected || output instanceof Error) throw output instanceof Error ? output : new Error(`${cmd}: not found`);
+    return output;
+  };
+  return { asked, execSync };
+}
+
+// process.env stood in while `run` runs, and put back.
+function withEnv(env, run) {
+  const real = process.env;
+  process.env = env;
+  try { return run(); } finally { process.env = real; }
+}
+
+// A private copy of the runtime, so a path it found never carries from one
+// test into the next.
+const CLAUDE_LIB = require.resolve('../../lib/runtime/claude.js');
+function freshClaude() {
+  const cached = require.cache[CLAUDE_LIB];
+  delete require.cache[CLAUDE_LIB];
+  const mod = require(CLAUDE_LIB);
+  delete require.cache[CLAUDE_LIB];
+  if (cached) require.cache[CLAUDE_LIB] = cached;
+  return mod;
+}
+
+// Each runtime's lookup of its binary: `asks` is what it runs on Windows and
+// elsewhere, and `resolver` a lookup on `platform`, given an environment, that
+// reads what `exec` prints and looks for files with `isThere`.
+const RUNTIMES = [
+  { name: 'resolveClaudeBin', command: 'claude',
+    resolver: ({ platform, env, execSync, isThere }) => {
+      const rt = freshClaude();
+      rt.wireClaudeRuntimeDeps({ lookupPlatform: () => platform, execSync, isThere });
+      return () => withEnv(env, () => rt.resolveClaudeBin());
+    } },
+  { name: 'resolveCodexBin', command: 'codex',
+    resolver: ({ platform, env, execSync, isThere }) => () => require('../../codex.js').resolveCodexBin({ platform, env, execSync, isThere }) },
+];
+
+for (const { name, command, resolver } of RUNTIMES) {
+  describe(`${name} on Windows`, () => {
+    for (const ext of ['.exe', '.cmd']) {
+      test(`${name} finds a ${command}${ext} where.exe misread by its real path, for each name`, () => {
+        for (const [folder, , , misread] of MISREADINGS) {
+          const real = `${folderOf(folder)}\\${command}${ext}`;
+          const asked = lookup(`where.exe ${command}`, `${folderOf(misread)}\\${command}${ext}\r\n`);
+          const resolve = resolver({ platform: 'win32', env: { Path: `C:\\Windows;${folderOf(folder)}` }, execSync: asked.execSync, isThere: disk(real).isThere });
+          assert.strictEqual(resolve(), real, folder);
+          assert.deepStrictEqual(asked.asked, [`where.exe ${command}`], 'one lookup, and nothing else run');
+        }
+      });
+    }
+
+    test(`${name}, with the file where.exe named there, returns it and reads no PATH`, () => {
+      const output = `C:\\npm\\${command}\r\nC:\\npm\\${command}.cmd\r\nC:\\a\\${command}.exe\r\n`;
+      const there = disk(`C:\\a\\${command}.exe`, `C:\\b\\${command}.exe`);
+      const env = watched({ PATH: 'C:\\b' });
+      const resolve = resolver({ platform: 'win32', env: env.env, execSync: lookup(`where.exe ${command}`, output).execSync, isThere: there.isThere });
+      assert.strictEqual(resolve(), `C:\\a\\${command}.exe`);
+      assert.deepStrictEqual(there.asked, [`C:\\a\\${command}.exe`], 'the one file it named is looked at');
+      assert.deepStrictEqual(env.looks, []);
+    });
+
+    test(`${name}, with no copy on PATH either, returns what where.exe gave`, () => {
+      const there = disk();
+      const resolve = resolver({ platform: 'win32', env: { PATH: 'C:\\a' }, execSync: lookup(`where.exe ${command}`, `${MISREAD}\r\n`).execSync, isThere: there.isThere });
+      assert.strictEqual(resolve(), MISREAD);
+      assert.deepStrictEqual(there.asked, [MISREAD, `C:\\a\\${command}.exe`, `C:\\a\\${command}.cmd`]);
+    });
+
+    // Passes before the change, by design: it pins what stays as it was. Its
+    // sibling `${name} finds a ${command}.exe where.exe misread by its real
+    // path, for each name` fails there.
+    test(`${name}, when the Windows lookup fails or names nothing, returns ${command} and looks no further`, () => {
+      for (const output of [new Error('not found'), '', '\r\n']) {
+        const there = disk(`C:\\a\\${command}.exe`);
+        const env = watched({ PATH: 'C:\\a' });
+        const resolve = resolver({ platform: 'win32', env: env.env, execSync: lookup(`where.exe ${command}`, output).execSync, isThere: there.isThere });
+        assert.strictEqual(resolve(), command);
+        assert.deepStrictEqual([there.asked, env.looks], [[], []]);
+      }
+    });
+  });
+
+  // Passes before the change, by design: it pins what stays as it was. Its
+  // sibling `${name} finds a ${command}.exe where.exe misread by its real
+  // path, for each name` fails there.
+  test(`${name} on macOS and Linux uses which's answer as it is, and neither the file nor PATH is looked at`, () => {
+    for (const platform of ['darwin', 'linux']) {
+      const there = disk(`C:\\a\\${command}.exe`);
+      const env = watched({ PATH: 'C:\\a' });
+      const asked = lookup(`which ${command}`, `/opt/example/bin/${command}\n`);
+      const resolve = resolver({ platform, env: env.env, execSync: asked.execSync, isThere: there.isThere });
+      assert.strictEqual(resolve(), `/opt/example/bin/${command}`);
+      assert.deepStrictEqual(asked.asked, [`which ${command}`]);
+      assert.deepStrictEqual([there.asked, env.looks], [[], []], platform);
+    }
+  });
+}
+
+describe('the copy of Claude Code found', () => {
+  test('a real path found for a misread one is kept for the next call', () => {
+    const asked = lookup('where.exe claude', `${MISREAD}\r\n`);
+    const there = disk(REAL);
+    const rt = freshClaude();
+    rt.wireClaudeRuntimeDeps({ lookupPlatform: () => 'win32', execSync: asked.execSync, isThere: there.isThere });
+    const env = { PATH: folderOf('Zo\u00eb') };
+    assert.strictEqual(withEnv(env, () => rt.resolveClaudeBin()), REAL);
+    const looks = there.asked.length;
+    assert.strictEqual(withEnv({}, () => rt.resolveClaudeBin()), REAL, 'the same path, with PATH gone');
+    assert.deepStrictEqual(asked.asked, ['where.exe claude'], 'looked up once');
+    assert.strictEqual(there.asked.length, looks, 'and looked for once');
+  });
+
+  test('it is let go when another look at the disk is stood in, so the lookup is asked again', () => {
+    const asked = lookup('where.exe claude', `${MISREAD}\r\n`);
+    const rt = freshClaude();
+    rt.wireClaudeRuntimeDeps({ lookupPlatform: () => 'win32', execSync: asked.execSync, isThere: disk().isThere });
+    const env = { PATH: folderOf('Zo\u00eb') };
+    assert.strictEqual(withEnv(env, () => rt.resolveClaudeBin()), MISREAD);
+    rt.wireClaudeRuntimeDeps({ isThere: disk(REAL).isThere });
+    assert.strictEqual(withEnv(env, () => rt.resolveClaudeBin()), REAL);
+    assert.deepStrictEqual(asked.asked, ['where.exe claude', 'where.exe claude']);
+  });
+});
+
+describe('the copy of Codex found', () => {
+  const real = `${folderOf('Zo\u00eb')}\\codex.exe`;
+
+  test('with no environment given, the search reads the process\'s own', () => {
+    const { execSync } = lookup('where.exe codex', `${folderOf('Zo\ufffd')}\\codex.exe\r\n`);
+    const found = withEnv({ Path: folderOf('Zo\u00eb') }, () => require('../../codex.js').resolveCodexBin({ platform: 'win32', execSync, isThere: disk(real).isThere }));
+    assert.strictEqual(found, real);
+  });
+
+  test('detectCodex asks the real copy for its version, found on the PATH of the environment it was given', () => {
+    const asked = [];
+    const execSync = (cmd) => {
+      asked.push(cmd);
+      if (cmd === 'where.exe codex') return `${folderOf('Zo\ufffd')}\\codex.exe\r\n`;
+      if (cmd === `"${real}" --version`) return 'codex-cli 0.144.4\n';
+      throw new Error(`${cmd}: not found`);
+    };
+    const found = require('../../codex.js').detectCodex({
+      platform: 'win32', env: { PATH: folderOf('Zo\u00eb'), CODEX_HOME: makeTempDir('windows-lookup-codex-') },
+      execSync, existsSync: () => false, isThere: disk(real).isThere,
+    });
+    assert.strictEqual(found.installed, true);
+    assert.strictEqual(found.version, '0.144.4');
+    assert.deepStrictEqual(asked, ['where.exe codex', `"${real}" --version`], 'one lookup and one version run, as before');
+  });
+});

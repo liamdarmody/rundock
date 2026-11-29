@@ -707,7 +707,8 @@ describe('the lookup is as it was when nothing is misread', () => {
   }
 
   // Passes before the change, by design: it pins what stays as it was. Its
-  // sibling, the test after it, fails there.
+  // sibling 'on Windows, with the file where.exe named there, it is the copy
+  // found, and PATH is not searched' fails there.
   test("on macOS and Linux which's answer is used as it is, and neither the file nor PATH is looked at", async (t) => {
     for (const platform of ['darwin', 'linux']) {
       const asked = [];
@@ -733,7 +734,8 @@ describe('the lookup is as it was when nothing is misread', () => {
   });
 
   // Passes before the change, by design: it pins what stays as it was. Its
-  // sibling, the test before it, fails there.
+  // sibling 'on Windows, with the file where.exe named there, it is the copy
+  // found, and PATH is not searched' fails there.
   test('on Windows a lookup that fails or names nothing is not installed, though PATH holds a copy', async (t) => {
     for (const reply of [{ status: 1 }, { stdout: '\r\n' }, { stdout: '' }]) {
       const asked = [];
