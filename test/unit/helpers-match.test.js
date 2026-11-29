@@ -8,7 +8,8 @@
 // has been read, and for a short match wait when no block of its own is known.
 // Nothing waits for good: a message that is cut off, a lead that closes, a
 // person who stops everyone and a message that never ends each refuse what
-// waits on it.
+// waits on it, and so does an error the lead's own stream brings for a call
+// before it was let in.
 //
 // These drive the real stream reader over a fake process, with mock timers
 // for the clock, and put each request to the function the hook's route calls.
@@ -473,6 +474,165 @@ describe('a request no message answers is refused', () => {
     it.emit(...ends());
     assert.deepStrictEqual(await answersOf([waiting, put(it, late)]), [{ allow: true }, UNMATCHED]);
     nothingOf(it, late, 'the late call');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A call cut off: the lead's own stream answers it with an error before it was
+// let in, as Claude Code does when the person stops the reply
+// ---------------------------------------------------------------------------
+
+const cutOff = (...calls) => calls.map((c) => fx.leadToolResult(c.id, 'The call was cut off.', true));
+const CARD_YES = { allow: true, card: true };
+
+describe('a call the lead\'s own stream answers with an error before it was let in', () => {
+  test('a reply stopped while its message is written has the calls it had finished refused at once, and the one it was writing as it ends', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two, three] = explores(3, 'stopped-');
+    it.emit(begins(), ...block(one, 1), ...block(two, 2), ...block(three, 3).slice(0, 2));
+    const asked = [put(it, one), put(it, two)];
+    await tick(MATCH * 2);
+    assert.deepStrictEqual(await answersOf(asked), [undefined, undefined]);
+    it.emit(...cutOff(one, two));
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, UNMATCHED], 'with the message still open');
+    it.emit(fx.leadUserText('The turn was interrupted.'), fx.result({ isError: true }));
+    assert.deepStrictEqual(await answersOf([put(it, one), put(it, two), put(it, three)]), [UNMATCHED, UNMATCHED, UNMATCHED], 'and each is refused when it is asked again');
+    for (const c of [one, two, three]) nothingOf(it, c, 'the message cut off');
+    assert.strictEqual(helpers.runningCount(it.convo), 0, 'nothing is counted');
+  });
+
+  test('a call cut off while it waits for its message is refused at once, is on no card and never starts, and the calls beside it are decided without it', async (t) => {
+    clock(t);
+    const it = lead();
+    const ash = call('beside-ash', 'ash');
+    const rowan = call('beside-rowan', 'example-research-lead');
+    const other = call('beside-other');
+    it.emit(begins(), ...block(ash, 1), ...block(rowan, 2), ...block(other, 3));
+    const twice = [put(it, ash), put(it, ash)];
+    const beside = [put(it, rowan), put(it, other)];
+    it.emit(...cutOff(ash));
+    assert.deepStrictEqual(await answersOf([...twice, ...beside]), [UNMATCHED, UNMATCHED, undefined, undefined], 'its own requests alone');
+    assert.deepStrictEqual(await answersOf([put(it, ash)]), [UNMATCHED], 'and one asked for after it');
+    it.emit(...ends());
+    await settled();
+    assert.deepStrictEqual(cardsIn(it).map((c) => [onCard(c), c.grading.helper_others]), [[['example-research-lead'], 1]], 'one card, for the calls left');
+    allowCard(it);
+    assert.deepStrictEqual(await answersOf(beside), [CARD_YES, CARD_YES]);
+    assert.deepStrictEqual(await answersOf([put(it, ash)]), [UNMATCHED]);
+    nothingOf(it, ash, 'the call cut off');
+    assert.deepStrictEqual([rows(it), helpers.runningCount(it.convo)], [[rowan.id, other.id], 2]);
+  });
+
+  test('a call cut off before it is asked for is refused at once when it is, while its message is open and after it has ended', async (t) => {
+    clock(t);
+    const it = lead();
+    const [one, two, three] = explores(3, 'unasked-');
+    it.emit(begins(), ...block(one, 1), ...block(two, 2), ...block(three, 3), ...cutOff(one));
+    assert.deepStrictEqual(await answersOf([put(it, one)]), [UNMATCHED], 'while it is open');
+    it.emit(...ends(), ...cutOff(two));
+    assert.deepStrictEqual(await answersOf([put(it, one), put(it, two), put(it, three)]), [UNMATCHED, UNMATCHED, { allow: true }], 'and after it has ended');
+    assert.deepStrictEqual([rows(it), helpers.runningCount(it.convo)], [[three.id], 1]);
+  });
+
+  test('a call cut off after its message ended and before any of its calls is asked for is on no card', async (t) => {
+    clock(t);
+    const it = lead();
+    const ash = call('early-ash', 'ash');
+    const rowan = call('early-rowan', 'example-research-lead');
+    it.emit(begins(), ...block(ash, 1), ...block(rowan, 2), ...ends(), ...cutOff(ash));
+    const asked = [put(it, ash), put(it, rowan)];
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, undefined]);
+    assert.deepStrictEqual(cardsIn(it).map(onCard), [['example-research-lead']]);
+    allowCard(it);
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, CARD_YES]);
+    assert.deepStrictEqual(rows(it), [rowan.id]);
+  });
+
+  test('a call cut off in the same read as its message\'s end is never let in', async (t) => {
+    clock(t);
+    const it = lead();
+    const [one, two] = explores(2, 'same-read-');
+    it.emit(begins(), ...block(one, 1), ...block(two, 2));
+    const asked = [put(it, one), put(it, two)];
+    it.emit(...ends(), ...cutOff(one));
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, { allow: true }]);
+    assert.deepStrictEqual([rows(it), helpers.runningCount(it.convo)], [[two.id], 1]);
+  });
+
+  // Placed here by the function the engine calls at a message's end, so a
+  // handoff would start nothing.
+  test('a message of two teammate calls with one cut off is still a message of two: the other is a helper', async (t) => {
+    clock(t);
+    const it = lead();
+    const ash = call('of-two-ash', 'ash');
+    const rowan = call('of-two-rowan', 'example-research-lead');
+    it.emit(begins(), ...block(ash, 1), ...block(rowan, 2));
+    const asked = [put(it, ash), put(it, rowan)];
+    it.emit(...cutOff(ash));
+    const placement = helpers.placeMessage(it.convo, it.entry, [ash, rowan]);
+    assert.deepStrictEqual([placement.kind, placement.ids], ['helpers', [ash.id, rowan.id]]);
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, undefined]);
+    assert.deepStrictEqual(cardsIn(it).map(onCard), [['example-research-lead']]);
+    allowCard(it);
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, CARD_YES]);
+  });
+
+  test('a lone teammate call cut off is refused and never handed over, and the error for one Rundock had refused leaves its placement as it was', async (t) => {
+    const tick = clock(t);
+    const was = lead();
+    const refused = call('lone-refused', 'ash');
+    was.emit(begins(), ...block(refused, 1));
+    const gone = put(was, refused);
+    await tick(MESSAGE);
+    assert.deepStrictEqual(gone.answer, UNMATCHED, 'refused at the limit');
+    was.emit(...cutOff(refused));
+    assert.strictEqual(helpers.placeMessage(was.convo, was.entry, [refused]).kind, 'handoff', 'placed as it was');
+    const it = lead();
+    const lone = call('lone-cut', 'ash');
+    it.emit(begins(), ...block(lone, 1));
+    const asked = put(it, lone);
+    it.emit(...cutOff(lone));
+    assert.deepStrictEqual(await answersOf([asked]), [UNMATCHED]);
+    assert.strictEqual(helpers.placeMessage(it.convo, it.entry, [lone]).kind, 'helpers', 'never a handoff');
+    assert.deepStrictEqual(await answersOf([put(it, lone)]), [UNMATCHED]);
+    nothingOf(it, lone, 'the lone call');
+  });
+
+  test('only an error, and only in the lead\'s own stream, cuts a call off', async (t) => {
+    clock(t);
+    const it = lead();
+    const other = lead(it.convo, 'ash');
+    const [one, two, three] = explores(3, 'own-stream-');
+    it.emit(begins(), ...block(one, 1), ...block(two, 2), ...block(three, 3));
+    const asked = [put(it, one), put(it, two)];
+    other.emit(...cutOff(one));
+    it.emit(...cutOff(one).map((l) => fx.helperLine(l, 'toolu_of_a_helper')));
+    it.emit(fx.leadToolResult(one.id, 'Not an error.'), ...cutOff(call('of-no-message')));
+    assert.deepStrictEqual(await answersOf(asked), [undefined, undefined], 'both wait on');
+    it.emit(...cutOff(two));
+    assert.deepStrictEqual(await answersOf(asked), [undefined, UNMATCHED], 'and the lead\'s own error ends its own call');
+    it.emit(...ends());
+    other.emit(...cutOff(three));
+    assert.deepStrictEqual(await answersOf([...asked, put(it, three)]), [{ allow: true }, UNMATCHED, { allow: true }]);
+    assert.deepStrictEqual(rows(it).sort(), [one.id, three.id]);
+  });
+
+  test('the error for a call Rundock refused at its message\'s limit changes nothing for the calls beside it', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two, three] = explores(3, 'limit-error-');
+    it.emit(begins(), ...block(one, 1));
+    const gone = put(it, one);
+    await tick(MESSAGE - MATCH * 2);
+    it.emit(...block(two, 2), ...block(three, 3));
+    const beside = [put(it, two), put(it, three)];
+    await tick(MATCH * 2);
+    it.emit(...cutOff(one));
+    assert.deepStrictEqual(await answersOf([gone, ...beside]), [UNMATCHED, undefined, undefined]);
+    it.emit(...ends());
+    assert.deepStrictEqual(await answersOf(beside), [{ allow: true }, { allow: true }]);
+    assert.deepStrictEqual(rows(it), [two.id, three.id]);
   });
 });
 

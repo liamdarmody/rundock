@@ -111,7 +111,7 @@ async function until(check, label) {
 const of = (convo, since, want) => client.messages.slice(since).filter((m) => m._conversationId === convo && want(m));
 const events = (convo, type) => of(convo, 0, (m) => m.type === 'stream_event' && m.event.type === type);
 const startRead = (convo, id) => events(convo, 'content_block_start').some((m) => m.event.content_block && m.event.content_block.id === id);
-const endRead = (convo) => events(convo, 'message_stop').length > 0;
+const endRead = (convo, n = 1) => events(convo, 'message_stop').length >= n;
 // A request is put to the server once it has read that call's block, so a
 // short match wait never races the two pipes.
 async function blockRead(id, convo) { await h.waitUntil(() => startRead(convo, id), { timeout: 10000 }); }
@@ -298,6 +298,46 @@ test('a lead that ends while its calls wait for their message has each refused, 
   await until(() => calls.every(answerTo), 'both were answered');
   assert.deepStrictEqual(calls.map(answerTo), [UNMATCHED, UNMATCHED]);
   assert.deepStrictEqual([cards(convo).length, rowsOf(convo).length], [0, 0]);
+});
+
+test('the person\'s Stop on the reply while two calls of a batch wait and a third is being written, with one helper running: no row is left for the batch, and the request ends once that helper\'s report has been answered', async () => {
+  const convo = open('match-stop-reply');
+  const first = agentCall('Explore');
+  const calls = [agentCall('Explore'), agentCall('ash')];
+  const third = agentCall('Plan');
+  const rule = slowly(convo, 'more, slowly', calls, { cutOff: true, then: [{ untilFile: file(`${convo}-wake`), turn: [{ text: 'It is back.' }] }] });
+  rule.turn.splice(-1, 1, { raw: fx.toolUseStart('Agent', 9, third.id) }, { raw: fx.inputJsonDelta('{"subagent_type": "Pl', 9) }, { holdUntil: file(`${convo}-never`) });
+  h.writeScenario([
+    { match: { agent: 'wren', promptIncludes: 'one first' }, helpers: true, running: true, finishOn: { [first.id]: file(`finish-${first.id}`) }, turn: [{ text: 'On it.' }, { agentTool: first.input, id: first.id }] },
+    rule,
+  ]);
+  const since = say(convo, 'one first');
+  const results = () => of(convo, since, (m) => m.type === 'result').length;
+  const dones = () => of(convo, since, (m) => m.type === 'system' && m.subtype === 'done').length;
+  await until(() => results() === 1 && started(convo, first), 'one helper runs, and the lead\'s result is in');
+  say(convo, 'more, slowly');
+  await writtenToItsEnd(convo, calls);
+  await until(() => startRead(convo, third.id), 'the third is being written');
+  await h.delay(GAP);
+  assert.deepStrictEqual(calls.map(answerTo), [undefined, undefined], 'two calls wait for the message');
+  const pid = invocations('wren', convo)[0].pid;
+  client.send({ type: 'cancel', conversationId: convo });
+  await until(() => results() === 2, 'the reply\'s result is in');
+  assert.deepStrictEqual(calls.map(answerTo), [UNMATCHED, UNMATCHED], 'both are refused');
+  assert.deepStrictEqual([cards(convo).length, rowsOf(convo).map((r) => [r.toolUseId, r.state])], [0, [[first.id, 'running']]], 'with no card, and no row but the helper\'s');
+  assert.deepStrictEqual(of(convo, since, (m) => m.type === 'system' && m.subtype === 'cancelled').map((m) => m.replyOnly), [true], 'only the reply was stopped');
+  assert.ok(!endRead(convo, 2), 'the message never ended');
+  assert.deepStrictEqual([dones(), invocations('wren', convo).length, h.pidAlive(pid)], [0, 1, true], 'the request is still open, in the same process');
+  finish(first);
+  await until(() => stateIn(convo, first) === 'completed', 'the helper finished');
+  release(`${convo}-wake`);
+  await until(() => dones() === 1, 'the request ended');
+  assert.strictEqual(results(), 3, 'once its report was answered');
+  assert.deepStrictEqual([rowsOf(convo), helpers.runningCount(convo)], [[], 0]);
+  const batch = [...calls, third].map((c) => c.id);
+  assert.ok(!of(convo, since, (m) => m.type === 'helpers_changed').some((m) => m.helpers.some((r) => batch.includes(r.toolUseId))), 'the page was never sent a row for the batch');
+  assert.deepStrictEqual([...calls, third].map((c) => started(convo, c)), [false, false, false]);
+  assert.ok(h.readHookAnswers().filter((a) => batch.includes(a.toolUseId)).every((a) => !a.answer || a.answer.hookSpecificOutput.permissionDecision === 'deny'), 'and no call of it was let in');
 });
 
 test('a message still open past its limit has its requests refused through the hook, and the lead is told why', async () => {
