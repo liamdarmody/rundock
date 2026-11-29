@@ -59,12 +59,12 @@ const MUTATIONS = [
   // so a new PowerShell window does not recognise claude either.
   [CHECK, 'on Windows the User PATH is written before the version run starts',
     [
-      "    if (platform === 'win32') {\n      const start = deps.now();\n      log('path-write', await writeUserPath(path.win32.dirname(bin)), start);\n    }\n",
+      "    if (platform === 'win32') {\n      const start = deps.now();\n      log('path-write', await writeUserPath(bin), start);\n    }\n",
       "    log('version', 'started', start);\n",
     ],
     [
       '',
-      "    log('version', 'started', start);\n    if (platform === 'win32') log('path-write', await writeUserPath(path.win32.dirname(bin)), deps.now());\n",
+      "    log('version', 'started', start);\n    if (platform === 'win32') log('path-write', await writeUserPath(bin), deps.now());\n",
     ]],
   // ===== THE USER PATH AS STORED =====
   // Lose the last entry and whatever another program put there stops working.

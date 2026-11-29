@@ -602,6 +602,100 @@ describe('a copy in a folder whose name where.exe prints misread', () => {
   }
 });
 
+describe('the User PATH is written only for a folder that holds the file found', () => {
+  const WRITTEN = ['lookup', 'path read', 'path write', 'version'];
+  const SKIPPED = ['lookup', 'version'];
+  // The check's own look at the disk, read before any test stands one in.
+  const ownLook = load().deps.isThere;
+  const outcomes = (dir) => logLines(dir).map((l) => l.split(' ').slice(1, 3).join(' '));
+
+  // Claude Code looked up at WIN_EXE, with `state.there` saying whether that
+  // file is there at the moment it is looked for. Each check logs in `appData`.
+  function at(t, state) {
+    const f = fakes(t, onWindows(), { isThere: (file) => state.there && file === WIN_EXE });
+    const appData = makeTempDir('setup-check-log-');
+    const make = () => f.mod.createSetupCheck({ platform: 'win32', env: { ...WIN_ENV }, appData });
+    return { f, appData, make, steps: () => f.calls.map(step) };
+  }
+
+  test('a file that is not there starts no PowerShell, is logged as skipped, and the version run goes on', async (t) => {
+    const { f, appData, make, steps } = at(t, { there: false });
+    const check = make();
+    assert.deepStrictEqual(await check.check({ signIn: false }), { status: 'started' });
+    assert.deepStrictEqual(steps(), SKIPPED, 'no PowerShell, the read included');
+    assert.deepStrictEqual(outcomes(appData), ['lookup found', 'path-write skipped', 'version started']);
+    assert.strictEqual(f.calls.find(isVersion).program, WIN_EXE, 'the version run is of the copy where.exe named, as before');
+    assert.strictEqual(check.found().bin, WIN_EXE);
+  });
+
+  // Passes before the change, by design: it pins what stays as it was. Its
+  // sibling, 'two checks with nothing there both skip', fails there.
+  test('the folder is written when it holds the file found', async (t) => {
+    const { f, appData, make, steps } = at(t, { there: true });
+    assert.deepStrictEqual(await make().check({ signIn: false }), { status: 'started' });
+    assert.deepStrictEqual(steps(), WRITTEN);
+    assert.deepStrictEqual(outcomes(appData), ['lookup found', 'path-write written', 'version started']);
+    const write = f.calls.find(isPathWrite);
+    assert.deepStrictEqual(write.args, [...POWERSHELL_ARGS, f.mod.WRITE_SCRIPT]);
+    assert.deepStrictEqual(
+      ['KIND', 'OLD', 'NEW', 'WRITE_KIND'].map((name) => write.options.env[`SETUP_CHECK_PATH_${name}`]),
+      ['ExpandString', 'C:\\Windows', `C:\\Windows;${WIN_FOLDER}`, 'ExpandString']);
+  });
+
+  test('a file gone by the next check writes nothing', async (t) => {
+    const state = { there: true };
+    const { appData, make, steps } = at(t, state);
+    const check = make();
+    await check.check({ signIn: false });
+    assert.deepStrictEqual(steps(), WRITTEN, 'sanity: the first check wrote the folder');
+    state.there = false;
+    // The next check in this run of the app, and the first in its next run.
+    for (const next of [check, make()]) assert.deepStrictEqual(await next.check({ signIn: false }), { status: 'started' });
+    assert.deepStrictEqual(steps(), [...WRITTEN, ...SKIPPED, ...SKIPPED], 'no PowerShell, so the entry already written is left as it is');
+    assert.deepStrictEqual(outcomes(appData).filter((l) => l.startsWith('path-write')), ['path-write written', 'path-write skipped', 'path-write skipped']);
+  });
+
+  test('two checks with nothing there both skip', async (t) => {
+    const { appData, make, steps } = at(t, { there: false });
+    const check = make();
+    await check.check({ signIn: false });
+    await check.check({ signIn: false });
+    assert.deepStrictEqual(steps(), [...SKIPPED, ...SKIPPED], 'no PowerShell is started by either');
+    assert.deepStrictEqual(outcomes(appData).filter((l) => l.startsWith('path-write')), ['path-write skipped', 'path-write skipped']);
+  });
+
+  test('a check after a skipped one writes the folder', async (t) => {
+    const state = { there: false };
+    const { f, appData, make, steps } = at(t, state);
+    const check = make();
+    await check.check({ signIn: false });
+    assert.deepStrictEqual(steps(), SKIPPED, 'sanity: the first check skipped');
+    state.there = true;
+    assert.deepStrictEqual(await check.check({ signIn: false }), { status: 'started' });
+    assert.deepStrictEqual(steps(), [...SKIPPED, ...WRITTEN], 'the skipped folder was not remembered as done');
+    assert.strictEqual(f.calls.find(isPathWrite).options.env.SETUP_CHECK_PATH_NEW, `C:\\Windows;${WIN_FOLDER}`);
+    assert.deepStrictEqual(outcomes(appData).filter((l) => l.startsWith('path-write')), ['path-write skipped', 'path-write written']);
+  });
+
+  test('a look that fails writes nothing', async (t) => {
+    const f = fakes(t, onWindows(), { isThere: ownLook });
+    const lstatSync = fs.lstatSync;
+    t.after(() => { fs.lstatSync = lstatSync; });
+    let failed = 0;
+    fs.lstatSync = (file, ...rest) => {
+      if (file !== WIN_EXE) return lstatSync(file, ...rest);
+      failed++;
+      throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+    };
+    const appData = makeTempDir('setup-check-log-');
+    const check = f.mod.createSetupCheck({ platform: 'win32', env: { ...WIN_ENV }, appData });
+    assert.deepStrictEqual(await check.check({ signIn: false }), { status: 'started' }, 'the check still answers');
+    assert.deepStrictEqual(f.calls.map(step), SKIPPED);
+    assert.deepStrictEqual(outcomes(appData), ['lookup found', 'path-write skipped', 'version started']);
+    assert.ok(failed > 0, 'sanity: the file was looked at, and the look failed');
+  });
+});
+
 describe('the lookup is as it was when nothing is misread', () => {
   // PATH's value, with each read of it counted. Every child is given a copy of
   // the environment, which reads it once.

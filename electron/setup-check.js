@@ -253,9 +253,12 @@ function createSetupCheck({
     return passed ? { status: 'ready' } : { status: 'not-authenticated', reason };
   }
 
-  // Adds `folder` to the User PATH. Never throws: it says what it did, and a
-  // failure leaves the check to go on.
-  async function writeUserPath(folder) {
+  // Adds the folder `bin` is in to the User PATH, only when it holds `bin`: a
+  // misread path names a folder that isn't there. Never throws: it says what
+  // it did, and a failure leaves the check to go on.
+  async function writeUserPath(bin) {
+    if (!deps.isThere(bin)) return 'skipped';
+    const folder = path.win32.dirname(bin);
     const key = comparable(folder);
     if (onUserPath.has(key)) return 'present';
     const powershell = (script, extra, ms) => runChild('powershell.exe', [...POWERSHELL_ARGS, script], { ...env, ...extra }, ms);
@@ -297,7 +300,7 @@ function createSetupCheck({
     // Before the first start, which on Windows can be slow.
     if (platform === 'win32') {
       const start = deps.now();
-      log('path-write', await writeUserPath(path.win32.dirname(bin)), start);
+      log('path-write', await writeUserPath(bin), start);
     }
     const start = deps.now();
     const plan = deps.launchPlan(bin, CLAUDE_CODE, { platform, execPath: deps.execPath() });
