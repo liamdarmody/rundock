@@ -64,6 +64,9 @@ function activity(threadId, { id = `act-${threadId}`, agentPath = `root/${thread
   return [P.subAgentActivityItem(LEAD, LEAD_TURN, spec, 'started'), P.subAgentActivityItem(LEAD, LEAD_TURN, spec, 'completed')];
 }
 
+// A file change on a thread, completed unless told otherwise.
+const changed = (threadId, ...paths) => P.toolItem('completed', threadId, `turn-${threadId}`, { type: 'fileChange', paths });
+
 const kinds = (told, threadId) => told.filter((t) => !threadId || t.threadId === threadId).map((t) => t.kind);
 
 // Asserted before each call, so a module without it fails on that assertion,
@@ -145,9 +148,10 @@ describe('a lead turn with the helpers option', () => {
     test(`an upkeep thread (${source}) announced after its activity item is withdrawn`, async () => {
       const c = newClient();
       const { told } = await leadTurn(c);
-      feed(c.server, ...activity('up'));
+      feed(c.server, changed('up', 'Deck.md'), ...activity('up'));
       feed(c.server, P.subAgentThreadStarted('up', { source }));
       assert.deepStrictEqual(kinds(told, 'up'), ['start', 'withdrawn']);
+      assert.strictEqual(c.server._helperThreads.has('up'), false, 'no record keeps the file it changed');
       // Withdrawn for good: its turns and end tell nothing more.
       feed(c.server, P.turnStarted('up', 'turn-up'), P.turnCompleted('up', 'turn-up', 'completed'));
       assert.deepStrictEqual(kinds(told, 'up'), ['start', 'withdrawn']);
@@ -167,9 +171,10 @@ describe('a lead turn with the helpers option', () => {
   test('a depth-2 thread that reached the lead as an activity item is withdrawn when its thread/started says so', async () => {
     const c = newClient();
     const { told } = await leadTurn(c);
-    feed(c.server, ...activity('d2'));
+    feed(c.server, changed('d2', 'Deck.md'), ...activity('d2'));
     feed(c.server, P.subAgentThreadStarted('d2', { nickname: 'deeper', depth: 2 }));
     assert.deepStrictEqual(kinds(told, 'd2'), ['start', 'withdrawn']);
+    assert.strictEqual(c.server._helperThreads.has('d2'), false, 'no record keeps the file it changed');
   });
 
   test("the helper's own turn id is told once known, at once when its turn/started came first", async () => {
@@ -389,6 +394,56 @@ describe('a lead turn with the helpers option', () => {
       ['start', 'running', null, null, null], ['turn', 'running', null, null, null],
       ['end', 'failed', null, null, null],
     ]);
+  });
+
+  // Each helper's paths as its record holds them, with the order each was
+  // first written in and the last file its row shows, each time the handler is
+  // told of a start or an end.
+  async function filing() {
+    const c = newClient();
+    const told = [];
+    const sub = c.server.startTurn(LEAD, 'start some helpers', { helpers: (kind, rec) => { if (kind === 'start' || kind === 'end') told.push([kind, rec.threadId, rec.state, [...rec.files], rec.file]); } });
+    await sub.started;
+    return { server: c.server, told };
+  }
+
+  test('a helper whose file changes completed and whose turn ended before the lead recorded it is recorded with every path, in the order first written, and shows no last file', async () => {
+    const { server, told } = await filing();
+    feed(server, P.turnStarted('h1', 'turn-h1'), changed('h1', 'a.md', 'b.md'));
+    feed(server, P.toolItem('started', 'h1', 'turn-h1', { type: 'fileChange', paths: ['begun.md'] }));
+    feed(server, changed('h1', 'a.md', 7, '', 'c.md'), P.toolItem('completed', 'h1', 'turn-h1', { type: 'commandExecution', command: 'ls' }));
+    const shapeless = changed('h1', 'd.md');
+    shapeless.params.item.changes = 'd.md';
+    const holed = changed('h1', 'e.md');
+    holed.params.item.changes.unshift(null, {});
+    feed(server, shapeless, holed, P.turnCompleted('h1', 'turn-h1', 'completed'));
+    assert.deepStrictEqual(told, [], 'nothing is recorded yet');
+    feed(server, ...activity('h1'));
+    assert.deepStrictEqual(told, [['start', 'h1', 'completed', [['a.md', 1], ['b.md', 2], ['c.md', 3], ['e.md', 4]], null]]);
+  });
+
+  test('a path written before the lead recorded its helper takes its place among every helper\'s as it is written, and keeps it when it is written again', async () => {
+    const { server, told } = await filing();
+    feed(server, P.turnStarted('h1', 'turn-h1'), changed('h1', 'a.md'));
+    feed(server, ...activity('h2'), P.turnStarted('h2', 'turn-h2'), changed('h2', 'b.md', 'a.md'));
+    feed(server, changed('h1', 'b.md'), ...activity('h1'), changed('h1', 'c.md', 'a.md'));
+    feed(server, P.turnCompleted('h2', 'turn-h2', 'completed'), P.turnCompleted('h1', 'turn-h1', 'completed'));
+    assert.deepStrictEqual(told, [
+      ['start', 'h2', 'running', [], null],
+      ['start', 'h1', 'running', [['a.md', 1], ['b.md', 4]], null],
+      ['end', 'h2', 'completed', [['b.md', 2], ['a.md', 3]], 'a.md'],
+      ['end', 'h1', 'completed', [['a.md', 1], ['b.md', 4], ['c.md', 5]], 'a.md'],
+    ]);
+  });
+
+  test('a newer turn started before the lead recorded the helper keeps the paths its earlier turn changed, as it does once it is recorded', async () => {
+    const late = await filing();
+    const turns = [P.turnStarted('h1', 'turn-1'), changed('h1', 'a.md'), P.turnCompleted('h1', 'turn-1', 'completed'), P.turnStarted('h1', 'turn-2'), changed('h1', 'b.md'), P.turnCompleted('h1', 'turn-2', 'completed')];
+    feed(late.server, ...turns, ...activity('h1'));
+    assert.deepStrictEqual(late.told, [['start', 'h1', 'completed', [['a.md', 1], ['b.md', 2]], null]]);
+    const early = await filing();
+    feed(early.server, ...activity('h1'), ...turns);
+    assert.deepStrictEqual(early.told.slice(-1), [['end', 'h1', 'completed', [['a.md', 1], ['b.md', 2]], 'b.md']]);
   });
 
   const ends = (told) => told.filter((t) => t.kind === 'end').map((t) => [t.threadId, t.state]);

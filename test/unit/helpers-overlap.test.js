@@ -385,10 +385,12 @@ describe('a batch under a Codex lead', () => {
     const sub = client.startTurn(LEAD, 'start some helpers', { helpers: (kind, rec) => helpers.codexHelper(convo, 'fern', rec, kind, ctl) });
     await sub.started;
     const feed = (...msgs) => client._onData(msgs.map((m) => JSON.stringify(m) + '\n').join(''));
-    for (const id of ids) {
+    const recorded = (id) => {
       const spec = { id: `act-${id}`, agentPath: `root/${id}`, agentThreadId: id, kind: 'started' };
-      feed(P.subAgentActivityItem(LEAD, turn, spec, 'started'), P.subAgentActivityItem(LEAD, turn, spec, 'completed'), P.turnStarted(id, `turn-${id}`));
-    }
+      feed(P.subAgentActivityItem(LEAD, turn, spec, 'started'), P.subAgentActivityItem(LEAD, turn, spec, 'completed'));
+    };
+    const starts = (id) => feed(P.turnStarted(id, `turn-${id}`));
+    for (const id of ids) { recorded(id); starts(id); }
     const changed = (id, paths, phase = 'completed') => feed(P.toolItem(phase, id, `turn-${id}`, { type: 'fileChange', id: `change-${++n}`, paths }));
     const ends = (id) => feed(P.turnCompleted(id, `turn-${id}`, 'completed'));
     const over = (status) => {
@@ -396,7 +398,7 @@ describe('a batch under a Codex lead', () => {
       transcripts.loadTranscript(convo).push({ role: 'agent', agent: 'fern', text: 'Fern is done.', timestamp: new Date().toISOString() });
       helpers.turnStored(convo, 'fern', mark, turn, status);
     };
-    return { convo, changed, ends, over, answered: () => answer({}) };
+    return { convo, feed, recorded, starts, changed, ends, over, answered: () => answer({}) };
   }
 
   test('each path of each file change is counted, named from the workspace when inside it, after Fern\'s reply and the record', async () => {
@@ -443,5 +445,48 @@ describe('a batch under a Codex lead', () => {
     for (const id of ['rates', 'deck']) ends(id);
     over('completed');
     said([`${both('rates and deck', 'Both.md')} ${SHELL}`]);
+  });
+
+  test('a helper that changed a file and ended before Fern recorded it is named with one that changed it after', async () => {
+    const { convo, recorded, starts, changed, ends, over } = await fern();
+    starts('rates');
+    changed('rates', [path.join(ws, 'Deck.md')]);
+    ends('rates');
+    recorded('rates');
+    recorded('deck');
+    starts('deck');
+    changed('deck', ['Deck.md']);
+    ends('deck');
+    over('completed');
+    said([`${both('rates and deck', 'Deck.md')} ${SHELL}`]);
+    assert.deepStrictEqual(order(convo), ['go', 'Fern is done.', 'helpers', 'overlap']);
+  });
+
+  test('files changed before Fern recorded a helper are named in the order they were written, over its turns, not in the order it was recorded', async () => {
+    const { recorded, starts, changed, ends, over } = await fern('deck');
+    starts('rates');
+    changed('rates', ['Second.md']);
+    ends('rates');
+    changed('deck', ['Third.md', 'Second.md', 'First.md']);
+    starts('rates');
+    changed('rates', ['First.md', 'Third.md']);
+    recorded('rates');
+    for (const id of ['rates', 'deck']) ends(id);
+    over('completed');
+    said([`${both('deck and rates', 'Second.md, Third.md and First.md')} ${SHELL}`]);
+  });
+
+  test('a file that upkeep or a helper\'s own helper changed before it reached Fern is never counted, beside one two helpers changed', async () => {
+    const { feed, recorded, starts, changed, ends, over } = await fern('deck');
+    for (const id of ['rates', 'upkeep', 'deeper']) { starts(id); changed(id, ['Deck.md']); }
+    feed(P.subAgentThreadStarted('upkeep', { source: 'review' }));
+    recorded('upkeep');
+    recorded('deeper');
+    feed(P.subAgentThreadStarted('deeper', { nickname: 'deeper', depth: 2 }));
+    recorded('rates');
+    changed('deck', ['Deck.md']);
+    for (const id of ['rates', 'deck']) ends(id);
+    over('completed');
+    said([`${both('deck and rates', 'Deck.md')} ${SHELL}`]);
   });
 });

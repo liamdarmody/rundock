@@ -172,7 +172,7 @@ class CodexAppServer extends EventEmitter {
     // is kept until the process goes, however many start after it, so more
     // work for it is always seen and counted.
     this._helperThreads = new Map(); // helper threadId -> record
-    this._threadInfo = new Map();    // threadId -> { name, role, upkeep, depth, turnId, ended, error, report, tokens, durationMs }
+    this._threadInfo = new Map();    // threadId -> { name, role, upkeep, depth, turnId, ended, error, report, tokens, durationMs, files }
     this._fileWrites = 0;            // the order helpers' file changes were read in
     this._restartAttempt = 0;
     this._restartTimer = null;
@@ -965,7 +965,7 @@ class CodexAppServer extends EventEmitter {
     let info = this._threadInfo.get(threadId);
     if (!info) {
       if (this._threadInfo.size >= 256) this._threadInfo.delete(this._threadInfo.keys().next().value);
-      info = { name: null, role: null, upkeep: false, depth: 1, turnId: null, ended: null, error: null, report: null, tokens: null, durationMs: null };
+      info = { name: null, role: null, upkeep: false, depth: 1, turnId: null, ended: null, error: null, report: null, tokens: null, durationMs: null, files: new Map() };
       this._threadInfo.set(threadId, info);
     }
     return info;
@@ -989,7 +989,7 @@ class CodexAppServer extends EventEmitter {
       name: info.name || lastPart(item.agentPath) || item.agentThreadId, role: info.role || null,
       state: info.ended || 'running', turnId: info.turnId || null, step: null, file: null, capped: false, notify: state.helpers,
       report: info.report ?? null, tokens: info.tokens ?? null, durationMs: info.durationMs ?? null,
-      error: info.error || null, files: new Map(),
+      error: info.error || null, files: new Map(info.files),
     };
     this._helperThreads.set(rec.threadId, rec);
     this._tellHelper(rec, 'start');
@@ -1010,8 +1010,9 @@ class CodexAppServer extends EventEmitter {
     if (!rec) {
       // Kept for the record the lead's activity item may make: the turn's id,
       // and its end, error and time when the helper's turn ended first, until a
-      // newer turn; and what the thread leaves, its last completed agent message
-      // and its token total, whichever turn they came in.
+      // newer turn; and what the thread leaves, its last completed agent message,
+      // its token total and the paths its file changes name, whichever turn they
+      // came in.
       if (method === 'turn/started' && turnId != null) Object.assign(this._infoOf(params.threadId), { turnId, ended: null, error: null, durationMs: null });
       if (method === 'error' && said) this._infoOf(params.threadId).error = said;
       if (method === 'turn/completed' && turnId != null) {
@@ -1023,6 +1024,8 @@ class CodexAppServer extends EventEmitter {
         }
       }
       if (method === 'item/completed' && params.item && params.item.type === 'agentMessage' && typeof params.item.text === 'string') this._infoOf(params.threadId).report = params.item.text;
+      const early = method === 'item/completed' && params.item ? changedPaths(params.item) : [];
+      if (early.length) this._noteFiles(this._infoOf(params.threadId).files, early);
       if (method === 'thread/tokenUsage/updated') {
         const total = params.tokenUsage && params.tokenUsage.total && params.tokenUsage.total.totalTokens;
         if (isTokenCount(total)) this._infoOf(params.threadId).tokens = total;
@@ -1056,8 +1059,7 @@ class CodexAppServer extends EventEmitter {
       rec.step = helperStep(params.item);
       const paths = params.item.type === 'fileChange' && Array.isArray(params.item.changes) ? params.item.changes : [];
       if (method === 'item/completed' && paths.length) rec.file = paths[paths.length - 1].path;
-      const named = method === 'item/completed' ? paths.map((c) => c.path).filter((p) => typeof p === 'string' && p) : [];
-      for (const p of named) if (!rec.files.has(p)) rec.files.set(p, ++this._fileWrites);
+      if (method === 'item/completed') this._noteFiles(rec.files, changedPaths(params.item));
       if (JSON.stringify([rec.step, rec.file]) !== before) this._tellHelper(rec, 'update');
     } else if (method === 'thread/tokenUsage/updated') {
       const total = params.tokenUsage && params.tokenUsage.total && params.tokenUsage.total.totalTokens;
@@ -1069,6 +1071,11 @@ class CodexAppServer extends EventEmitter {
       this._tellHelper(rec, 'end');
     }
     return true;
+  }
+
+  // Each path takes the next place in the order when it is first written.
+  _noteFiles(files, paths) {
+    for (const p of paths) if (!files.has(p)) files.set(p, ++this._fileWrites);
   }
 
   _tellHelper(rec, kind) {
@@ -1163,6 +1170,12 @@ function helperStep(item) {
       : item.type === 'mcpToolCall' ? (item.server && item.tool ? `${item.server}/${item.tool}` : null)
         : item.type === 'webSearch' ? item.query : null;
   return typeof detail === 'string' && detail ? { type: item.type, detail } : null;
+}
+
+// Every path a file change names; none for any other item.
+function changedPaths(item) {
+  const changes = item.type === 'fileChange' && Array.isArray(item.changes) ? item.changes : [];
+  return changes.map((c) => c && c.path).filter((p) => typeof p === 'string' && p);
 }
 
 // A helper's final state from its turn's end: interrupted reads as stopped.
