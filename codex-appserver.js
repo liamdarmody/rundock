@@ -172,7 +172,7 @@ class CodexAppServer extends EventEmitter {
     // is kept until the process goes, however many start after it, so more
     // work for it is always seen and counted.
     this._helperThreads = new Map(); // helper threadId -> record
-    this._threadInfo = new Map();    // threadId -> { name, role, upkeep, depth, turnId, ended }
+    this._threadInfo = new Map();    // threadId -> { name, role, upkeep, depth, turnId, ended, report, tokens, durationMs }
     this._restartAttempt = 0;
     this._restartTimer = null;
     this._readBuffer = '';
@@ -964,7 +964,7 @@ class CodexAppServer extends EventEmitter {
     let info = this._threadInfo.get(threadId);
     if (!info) {
       if (this._threadInfo.size >= 256) this._threadInfo.delete(this._threadInfo.keys().next().value);
-      info = { name: null, role: null, upkeep: false, depth: 1, turnId: null, ended: null };
+      info = { name: null, role: null, upkeep: false, depth: 1, turnId: null, ended: null, report: null, tokens: null, durationMs: null };
       this._threadInfo.set(threadId, info);
     }
     return info;
@@ -987,7 +987,7 @@ class CodexAppServer extends EventEmitter {
       threadId: item.agentThreadId, leadThreadId: state.threadId, leadTurnId: state.turnId,
       name: info.name || lastPart(item.agentPath) || item.agentThreadId, role: info.role || null,
       state: info.ended || 'running', turnId: info.turnId || null, step: null, file: null, capped: false, notify: state.helpers,
-      report: null, tokens: null, durationMs: null,
+      report: info.report ?? null, tokens: info.tokens ?? null, durationMs: info.durationMs ?? null,
     };
     this._helperThreads.set(rec.threadId, rec);
     this._tellHelper(rec, 'start');
@@ -1004,16 +1004,27 @@ class CodexAppServer extends EventEmitter {
     const turnId = params.turn && params.turn.id != null ? params.turn.id : null;
     if (!rec) {
       // Kept for the record the lead's activity item may make: the turn's id,
-      // and its end when the helper's turn ended first, until a newer turn.
-      if (method === 'turn/started' && turnId != null) Object.assign(this._infoOf(params.threadId), { turnId, ended: null });
+      // and its end and time when the helper's turn ended first, until a newer
+      // turn; and what the thread leaves, its last completed agent message and
+      // its token total, whichever turn they came in.
+      if (method === 'turn/started' && turnId != null) Object.assign(this._infoOf(params.threadId), { turnId, ended: null, durationMs: null });
       if (method === 'turn/completed' && turnId != null) {
         const info = this._infoOf(params.threadId);
-        if (info.turnId == null || info.turnId === turnId) info.ended = endState(params.turn.status);
+        if (info.turnId == null || info.turnId === turnId) {
+          info.ended = endState(params.turn.status);
+          info.durationMs = params.turn.durationMs;
+        }
+      }
+      if (method === 'item/completed' && params.item && params.item.type === 'agentMessage' && typeof params.item.text === 'string') this._infoOf(params.threadId).report = params.item.text;
+      if (method === 'thread/tokenUsage/updated') {
+        const total = params.tokenUsage && params.tokenUsage.total && params.tokenUsage.total.totalTokens;
+        if (isTokenCount(total)) this._infoOf(params.threadId).tokens = total;
       }
       return false;
     }
     if (method === 'turn/started') {
       rec.turnId = turnId;
+      rec.durationMs = null;
       // Its lead's turn has ended, so it ends too: interrupted here, or by the
       // cap when that is what stops it, and never shown running.
       if (!this._activeTurns.has(rec.leadThreadId)) {

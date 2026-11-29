@@ -21,7 +21,9 @@ const transcripts = require('../../lib/store/transcripts.js');
 const { writeConversations } = require('../../lib/store/persistence.js');
 const { handleGetConversations } = require('../../lib/protocol/handlers/conversations.js');
 const { makeWorkspace, agentFile } = require('../helpers/workspace.js');
+const appserver = require('../../codex-appserver.js');
 const fx = require('../fixtures/stream-json.js');
+const P = require('../fixtures/codex-appserver-protocol.js');
 
 const HELPERS = path.join(__dirname, '..', '..', 'lib', 'delegation', 'helpers.js');
 // Each name is asserted before it is called, so a module without it fails on
@@ -203,6 +205,55 @@ describe('a batch is written once, where its panel sits', () => {
     assert.deepStrictEqual(recordsIn(convo)[0].rows.map((r) => r.report), ['First done.', 'Second done.']);
   });
 
+  // The rows of each helpers_changed sent for a conversation, while `run` runs.
+  async function sentWhile(m, convo, run) {
+    const sent = [];
+    const prev = m.wireHelpersDeps({ safeSend: (s) => { const msg = JSON.parse(s); if (msg.type === 'helpers_changed' && msg._conversationId === convo) sent.push(msg.helpers); } });
+    try { await run(sent); } finally { m.wireHelpersDeps(prev); }
+  }
+  const left = (row) => [row.state, row.report, row.durationMs, row.tokens];
+  // A row ended by the line that says its task's state changed, as Claude Code
+  // writes it: the state inside `patch`, with no summary and no counts.
+  const updated = (m, convo, id, status) => m.readTaskLine(convo, LEAD, { type: 'system', subtype: 'task_updated', task_id: `task_${id}`, patch: { status } });
+  const USAGE = { total_tokens: 12410, tool_uses: 3, duration_ms: 70000 };
+
+  test('a background helper ended by a task_updated line has its report, time and tokens once its task_notification follows, and its batch is kept only then, once', async () => {
+    const m = names('transcriptMark', 'turnStored', 'readLeadResult', 'wireHelpersDeps');
+    const convo = fresh([user('one in the background')]);
+    await sentWhile(m, convo, async (sent) => {
+      await start(m, convo, [call('u1', { run_in_background: true })]);
+      report(m, convo, 'u1', 'Async agent launched successfully.');
+      storeTurn(m, convo, 'wren', 'Started one.');
+      updated(m, convo, 'u1', 'completed');
+      const [state, words, , tokens] = left(sent[sent.length - 1][0]);
+      assert.deepStrictEqual([state, words, tokens], ['completed', null, null], 'ended, with nothing reported yet');
+      assert.deepStrictEqual(recordsIn(convo), [], 'and not kept yet');
+      const before = sent.length;
+      end(m, convo, 'u1', 'completed', { summary: 'The config is in lib.', usage: USAGE });
+      assert.deepStrictEqual(sent.slice(before).map((rows) => rows.map(left)), [[['completed', 'The config is in lib.', 70000, 12410]]], 'the next rows sent carry what it brought');
+      assert.deepStrictEqual(recordsIn(convo).map((r) => r.rows.map(left)), [[['completed', 'The config is in lib.', 70000, 12410]]], 'and so does the kept batch');
+      end(m, convo, 'u1', 'completed', { summary: 'The config is in lib.', usage: USAGE });
+      m.requestEnded(convo);
+      assert.deepStrictEqual(kinds(convo), ['one in the background', 'Started one.', 'helpers:u1'], 'kept once');
+    });
+  });
+
+  test('a foreground helper ended by a task_updated line keeps its tool_result as its report, and has its time and tokens once its task_notification follows', async () => {
+    const m = names('transcriptMark', 'turnStored', 'readLeadResult', 'wireHelpersDeps');
+    const convo = fresh([user('one explorer')]);
+    await sentWhile(m, convo, async (sent) => {
+      await start(m, convo, [call('v1')]);
+      updated(m, convo, 'v1', 'completed');
+      report(m, convo, 'v1', 'Found it in lib.');
+      const before = sent.length;
+      end(m, convo, 'v1', 'completed', { summary: 'Look around completed', usage: USAGE });
+      assert.deepStrictEqual(sent.slice(before).map((rows) => rows.map(left)), [[['completed', 'Found it in lib.', 70000, 12410]]]);
+      storeTurn(m, convo, 'wren', 'It is in lib.');
+      m.requestEnded(convo);
+      assert.deepStrictEqual(recordsIn(convo).map((r) => r.rows.map(left)), [[['completed', 'Found it in lib.', 70000, 12410]]]);
+    });
+  });
+
   test('a lead that closes mid-batch writes one record, its rows as they ended', async () => {
     const m = names('transcriptMark', 'turnStored', 'readLeadResult');
     const convo = fresh([user('two explorers')]);
@@ -266,6 +317,87 @@ describe('a batch is written once, where its panel sits', () => {
     assert.deepStrictEqual(records.map((r) => [r.agent, r.batch, r.runtime]), [['fern', 'turn-1', 'codex']]);
     assert.deepStrictEqual(records[0].rows, [{ agent: 'rates', kind: 'codex', role: 'worker', task: null, state: 'completed', file: null, report: 'Flat.', durationMs: 4000, tokens: 8200, capped: false, firstBatch: records[0].rows[0].firstBatch }]);
     assert.deepStrictEqual(kinds(convo), ['fern, rates', 'Fern started rates.', 'helpers:turn-1', 'A later reply.']);
+  });
+
+  // Fern's turn on the runtime client itself, its transport replaced, with
+  // each helper told to the conversation's rows as the server tells them.
+  async function fernTurn(m, convo) {
+    const server = appserver.createCodexAppServer({ binPath: 'codex-not-started', log: () => {} });
+    server.request = async (method) => (method === 'turn/start' ? { turn: { id: 'turn-fern' } } : {});
+    server._writeLine = () => true;
+    const ctl = { interrupt: () => {}, steer: () => {}, queue: () => {} };
+    const sub = server.startTurn('thread-fern', 'rates', { helpers: (kind, rec) => m.codexHelper(convo, 'fern', rec, kind, ctl) });
+    await sub.started;
+    const feed = (...msgs) => server._onData(msgs.map((msg) => JSON.stringify(msg) + '\n').join(''));
+    const activity = (kind = 'started', id = 'act-rates') => feed(P.subAgentActivityItem('thread-fern', 'turn-fern', { id, agentPath: 'root/rates', agentThreadId: 'th-rates', kind }));
+    const ended = (durationMs, turnId = 'ht-1') => {
+      const msg = P.turnCompleted('th-rates', turnId);
+      if (durationMs === undefined) delete msg.params.turn.durationMs;
+      else msg.params.turn.durationMs = durationMs;
+      feed(msg);
+    };
+    const worked = (turnId = 'ht-1') => feed(P.turnStarted('th-rates', turnId),
+      P.itemCompletedAgentMessage('th-rates', turnId, 'hm-1', 'Rates are flat.'),
+      P.tokenUsageUpdated('th-rates', turnId, { inputTokens: 8000, outputTokens: 200 }));
+    return { feed, activity, ended, worked };
+  }
+  const rowLeft = (row) => [row.state, row.report, row.durationMs, row.tokens];
+  const onlyRow = (m, convo) => { const rows = m.helperRows(convo); assert.strictEqual(rows.length, 1, 'one row'); return rowLeft(rows[0]); };
+
+  test('a Codex helper that ended before its lead recorded it has its report, its turn\'s time and its tokens on its row and in the kept batch', async () => {
+    const m = names('transcriptMark', 'turnStored', 'codexHelper');
+    const convo = fresh([user('fern, rates')]);
+    const fern = await fernTurn(m, convo);
+    fern.worked();
+    fern.ended(4000);
+    fern.activity();
+    assert.deepStrictEqual(onlyRow(m, convo), ['completed', 'Rates are flat.', 4000, 8200]);
+    storeTurn(m, convo, 'fern', 'Fern started rates.', 'turn-fern');
+    assert.deepStrictEqual(recordsIn(convo).map((r) => r.rows.map(rowLeft)), [[['completed', 'Rates are flat.', 4000, 8200]]]);
+  });
+
+  test('a Codex helper whose message arrived before its lead recorded it, and which ends after, has its report, its turn\'s time and its tokens on its row and in the kept batch', async () => {
+    const m = names('transcriptMark', 'turnStored', 'codexHelper');
+    const convo = fresh([user('fern, rates')]);
+    const fern = await fernTurn(m, convo);
+    fern.worked();
+    fern.activity();
+    assert.strictEqual(onlyRow(m, convo)[0], 'running');
+    fern.ended(4000);
+    assert.deepStrictEqual(onlyRow(m, convo), ['completed', 'Rates are flat.', 4000, 8200]);
+    storeTurn(m, convo, 'fern', 'Fern started rates.', 'turn-fern');
+    assert.deepStrictEqual(recordsIn(convo).map((r) => r.rows.map(rowLeft)), [[['completed', 'Rates are flat.', 4000, 8200]]]);
+  });
+
+  test('a Codex helper that ended before its lead recorded it, its turn\'s end carrying no time, has none: never the clock from when it was recorded', async () => {
+    const m = names('transcriptMark', 'turnStored', 'codexHelper');
+    const convo = fresh([user('fern, rates')]);
+    const fern = await fernTurn(m, convo);
+    fern.worked();
+    fern.ended(undefined);
+    fern.activity();
+    assert.deepStrictEqual(onlyRow(m, convo), ['completed', 'Rates are flat.', null, 8200]);
+    storeTurn(m, convo, 'fern', 'Fern started rates.', 'turn-fern');
+    assert.deepStrictEqual(recordsIn(convo).map((r) => r.rows.map(rowLeft)), [[['completed', 'Rates are flat.', null, 8200]]]);
+  });
+
+  test('a Codex helper given more work, whose new turn ends with no time from its turn, is timed by the clock from that new start, never by its earlier turn', async (t) => {
+    const m = names('codexHelper');
+    let now = 1765000000000;
+    t.mock.method(Date, 'now', () => now);
+    const convo = fresh([user('fern, rates')]);
+    const fern = await fernTurn(m, convo);
+    fern.activity();
+    fern.worked();
+    now += 4000;
+    fern.ended(4000);
+    assert.strictEqual(onlyRow(m, convo)[2], 4000);
+    now += 60000;
+    fern.feed(P.turnStarted('th-rates', 'ht-2'));
+    assert.strictEqual(onlyRow(m, convo)[0], 'running');
+    now += 2500;
+    fern.activity('interrupted', 'act-stop');
+    assert.deepStrictEqual(onlyRow(m, convo), ['killed', 'Rates are flat.', 2500, 8200]);
   });
 
   // By design this passes before records existed too: the preview reads the

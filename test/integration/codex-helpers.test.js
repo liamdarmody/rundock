@@ -188,6 +188,34 @@ test('a Codex batch is kept once, after Fern\'s message that started it and befo
   assert.strictEqual(records().length, 1, 'once');
 });
 
+test('a Codex batch whose row\'s Stop is answered after Fern\'s second turn has been stored is kept after her message that started it, above the person\'s second message and her second reply', async () => {
+  assert.strictEqual(typeof helpers().turnStored, 'function', 'helpers.js exports turnStored');
+  const convo = open('cxplace');
+  const ratesGate = hold('place-rates');
+  const gate = hold('place');
+  const { since, lead, ids, server } = await fernHolds(convo, 'PLACE-ONE', [{ nickname: 'rates', untilFile: ratesGate }, { nickname: 'deck', untilFile: gate }],
+    { rule: { text: 'Fern started two.' }, more: [{ match: { promptIncludes: 'PLACE-TWO' }, text: 'Fern carries on.' }] });
+  const stored = () => (h.internal.loadTranscript(convo) || []).map((t) => (t.type === 'helpers' ? 'record' : t.text));
+  release(ratesGate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed', 'the rates row, completed');
+  let sent = false;
+  let answer;
+  const answered = new Promise((resolve) => { answer = resolve; });
+  beforeInterrupt(server, () => { sent = true; return answered; });
+  stopRow(convo, ids.deck);
+  await handled();
+  assert.ok(sent, 'deck\'s stop is under way');
+  release(lead);
+  await turnDone(convo, since);
+  await turnDone(convo, say(convo, 'PLACE-TWO please'));
+  // Deck's stop is answered only now, so the batch can't be kept before her
+  // second reply is stored, and one added at the end would stand below it.
+  assert.deepStrictEqual(stored(), ['PLACE-ONE please', 'Fern started two.', 'PLACE-TWO please', 'Fern carries on.'], 'her second turn is stored while deck\'s stop is unanswered');
+  answer();
+  assert.ok(await h.waitUntil(() => stored().includes('record'), { timeout: 5000 }), 'the batch was kept');
+  assert.deepStrictEqual(stored(), ['PLACE-ONE please', 'Fern started two.', 'record', 'PLACE-TWO please', 'Fern carries on.']);
+});
+
 test('with helpers off, a Fern turn with a helper keeps no row, report, time, tokens or record, and the transcript, the history and the delta are as they were', async () => {
   // By design this passes on a server that keeps no record too. Its sibling,
   // "a Codex batch is kept once, after Fern's message that started it and
