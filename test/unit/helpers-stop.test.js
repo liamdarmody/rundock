@@ -215,6 +215,7 @@ describe('a running row\'s Stop on Claude Code', () => {
     const { convo, entry } = open();
     const calls = [call('h1', 'Explore'), call('h2', 'Explore'), call('h3', 'Explore')];
     await running(convo, entry, calls);
+    assert.strictEqual(typeof SHIPPED.answerMs, 'number', 'helpers.STOP_ANSWER_MS is exported');
     t.mock.timers.enable({ apis: ['setTimeout'] });
     stop({ [convo]: entry }, convo, 'h1');
     t.mock.timers.tick(SHIPPED.answerMs);

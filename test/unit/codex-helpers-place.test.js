@@ -17,7 +17,7 @@
 // it makes are temporary ones, removed when the process ends. Its turns run
 // the answer-file guard, which watches the home folder's shell startup files.
 require('../helpers/made-up-home.js');
-const { test, before, after } = require('node:test');
+const { test, before, after, afterEach } = require('node:test');
 const assert = require('node:assert');
 
 const appserver = require('../../codex-appserver.js');
@@ -25,7 +25,7 @@ const codex = require('../../codex.js');
 const config = require('../../lib/config.js');
 const prompt = require('../../lib/agents/prompt.js');
 const helpers = require('../../lib/delegation/helpers.js');
-const { handleStopHelper } = require('../../lib/protocol/handlers/process-control.js');
+const control = require('../../lib/protocol/handlers/process-control.js');
 const transcripts = require('../../lib/store/transcripts.js');
 const { makeWorkspace, agentFile } = require('../helpers/workspace.js');
 const P = require('../fixtures/codex-appserver-protocol.js');
@@ -101,6 +101,15 @@ before(() => {
     getPermissionTimeoutMs: () => 1000,
   });
 });
+// A test that failed part way leaves its turns running, so each is ended and
+// the next test starts on free threads.
+afterEach(async () => {
+  for (const [thread, { turnId }] of [...client._activeTurns]) client.feed(P.turnCompleted(thread, turnId, 'interrupted'));
+  await settled();
+  for (const left of [client.threads, client.turns]) left.length = 0;
+  client.unanswered.clear();
+  chats.clear();
+});
 after(() => {
   appserver.createCodexAppServer = realCreate;
   codex.resolveCodexBin = realBin;
@@ -144,9 +153,12 @@ function startHelper(thread, turn, id) {
 const endHelper = (id) => client.feed(P.turnCompleted(id, `turn-${id}`, 'completed'));
 // The person's Stop on a running helper's row, as the page sends it. Its
 // interrupt is answered, as having worked, when what this returns is called.
+// The handler is asserted first, so a module without it fails on that
+// assertion, never on a call that throws.
 function stopRow(convo, id) {
+  assert.strictEqual(typeof control.handleStopHelper, 'function', 'the handler is exported');
   client.unanswered.set(id, []);
-  handleStopHelper({ processes: chats }, null, { type: 'stop_helper', conversationId: convo, toolUseId: id });
+  control.handleStopHelper({ processes: chats }, null, { type: 'stop_helper', conversationId: convo, toolUseId: id });
   assert.strictEqual(client.unanswered.get(id).length, 1, `the stop of ${id} was sent`);
   return async () => {
     for (const answer of client.unanswered.get(id)) answer({});

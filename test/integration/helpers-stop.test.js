@@ -270,6 +270,7 @@ async function sixCalls(convo, text) {
 }
 
 test('a waiting row\'s Stop refuses its call through the hook at once, and its row is kept', async () => {
+  assert.strictEqual(typeof helpers.NOTICES.stoppedWaiting, 'string', 'helpers.NOTICES.stoppedWaiting is exported');
   const convo = open('stop-waiting');
   const { since, held, ran } = await sixCalls(convo, 'six, one stopped waiting');
   stop(convo, held);
@@ -520,6 +521,7 @@ test('a second Stop between replies', async () => {
 });
 
 test('a second Stop while the first is unanswered writes nothing more', async () => {
+  assert.strictEqual(typeof helpers.readControlAnswer, 'function', 'helpers.readControlAnswer is exported');
   const convo = open('reply-clicks');
   helpers.STOP_ANSWER_MS = 60000;
   const calls = [agentCall('Explore')];
