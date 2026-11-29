@@ -205,6 +205,55 @@ describe('a batch is written once, where its panel sits', () => {
     assert.deepStrictEqual(recordsIn(convo)[0].rows.map((r) => r.report), ['First done.', 'Second done.']);
   });
 
+  // The rows of each helpers_changed sent for a conversation, while `run` runs.
+  async function sentWhile(m, convo, run) {
+    const sent = [];
+    const prev = m.wireHelpersDeps({ safeSend: (s) => { const msg = JSON.parse(s); if (msg.type === 'helpers_changed' && msg._conversationId === convo) sent.push(msg.helpers); } });
+    try { await run(sent); } finally { m.wireHelpersDeps(prev); }
+  }
+  const left = (row) => [row.state, row.report, row.durationMs, row.tokens];
+  // A row ended by the line that says its task's state changed, as Claude Code
+  // writes it: the state inside `patch`, with no summary and no counts.
+  const updated = (m, convo, id, status) => m.readTaskLine(convo, LEAD, { type: 'system', subtype: 'task_updated', task_id: `task_${id}`, patch: { status } });
+  const USAGE = { total_tokens: 12410, tool_uses: 3, duration_ms: 70000 };
+
+  test('a background helper ended by a task_updated line has its report, time and tokens once its task_notification follows, and its batch is kept only then, once', async () => {
+    const m = names('transcriptMark', 'turnStored', 'readLeadResult', 'wireHelpersDeps');
+    const convo = fresh([user('one in the background')]);
+    await sentWhile(m, convo, async (sent) => {
+      await start(m, convo, [call('u1', { run_in_background: true })]);
+      report(m, convo, 'u1', 'Async agent launched successfully.');
+      storeTurn(m, convo, 'wren', 'Started one.');
+      updated(m, convo, 'u1', 'completed');
+      const [state, words, , tokens] = left(sent[sent.length - 1][0]);
+      assert.deepStrictEqual([state, words, tokens], ['completed', null, null], 'ended, with nothing reported yet');
+      assert.deepStrictEqual(recordsIn(convo), [], 'and not kept yet');
+      const before = sent.length;
+      end(m, convo, 'u1', 'completed', { summary: 'The config is in lib.', usage: USAGE });
+      assert.deepStrictEqual(sent.slice(before).map((rows) => rows.map(left)), [[['completed', 'The config is in lib.', 70000, 12410]]], 'the next rows sent carry what it brought');
+      assert.deepStrictEqual(recordsIn(convo).map((r) => r.rows.map(left)), [[['completed', 'The config is in lib.', 70000, 12410]]], 'and so does the kept batch');
+      end(m, convo, 'u1', 'completed', { summary: 'The config is in lib.', usage: USAGE });
+      m.requestEnded(convo);
+      assert.deepStrictEqual(kinds(convo), ['one in the background', 'Started one.', 'helpers:u1'], 'kept once');
+    });
+  });
+
+  test('a foreground helper ended by a task_updated line keeps its tool_result as its report, and has its time and tokens once its task_notification follows', async () => {
+    const m = names('transcriptMark', 'turnStored', 'readLeadResult', 'wireHelpersDeps');
+    const convo = fresh([user('one explorer')]);
+    await sentWhile(m, convo, async (sent) => {
+      await start(m, convo, [call('v1')]);
+      updated(m, convo, 'v1', 'completed');
+      report(m, convo, 'v1', 'Found it in lib.');
+      const before = sent.length;
+      end(m, convo, 'v1', 'completed', { summary: 'Look around completed', usage: USAGE });
+      assert.deepStrictEqual(sent.slice(before).map((rows) => rows.map(left)), [[['completed', 'Found it in lib.', 70000, 12410]]]);
+      storeTurn(m, convo, 'wren', 'It is in lib.');
+      m.requestEnded(convo);
+      assert.deepStrictEqual(recordsIn(convo).map((r) => r.rows.map(left)), [[['completed', 'Found it in lib.', 70000, 12410]]]);
+    });
+  });
+
   test('a lead that closes mid-batch writes one record, its rows as they ended', async () => {
     const m = names('transcriptMark', 'turnStored', 'readLeadResult');
     const convo = fresh([user('two explorers')]);
