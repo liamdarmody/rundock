@@ -16,7 +16,9 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const readline = require('node:readline');
 const { makeTempDir, cleanup } = require('../helpers/workspace.js');
+const { readAppendedLog } = require('../helpers/appended-log.js');
 
 const STUB = path.join(__dirname, '..', 'helpers', 'stub-claude', 'claude');
 const SETTINGS = JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Agent', hooks: [{ type: 'command', command: 'permission-hook' }] }] } });
@@ -43,10 +45,10 @@ function run(rule) {
   const child = spawn(process.execPath, [STUB, '--settings', SETTINGS, '--output-format', 'stream-json', '--input-format', 'stream-json'],
     { cwd: dir, env, stdio: ['pipe', 'pipe', 'ignore'] });
   running.add(child);
-  let out = '';
-  child.stdout.on('data', (d) => { out += d; });
+  const written = [];
+  readline.createInterface({ input: child.stdout }).on('line', (l) => written.push(JSON.parse(l)));
   child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: 'go' } })}\n`);
-  const lines = () => out.split('\n').slice(0, -1).map((l) => JSON.parse(l));
+  const lines = () => written;
   // Each line by what it is, with the call it is about where it names one.
   const kinds = () => lines().map((l) => {
     if (l.type === 'assistant') return `assistant ${(l.message.content[0] || {}).id || 'text'}`;
@@ -54,9 +56,7 @@ function run(rule) {
     const block = l.event.content_block;
     return block && block.id ? `${l.event.type} ${block.id}` : l.event.type;
   });
-  const asked = () => {
-    try { return fs.readFileSync(file('stub-hook-answers.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).toolUseId); } catch (e) { return []; }
-  };
+  const asked = () => readAppendedLog(file('stub-hook-answers.jsonl')).map((a) => a.toolUseId);
   const release = (name) => fs.writeFileSync(file(name), '');
   const end = () => new Promise((resolve) => { child.once('close', () => { running.delete(child); resolve(); }); child.stdin.end(); child.kill(); });
   return { kinds, lines, asked, release, end };
