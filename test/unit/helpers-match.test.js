@@ -50,7 +50,8 @@ before(() => {
   helpers.HELPERS_ENABLED = true;
   prev.deps = helpers.wireHelpersDeps({
     safeSend: (s) => sent.push(JSON.parse(s)),
-    requestServerPermission: (req) => cards.push(req),
+    // As the server's: what it returns takes the card down unanswered.
+    requestServerPermission: (req) => { cards.push(req); return () => { req.down = true; }; },
   });
   const deps = {};
   for (const name of engineLib.DEP_NAMES) deps[name] = () => {};
@@ -633,6 +634,125 @@ describe('a call the lead\'s own stream answers with an error before it was let 
     it.emit(...ends());
     assert.deepStrictEqual(await answersOf(beside), [{ allow: true }, { allow: true }]);
     assert.deepStrictEqual(rows(it), [two.id, three.id]);
+  });
+});
+
+// A message of these calls, each put to the hook, waiting on their one card.
+async function onOneCard(it, calls) {
+  it.emit(begins());
+  calls.forEach((c, i) => it.emit(...block(c, i + 1)));
+  const asked = calls.map((c) => put(it, c));
+  it.emit(...ends());
+  await settled();
+  assert.deepStrictEqual([cardsIn(it).length, asked.filter((a) => a.answer === undefined).length], [1, calls.filter((c) => c.input.subagent_type !== 'fork').length], 'one card, which every call that can start waits on');
+  return asked;
+}
+const openCards = (it) => cardsIn(it).filter((c) => !c.down);
+const team = (prefix) => [call(`${prefix}ash`, 'ash'), call(`${prefix}rowan`, 'example-research-lead'), call(`${prefix}other`)];
+
+describe('a call cut off while it waits on its batch\'s card', () => {
+  test('it is refused at once, and the card is taken down and raised again without it for the calls left', async (t) => {
+    clock(t);
+    const it = lead();
+    const [ash, rowan, other] = team('card-');
+    const asked = await onOneCard(it, [ash, rowan, other]);
+    assert.deepStrictEqual(onCard(cardsIn(it)[0]), ['ash', 'example-research-lead']);
+    it.emit(...cutOff(ash));
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, undefined, undefined]);
+    assert.deepStrictEqual([cardsIn(it).length, openCards(it).map((c) => [onCard(c), c.grading.helper_others])], [2, [[['example-research-lead'], 1]]]);
+    openCards(it)[0].onDecision(true, null, { card: true });
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, CARD_YES, CARD_YES]);
+    assert.deepStrictEqual(await answersOf([put(it, ash)]), [UNMATCHED], 'and refused when it is asked again');
+    assert.deepStrictEqual([rows(it), helpers.runningCount(it.convo)], [[rowan.id, other.id], 2]);
+  });
+
+  test('a call outside the team cut off leaves the card\'s count of them', async (t) => {
+    clock(t);
+    const it = lead();
+    const [ash, rowan, other] = team('others-');
+    const asked = await onOneCard(it, [ash, rowan, other]);
+    it.emit(...cutOff(other));
+    assert.deepStrictEqual(await answersOf(asked), [undefined, undefined, UNMATCHED]);
+    assert.deepStrictEqual(openCards(it).map((c) => [onCard(c), c.grading.helper_others]), [[['ash', 'example-research-lead'], 0]]);
+  });
+
+  test('with no teammate left on it, the card is taken down and the calls outside the team start', async (t) => {
+    clock(t);
+    const it = lead();
+    const [ash, , other] = team('none-');
+    const asked = await onOneCard(it, [ash, other]);
+    it.emit(...cutOff(ash));
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, { allow: true }]);
+    assert.deepStrictEqual([cardsIn(it).length, openCards(it).length, rows(it)], [1, 0, [other.id]]);
+  });
+
+  test('with every call on it cut off together, the card is taken down and none is raised in its place', async (t) => {
+    clock(t);
+    const it = lead();
+    const calls = team('every-').slice(0, 2);
+    const asked = await onOneCard(it, calls);
+    it.emit(...cutOff(...calls));
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, UNMATCHED]);
+    assert.deepStrictEqual([cardsIn(it).length, openCards(it).length, rows(it), helpers.runningCount(it.convo)], [1, 0, [], 0]);
+  });
+
+  test('a call named on the card and not asked for yet is taken off it, and refused when it is asked for', async (t) => {
+    clock(t);
+    const it = lead();
+    const [ash, rowan] = team('named-');
+    it.emit(begins(), ...block(ash, 1), ...block(rowan, 2), ...ends());
+    const first = put(it, rowan);
+    await settled();
+    assert.deepStrictEqual(openCards(it).map(onCard), [['ash', 'example-research-lead']]);
+    it.emit(...cutOff(ash));
+    assert.deepStrictEqual(await answersOf([first, put(it, ash)]), [undefined, UNMATCHED]);
+    assert.deepStrictEqual(openCards(it).map(onCard), [['example-research-lead']]);
+  });
+
+  test('the error for a call Rundock refused leaves the card and the calls on it as they were', async (t) => {
+    clock(t);
+    const it = lead();
+    const [ash, rowan] = team('fork-');
+    const fork = call('fork-itself', 'fork');
+    const [forked, ...asked] = await onOneCard(it, [fork, ash, rowan]);
+    assert.deepStrictEqual(forked.answer, { allow: false, notice: helpers.NOTICES.fork });
+    it.emit(...cutOff(fork));
+    assert.deepStrictEqual(await answersOf(asked), [undefined, undefined]);
+    assert.deepStrictEqual([cardsIn(it).length, openCards(it).map(onCard)], [1, [['ash', 'example-research-lead']]]);
+    it.emit(...cutOff(rowan));
+    assert.deepStrictEqual(await answersOf(asked), [undefined, UNMATCHED], 'and the error for one waiting there ends it');
+    assert.deepStrictEqual(openCards(it).map(onCard), [['ash']]);
+  });
+
+  test('it is cut off though another lead of the conversation has placed a message since', async (t) => {
+    clock(t);
+    const it = lead();
+    const [ash, rowan] = team('since-');
+    const asked = await onOneCard(it, [ash, rowan]);
+    const other = lead(it.convo, 'ash');
+    other.emit(begins(), ...block(call('since-theirs')), ...ends());
+    assert.strictEqual(helpers.stateOf(it.convo).latest.lead, 'ash', 'theirs is the latest');
+    other.emit(...cutOff(rowan));
+    assert.deepStrictEqual(await answersOf(asked), [undefined, undefined], 'their stream ends none of hers');
+    it.emit(...cutOff(ash));
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, undefined]);
+    assert.deepStrictEqual(openCards(it).map(onCard), [['example-research-lead']]);
+  });
+
+  test('a card raised again and allowed past the hook\'s limit starts nothing, and one allowed inside it does', async (t) => {
+    const tick = clock(t);
+    helpers.HOOK_LIMIT_MS = 20000;
+    for (const [prefix, wait, answer] of [['inside-', 19999, CARD_YES], ['past-', 20000, UNMATCHED]]) {
+      const it = lead();
+      const [ash, rowan] = team(prefix);
+      const asked = await onOneCard(it, [ash, rowan]);
+      it.emit(...cutOff(ash));
+      await tick(wait);
+      assert.strictEqual(openCards(it).length, 1, 'the second card is open');
+      openCards(it)[0].onDecision(true, null, { card: true });
+      assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, answer], prefix);
+      assert.deepStrictEqual(rows(it), answer.allow ? [rowan.id] : [], prefix);
+    }
   });
 });
 

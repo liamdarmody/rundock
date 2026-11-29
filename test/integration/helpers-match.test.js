@@ -340,6 +340,42 @@ test('the person\'s Stop on the reply while two calls of a batch wait and a thir
   assert.ok(h.readHookAnswers().filter((a) => batch.includes(a.toolUseId)).every((a) => !a.answer || a.answer.hookSpecificOutput.permissionDecision === 'deny'), 'and no call of it was let in');
 });
 
+test('a call cut off while it waits on its batch\'s card: its request is refused at once, and the window\'s card is ended and raised again for the calls left', async () => {
+  const convo = open('match-cut-on-card');
+  const ash = agentCall('ash');
+  const rowan = agentCall('example-research-lead');
+  // Both requests are put to the route here, once their message is placed, so
+  // the stub asks for nothing and the error comes when the test says.
+  hold = null;
+  h.writeScenario([{
+    match: { agent: 'wren', promptIncludes: 'cut one on the card' },
+    turn: [{ text: 'Starting these.' }, { agentTool: ash.input, id: ash.id }, { agentTool: rowan.input, id: rowan.id }, { raw: fx.messageStop() },
+      { holdUntil: file(`${convo}-cut`) }, { raw: fx.leadToolResult(ash.id, 'The call was cut off.', true) }, { holdUntil: file(`${convo}-never`) }],
+  }]);
+  const since = say(convo, 'cut one on the card');
+  await until(() => endRead(convo), 'the message ended');
+  const asked = [ash, rowan].map((c) => askAgent(convo, 'wren', c));
+  await until(() => cards(convo).length === 1 && [ash, rowan].every(came), 'both wait on one card');
+  const pending = () => [...h.internal.pendingPermissionRequests.entries()].filter(([, p]) => p.conversationId === convo).map(([id]) => id);
+  const [first] = cards(convo);
+  assert.deepStrictEqual([first.request.helpers.map((x) => x.agent), pending()], [['ash', 'example-research-lead'], [first.request_id]]);
+  release(`${convo}-cut`);
+  await until(() => answerTo(ash), 'the call cut off was answered');
+  assert.deepStrictEqual([answerTo(ash), answerTo(rowan)], [UNMATCHED, undefined]);
+  await until(() => cards(convo).length === 2, 'the card was raised again');
+  const second = cards(convo)[1];
+  assert.deepStrictEqual([second.request.helpers.map((x) => x.agent), pending()], [['example-research-lead'], [second.request_id]], 'without it, and the first is open no longer');
+  assert.deepStrictEqual(of(convo, since, (m) => m.type === 'permission_ended').map((m) => [m.requestId, m.reason]), [[first.request_id, 'ended']], 'the window was told');
+  const at = client.messages.length;
+  client.send({ type: 'permission_response', requestId: first.request_id, conversationId: convo, allow: true, card: true });
+  await client.waitFor((m) => m.type === 'permission_ended' && m.requestId === first.request_id && m.reason === 'not-pending', { since: at, label: 'the late answer' });
+  assert.deepStrictEqual([answerTo(rowan), rowsOf(convo).length], [undefined, 0], 'an answer to the first starts nothing');
+  client.send({ type: 'permission_response', requestId: second.request_id, conversationId: convo, allow: true, card: true });
+  assert.deepStrictEqual((await asked[0].reply).body, UNMATCHED);
+  assert.deepStrictEqual((await asked[1].reply).body, { allow: true, card: true });
+  assert.deepStrictEqual(rowsOf(convo).map((r) => [r.toolUseId, r.state]), [[rowan.id, 'running']]);
+});
+
 test('a message still open past its limit has its requests refused through the hook, and the lead is told why', async () => {
   const convo = open('match-limit');
   const calls = [agentCall('ash'), agentCall('Explore')];

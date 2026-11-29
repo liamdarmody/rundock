@@ -2814,6 +2814,8 @@ function getRuntimeStatus() {
 const SERVER_REQUEST_FIELDS = ['code_mode_verdict', 'boundary', 'resolved_path', 'grant_dir', 'crossings', 'answer_file', 'startup_file', 'put_back', 'helpers', 'helper_others'];
 // `agentId` is the agent whose process asked, when the caller knows it from
 // the process it holds; the card is then labelled with it, live and on replay.
+// Returns what takes the card down unanswered, for a caller that no longer
+// waits on it: every window is told, and onDecision is never called.
 function requestServerPermission({ convoId, agentId, toolName, toolInput, onDecision, grading, helper }) {
   // An id nothing can guess: an answer is matched to its card by this alone.
   const requestId = 'perm-' + require('crypto').randomBytes(16).toString('hex');
@@ -2850,6 +2852,13 @@ function requestServerPermission({ convoId, agentId, toolName, toolInput, onDeci
     ...(helperField ? { _helper: helperField } : {}),
   }));
   console.log(`[Permission] Server request: ${toolName} convo=${convoId} requestId=${requestId}`);
+  return () => {
+    const pending = pendingPermissionRequests.get(requestId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingPermissionRequests.delete(requestId);
+    safeSend(JSON.stringify({ type: 'permission_ended', requestId, reason: 'ended', _conversationId: convoId }));
+  };
 }
 // The one card a lead's first batch of helpers waits on is raised here too.
 require('./lib/delegation/helpers.js').wireHelpersDeps({ requestServerPermission, safeSend });
