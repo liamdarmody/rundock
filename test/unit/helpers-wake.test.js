@@ -167,6 +167,8 @@ test('a wake for a run that no row has clears nothing', (t) => {
   const lead = wiredLead(t);
   lead.emit(started('a'), ended('a'), turn('Started.'), wake('nobody', 'A shell is done.'));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.emit(words('On time.'), fx.result({ text: 'On time.', extra: { origin: { kind: 'another-kind' } } }));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'nor does a turn begun some other way');
   lead.emit(wake('a', 'It is back.'));
   assert.strictEqual(lead.dones(), 1);
 });
