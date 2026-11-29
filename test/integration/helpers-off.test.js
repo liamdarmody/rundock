@@ -341,7 +341,7 @@ test('the switch is read when it is used by the stream, the holds and the spawns
     assert.strictEqual(doneCount(six, since), 0, 'the lead\'s result while its helpers run sends no done');
     const reply = wrenReplies(six);
     assert.ok(reply.includes('Starting six.') && !reply.includes('words a helper wrote'), `the parent filter: a helper's words are not the lead's: ${reply}`);
-    client.send({ type: 'cancel', conversationId: six });
+    client.send({ type: 'cancel', conversationId: six, all: true });
     assert.ok(await h.waitUntil(() => m.runningCount(six) === 0 && m.helperRows(six).length === 0, { timeout: 10000 }),
       'the lead\'s close ends its helpers');
 

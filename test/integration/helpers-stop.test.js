@@ -23,7 +23,7 @@ const { ask, bash } = require('../helpers/permission-route.js');
 const words = require('../../public/room-words.js');
 const helpers = require('../../lib/delegation/helpers.js');
 
-const SHIPPED = { answerMs: helpers.STOP_ANSWER_MS };
+const SHIPPED = { answerMs: helpers.STOP_ANSWER_MS, replyStop: helpers.REPLY_STOP_WORKS };
 
 let client;
 before(async () => {
@@ -42,6 +42,7 @@ before(async () => {
 const opened = new Set();
 afterEach(() => {
   helpers.STOP_ANSWER_MS = SHIPPED.answerMs;
+  helpers.REPLY_STOP_WORKS = SHIPPED.replyStop;
   for (const convo of opened) h.reapConvo(convo);
   opened.clear();
 });
@@ -349,7 +350,8 @@ test('Stop all folds and is stored', async () => {
   stopAll(convo);
   await until(() => stored(convo).length === 1, 'the batch is kept');
   const [kept] = stored(convo);
-  assert.deepStrictEqual(kept.rows.map((r) => [r.agent, r.state, r.stoppedBy]), [['ash', 'killed', 'person'], ['example-research-lead', 'killed', 'person']]);
+  // The two calls reach the hook in either order.
+  assert.deepStrictEqual(kept.rows.map((r) => [r.agent, r.state, r.stoppedBy]).sort(), [['ash', 'killed', 'person'], ['example-research-lead', 'killed', 'person']]);
   assert.strictEqual(words.foldLine(words.title('Wren', ['Ash', 'Rowan'], 0), said(kept.rows)), 'Wren started 2 teammates. Both stopped.');
   noLine(convo, since);
 });
@@ -400,4 +402,175 @@ test('after Stop all, a lone call hands off', async () => {
   await until(() => switches(convo, at).some((m) => m.toAgent === 'ash'), 'Ash was handed the conversation');
   await until(() => results(convo, at).some((m) => m._agent === 'ash'), 'and answered');
   assert.deepStrictEqual(helpers.helperRows(convo), [], 'not as a helper');
+});
+
+// ---------------------------------------------------------------------------
+// The conversation's Stop, with helpers running: the reply alone
+// ---------------------------------------------------------------------------
+
+const stopReply = (convo) => client.send({ type: 'cancel', conversationId: convo });
+// Wren's message starts these calls, every one runs, and Wren goes on replying
+// until her reply is stopped or `held` is released.
+async function replying(convo, calls, { name, extra = {}, control, more = [] }) {
+  const text = `reply in ${convo}`;
+  h.writeScenario([rule(text, calls, { reply: [{ text: 'While they work, ' }, { holdUntil: file(`held-${name}`) }, { text: 'and that is all.' }], ...extra }), ...more], control ? { control } : {});
+  const since = say(convo, text);
+  await rowsWhen(convo, since, (rows) => rows.length === calls.length && rows.every((r) => r.state === 'running'), 'every helper runs');
+  await until(() => calls.every((c) => of(convo, since, (m) => m.type === 'system' && m.subtype === 'task_started' && m.tool_use_id === c.id).length), 'each has started');
+  const streamed = () => of(convo, since, (m) => m.type === 'stream_event' && m.event.delta && m.event.delta.type === 'text_delta').map((m) => m.event.delta.text).join('');
+  await until(() => streamed().endsWith('While they work, '), 'Wren is replying');
+  return since;
+}
+// What the server's answer to a list of live processes says of a conversation.
+async function activeRow(convo) {
+  const other = await h.connect();
+  try {
+    const { msg } = await other.waitFor((m) => m.type === 'active_processes', { label: 'active_processes' });
+    return msg.processes.find((p) => p.conversationId === convo);
+  } finally {
+    other.close();
+  }
+}
+const wrenWords = (convo) => (h.internal.loadTranscript(convo) || []).filter((e) => e.role === 'agent' && e.agent === 'wren' && !e.type).map((e) => e.text || e.content).join('\n');
+
+test('the reply stops, the batch goes on', async () => {
+  const convo = open('reply-stops');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const since = await replying(convo, calls, { name: 'goes-on', extra: wakes('goes-on', 'Both are back.') });
+  const entry = entryOf(convo);
+  const pid = entry.process.pid;
+  const own = await asking(convo);
+  const theirs = await asking(convo, 'agent-goes-on');
+  stopReply(convo);
+  const [line] = await controlSent(convo, 1);
+  assert.deepStrictEqual(line, { type: 'control_request', request_id: line.request_id, request: { subtype: 'interrupt' } });
+  await until(() => cancels(convo, since).length === 1, 'the page is told');
+  const [told] = cancels(convo, since);
+  assert.strictEqual(told.replyOnly, true);
+  assert.deepStrictEqual([told._processId, told._agent, Array.isArray(told._toolCalls), Number.isFinite(told._turnStartTime), Number.isFinite(told.duration_ms)],
+    [entry.processId, 'wren', true, true, true], 'with the fields it always has');
+  await until(() => results(convo, since).length === 1, 'the interrupted turn\'s result');
+  assert.deepStrictEqual([entryOf(convo) === entry, !!entry.cancelled, !!entry.exited, h.pidAlive(pid)], [true, false, false, true], 'Wren\'s process is as it was');
+  assert.deepStrictEqual(calls.map((c) => rowIn(helpers.helperRows(convo), c).state), ['running', 'running'], 'and her helpers run on');
+  assert.strictEqual(dones(convo, since).length, 0, 'the request is still open');
+  // Only Wren's own card was refused.
+  assert.strictEqual((await own.request.reply).body.allow, false);
+  assert.deepStrictEqual(permissionEnds(convo, since).map((m) => [m.requestId, m.reason]), [[own.card.request_id, 'cancelled']]);
+  client.send({ type: 'permission_response', requestId: theirs.card.request_id, conversationId: convo, allow: true, card: true });
+  assert.strictEqual((await theirs.request.reply).body.allow, true, 'the helper\'s is still answerable');
+  for (const c of calls) finishHelper(c);
+  await rowsWhen(convo, since, (r) => r.every((x) => x.state === 'completed'), 'both finished');
+  assert.ok(changes(convo, since).pop().helpers.every((r) => !('stoppedBy' in r)), 'no one stopped them');
+  release('wake-goes-on');
+  await until(() => results(convo, since).length === 2, 'their end wakes Wren');
+  await until(() => dones(convo, since).length === 1, 'and the request ends');
+  assert.ok(of(convo, since, (m) => m.type === 'system' && m.subtype === 'helpers_wake').length === 1);
+  assert.ok(wrenWords(convo).includes('Both are back.'), 'the wake\'s reply is kept');
+  assert.ok(!wrenWords(convo).includes('and that is all.'), 'the rest of the stopped one was never written');
+  assert.strictEqual(controlLines(convo).length, 1, 'nothing else was written');
+  noLine(convo, since);
+});
+
+test('a message after the reply was stopped', async () => {
+  const convo = open('reply-message');
+  const calls = [agentCall('Explore'), agentCall('Explore')];
+  const since = await replying(convo, calls, { name: 'message', more: [{ match: { agent: 'wren', promptIncludes: 'and one more thing' }, turn: [{ text: 'One more thing then.' }] }] });
+  const pid = entryOf(convo).process.pid;
+  stopReply(convo);
+  await until(() => cancels(convo, since).length === 1 && results(convo, since).length === 1, 'the reply stopped');
+  const at = say(convo, 'and one more thing');
+  await until(() => results(convo, at).length === 1, 'Wren answered it');
+  assert.ok(results(convo, at)[0].result.includes('One more thing then.'));
+  assert.strictEqual(entryOf(convo).process.pid, pid, 'in the same process');
+  assert.deepStrictEqual(calls.map((c) => rowIn(helpers.helperRows(convo), c).state), ['running', 'running'], 'and the helpers carry on');
+  assert.strictEqual(dones(convo, since).length, 0);
+  for (const c of calls) finishHelper(c);
+});
+
+test('a second Stop between replies', async () => {
+  const convo = open('reply-between');
+  const calls = [agentCall('Explore'), agentCall('Explore')];
+  const since = await replying(convo, calls, { name: 'between' });
+  const pid = entryOf(convo).process.pid;
+  stopReply(convo);
+  await until(() => cancels(convo, since).length === 1 && results(convo, since).length === 1, 'the reply stopped');
+  const at = client.messages.length;
+  stopReply(convo);
+  await handled();
+  assert.deepStrictEqual(of(convo, at, () => true), [], 'the page is sent nothing');
+  assert.strictEqual(controlLines(convo).length, 1, 'nothing more was written');
+  assert.ok(h.pidAlive(pid) && entryOf(convo).process.pid === pid, 'nothing ended');
+  assert.deepStrictEqual(calls.map((c) => rowIn(helpers.helperRows(convo), c).state), ['running', 'running']);
+  for (const c of calls) finishHelper(c);
+});
+
+test('a second Stop while the first is unanswered writes nothing more', async () => {
+  const convo = open('reply-clicks');
+  helpers.STOP_ANSWER_MS = 60000;
+  const calls = [agentCall('Explore')];
+  await replying(convo, calls, { name: 'clicks', control: { interrupt: 'none' } });
+  stopReply(convo);
+  stopReply(convo);
+  await handled();
+  await controlSent(convo, 1);
+  stopReply(convo);
+  await handled();
+  // A row's Stop after them reaches the lead after anything they wrote.
+  stop(convo, calls[0]);
+  const lines = await controlSent(convo, 2);
+  assert.deepStrictEqual(lines.map((l) => l.request.subtype), ['interrupt', 'stop_task']);
+  // The unanswered line is answered here, so it leaves no timer behind.
+  helpers.readControlAnswer(entryOf(convo).process, fx.controlResponse(lines[0].request_id, 'success'));
+});
+
+// By design this passes before the reply could be stopped by itself. "the
+// reply stops, the batch goes on" shares its setup and fails there.
+test('Stop with no helper running', async () => {
+  const convo = open('reply-none');
+  h.writeScenario([{ match: { agent: 'wren', promptIncludes: 'no helpers here' }, turn: [{ text: 'Thinking ' }, { holdUntil: file('never') }, { text: 'aloud.' }] }]);
+  const since = say(convo, 'no helpers here');
+  await until(() => of(convo, since, (m) => m.type === 'stream_event' && m.event.delta && m.event.delta.text).length > 0, 'Wren is replying');
+  const pid = entryOf(convo).process.pid;
+  stopReply(convo);
+  await until(() => dones(convo, since).length === 1, 'the page was unblocked');
+  await until(() => !h.pidAlive(pid), 'the process ended');
+  assert.deepStrictEqual(cancels(convo, since).map((m) => 'replyOnly' in m), [false]);
+  assert.strictEqual(entryOf(convo), undefined);
+  assert.deepStrictEqual(controlLines(convo), [], 'no control line was written');
+});
+
+// Each way the reply can't be ended by itself, with what is set up first.
+const FALLBACKS = [
+  ['the interrupt is known not to work', () => { helpers.REPLY_STOP_WORKS = false; }, undefined, 0],
+  ['the interrupt errors', () => {}, { interrupt: 'error' }, 1],
+  ['the interrupt is not answered', () => { helpers.STOP_ANSWER_MS = 150; }, { interrupt: 'none' }, 1],
+];
+for (const [why, setUp, control, lines] of FALLBACKS) {
+  test(`reply stop falls back to Stop all: ${why}`, async () => {
+    setUp();
+    const convo = open('reply-falls');
+    const calls = [agentCall('Explore'), agentCall('Plan')];
+    const since = await replying(convo, calls, { name: `falls-${lines}`, control });
+    const pid = entryOf(convo).process.pid;
+    stopReply(convo);
+    await until(() => dones(convo, since).length === 1, 'the page was unblocked');
+    await until(() => !h.pidAlive(pid), 'Wren\'s process ended');
+    assert.deepStrictEqual(changes(convo, since).pop().helpers.map((r) => [r.state, r.stoppedBy]), [['killed', 'person'], ['killed', 'person']]);
+    assert.deepStrictEqual(cancels(convo, since).map((m) => 'replyOnly' in m), [false], 'everyone was stopped');
+    assert.deepStrictEqual(controlLines(convo).map((l) => l.request.subtype), Array(lines).fill('interrupt'));
+  });
+}
+
+test('helpers_changed and active_processes say whether the reply can be stopped by itself', async () => {
+  const convo = open('reply-says');
+  const calls = [agentCall('Explore')];
+  const since = await working(convo, calls);
+  assert.ok(changes(convo, since).length > 0 && changes(convo, since).every((m) => m.replyStop === true), 'every helpers_changed says so');
+  assert.strictEqual((await activeRow(convo)).replyStop, true);
+  helpers.REPLY_STOP_WORKS = false;
+  const at = client.messages.length;
+  finishHelper(calls[0]);
+  await rowsWhen(convo, at, (r) => r.length === 1 && r[0].state === 'completed', 'the helper finished');
+  assert.ok(changes(convo, at).every((m) => !('replyStop' in m)), 'and not once it is known not to work');
+  assert.ok(!('replyStop' in await activeRow(convo)));
 });

@@ -119,7 +119,9 @@
 // keyed the same way, are what a helper reported and what its runtime
 // counted: see startHelper below. "reply": [...] is the message the lead
 // writes after its calls are answered, in place of the turn's own end, so a
-// "holdUntil" in it keeps the lead replying while its helpers run.// First matching rule wins; rules are re-read from disk on every message so
+// "holdUntil" in it keeps the lead replying while its helpers run.
+//
+// First matching rule wins; rules are re-read from disk on every message so
 // tests can rewrite the script mid-scenario. The stub also appends every
 // invocation to `stub-invocations.jsonl` (cwd) for spawn-arg assertions.
 //
