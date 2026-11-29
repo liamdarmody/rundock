@@ -15,6 +15,7 @@ const { EventEmitter } = require('node:events');
 
 const ROOT = path.join(__dirname, '..', '..');
 const helpers = require(path.join(ROOT, 'lib', 'delegation', 'helpers.js'));
+const control = require(path.join(ROOT, 'lib', 'protocol', 'handlers', 'process-control.js'));
 const config = require(path.join(ROOT, 'lib', 'config.js'));
 const fx = require('../fixtures/stream-json.js');
 const { makeWorkspace, agentFile, cleanup } = require('../helpers/workspace.js');
@@ -293,4 +294,88 @@ describe('the page is told only when it changes', () => {
     helpers.readControlAnswer(again.proc, fx.controlResponse(late && late.request_id));
     assert.deepStrictEqual(again.told(), [undefined, true], 'and one that runs is');
   });
+});
+
+// ---------------------------------------------------------------------------
+// The click, checked again
+// ---------------------------------------------------------------------------
+
+// The page's click, through the handler: what it wrote to the lead, what it
+// said to the page and whether the lead's entry ended.
+function click(l, more = {}) {
+  const lines = l.lines = [];
+  const said = [];
+  l.entry.process.stdin = { write: (line) => { lines.push(JSON.parse(line)); } };
+  const ctx = { processes: new Map([[l.convo, l.entry]]), pendingPermissions: new Map(), broadcast: (s) => said.push(JSON.parse(s)) };
+  control.handleCancel(ctx, null, { type: 'cancel', conversationId: l.convo, ...more });
+  return () => [lines.map((line) => line.request.subtype), said.map((m) => m.subtype), !!l.entry.exited];
+}
+const states = (l) => helpers.helperRows(l.convo).map((r) => r.state);
+const last = (l) => sent.filter((m) => m.type === 'helpers_changed' && m._conversationId === l.convo).pop();
+const NOBODY = [[], [], false];
+const EVERYONE = [[], ['cancelled', 'done'], true];
+
+test('a click on the reply\'s Stop that could only be Stop all stops nobody, and is answered with the rows and what its Stop would end', () => {
+  const l = declaredLead();
+  l.emit(back('a'), front('b'));
+  const at = l.told().length;
+  assert.deepStrictEqual(click(l, { reply: true })(), NOBODY);
+  assert.deepStrictEqual(states(l), ['running', 'running']);
+  assert.deepStrictEqual([l.told().length, last(l).helpers.map((r) => r.state), 'replyStop' in last(l)], [at + 1, ['running', 'running'], false]);
+  l.emit(ended('b'));
+  assert.deepStrictEqual([click(l, { reply: true })(), l.told().pop()], [[['interrupt'], [], false], true], 'one that can be just that ends the reply');
+});
+
+test('a click on the reply\'s Stop is answered for the lead that is live now, not the one its rows came from', () => {
+  const l = declaredLead();
+  l.emit(back('a'));
+  assert.strictEqual(last(l).replyStop, true);
+  l.entry.process = new EventEmitter();
+  assert.deepStrictEqual([click(l, { reply: true })(), 'replyStop' in last(l)], [NOBODY, false]);
+});
+
+test('a click on Stop all, or one that isn\'t marked, ends everyone', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const more of [{}, { all: true }, { all: true, reply: true }, { reply: 'yes' }]) {
+    const l = declaredLead();
+    l.emit(back('a'), front('b'));
+    assert.deepStrictEqual([click(l, more)(), last(l).helpers.map((r) => [r.state, r.stoppedBy])], [EVERYONE, Array(2).fill(['killed', 'person'])], JSON.stringify(more));
+  }
+});
+
+// By design this passes before a click was marked. Its sibling, "a click on
+// the reply's Stop that could only be Stop all stops nobody, and is answered
+// with the rows and what its Stop would end", shares its setup and fails there.
+test('a click on the reply\'s Stop whose interrupt errors ends everyone', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const l = declaredLead();
+  l.emit(back('a'));
+  const outcome = click(l, { reply: true });
+  assert.deepStrictEqual(outcome(), [['interrupt'], [], false]);
+  helpers.readControlAnswer(l.proc, fx.controlResponse(l.lines[0].request_id, 'error'));
+  assert.deepStrictEqual([outcome(), last(l).helpers.map((r) => [r.state, r.stoppedBy])], [[['interrupt'], ['cancelled', 'done'], true], [['killed', 'person']]]);
+});
+
+// By design this passes before a click was marked: with no helper running, the
+// mark says nothing. Its sibling, "a click on the reply's Stop that could only
+// be Stop all stops nobody, and is answered with the rows and what its Stop
+// would end", shares its setup and fails there.
+test('a click on the reply\'s Stop once no helper runs ends the lead', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const l = declaredLead();
+  l.emit(back('a'), ended('a'));
+  assert.deepStrictEqual(click(l, { reply: true })(), EVERYONE);
+});
+
+test('a click on the reply\'s Stop under a Codex lead interrupts nothing and stops no helper', () => {
+  const l = lead();
+  const stopped = [];
+  Object.assign(l.entry, { agentId: 'fern', process: null, interrupt: () => stopped.push('lead') });
+  const rec = { threadId: 'rates', leadThreadId: 'thread-fern', leadTurnId: 'turn-fern', name: 'rates', role: null, state: 'running', turnId: 'turn-rates', step: null, file: null, capped: false };
+  helpers.codexHelper(l.convo, 'fern', rec, 'start', { interrupt: async () => { stopped.push('rates'); }, steer: async () => {}, queue: () => {}, cancelled: () => false });
+  const at = l.told().length;
+  const ctx = { processes: new Map([[l.convo, l.entry]]), pendingPermissions: new Map(), broadcast: (s) => sent.push(JSON.parse(s)) };
+  control.handleCancel(ctx, null, { type: 'cancel', conversationId: l.convo, reply: true });
+  assert.deepStrictEqual([stopped, !!l.entry.exited, states(l)], [[], false, ['running']]);
+  assert.deepStrictEqual([l.told().length, 'replyStop' in last(l), last(l).agentId], [at + 1, false, 'fern']);
 });

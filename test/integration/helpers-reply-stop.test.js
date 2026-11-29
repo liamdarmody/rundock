@@ -19,7 +19,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const h = require('../helpers/harness.js');
 const { agentFile } = require('../helpers/workspace.js');
-const { MARKERS } = require('../fixtures/stream-json.js');
+const fx = require('../fixtures/stream-json.js');
+const { MARKERS } = fx;
 const { declaredScenario } = require('../helpers/declared-lead.js');
 const words = require('../../public/room-words.js');
 const helpers = require('../../lib/delegation/helpers.js');
@@ -316,4 +317,51 @@ test('a declaration answered after the time a control line is given', async () =
   assert.deepStrictEqual([cancels(convo, since)[0].replyOnly, live(convo, calls)], [true, [['running', undefined]]]);
   assert.ok(!client.messages.some((m) => m.type === 'control_response'), 'and no answer ever reached the page');
   finishHelper(calls[0]);
+});
+
+// ---------------------------------------------------------------------------
+// The click, checked again
+// ---------------------------------------------------------------------------
+
+test('a click on the reply\'s Stop made as a foreground helper starts stops nobody, and is answered with the rows', async () => {
+  const convo = open('reply-raced');
+  const [behind, late] = [back(), front()];
+  const starts = fx.taskStarted({ taskId: `task_${late.id}`, toolUseId: late.id, description: late.input.description, subagentType: 'Explore', background: false });
+  const reply = [{ text: 'While they work, ' }, { holdUntil: file('raced') }, { raw: starts }, { holdUntil: file('raced-never') }, { text: 'and that is all.' }];
+  const since = await replying(convo, [behind], { extra: { reply } });
+  await until(() => offered(convo, since), 'the reply\'s Stop is offered');
+  const { pid } = entryOf(convo).process;
+  release('raced');
+  await until(() => taskStarted(convo, since, late), 'a foreground helper starts');
+  assert.strictEqual(offered(convo, since), false, 'the page is told, and a click can have been made before it was');
+  const at = client.messages.length;
+  stop(convo, { reply: true });
+  await handled();
+  assert.deepStrictEqual([cancels(convo, since), dones(convo, since), controlLines(convo)], [[], [], []], 'nobody is stopped');
+  assert.deepStrictEqual([live(convo, [behind, late]), h.pidAlive(pid)], [Array(2).fill(['running', undefined]), true]);
+  assert.deepStrictEqual(changes(convo, at).map((m) => [m.helpers.map((r) => r.state), 'replyStop' in m]), [[['running', 'running'], false]], 'and the page is told what there is, and that its Stop is Stop all');
+  stop(convo, { all: true });
+  await until(() => dones(convo, since).length === 1, 'Stop all ends everyone');
+  assert.deepStrictEqual(changes(convo, since).pop().helpers.map((r) => [r.state, r.stoppedBy]), Array(2).fill(['killed', 'person']));
+  assert.ok(await h.waitForPidExit(pid, 10000), 'and Wren\'s process');
+});
+
+test('a click on the reply\'s Stop ends the reply alone, and everyone when the interrupt errors', async () => {
+  const convo = open('reply-marked');
+  const calls = [back()];
+  const since = await replying(convo, calls);
+  await until(() => offered(convo, since), 'the reply\'s Stop is offered');
+  stop(convo, { reply: true });
+  await until(() => cancels(convo, since).length === 1 && results(convo, since).length === 1, 'the reply ended');
+  assert.deepStrictEqual([cancels(convo, since)[0].replyOnly, live(convo, calls), controlLines(convo)], [true, [['running', undefined]], ['interrupt']]);
+  finishHelper(calls[0]);
+
+  const errors = open('reply-marked-errors');
+  const more = [back()];
+  const at = await replying(errors, more, { scenario: { control: { interrupt: 'error' } } });
+  await until(() => offered(errors, at), 'it is offered here too');
+  stop(errors, { reply: true });
+  await until(() => dones(errors, at).length === 1, 'everyone was stopped');
+  assert.deepStrictEqual([cancels(errors, at).map((m) => 'replyOnly' in m), changes(errors, at).pop().helpers.map((r) => [r.state, r.stoppedBy]), controlLines(errors)],
+    [[false], [['killed', 'person']], ['interrupt']]);
 });

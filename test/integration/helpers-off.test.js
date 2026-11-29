@@ -865,8 +865,8 @@ test('with helpers off, a row\'s Stop is ignored and writes nothing anywhere, wh
 // "the reply stops, the batch goes on".
 test('with helpers off, cancel with or without all sends the messages it always has and ends the lead\'s process', async () => {
   const seen = [];
-  for (const extra of [{}, { all: true }]) {
-    const { convo } = await offReplying(extra.all ? 'cancel-all' : 'cancel');
+  for (const extra of [{}, { all: true }, { reply: true }]) {
+    const { convo } = await offReplying(`cancel${Object.keys(extra).map((k) => `-${k}`).join('')}`);
     const pid = livePid(convo);
     const at = client.messages.length;
     client.send({ type: 'cancel', conversationId: convo, ...extra });
@@ -882,6 +882,7 @@ test('with helpers off, cancel with or without all sends the messages it always 
     ['system', 'done', 'wren', ['_agent', '_conversationId', '_processId', 'code', 'subtype', 'type']],
   ]);
   assert.deepStrictEqual(seen[1], seen[0], 'the same for everyone as for the reply');
+  assert.deepStrictEqual(seen[2], seen[0], 'and for a click on the reply\'s Stop');
 });
 
 // Its sibling in helpers-stop.test.js is "a second Stop between replies".
