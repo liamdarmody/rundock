@@ -1,0 +1,550 @@
+'use strict';
+// A CALL'S HOOK REQUEST WAITS FOR THE MESSAGE ITS CALL IS IN.
+//
+// Claude Code runs an Agent call's hook as soon as that call's own block is
+// written, while the message's later calls are still being written. A lead's
+// calls are decided together when its message ends, so a request that comes
+// before then waits: for as long as the message takes once its block's start
+// has been read, and for a short match wait when no block of its own is known.
+// Nothing waits for good: a message that is cut off, a lead that closes, a
+// person who stops everyone and a message that never ends each refuse what
+// waits on it.
+//
+// These drive the real stream reader over a fake process, with mock timers
+// for the clock, and put each request to the function the hook's route calls.
+//
+// The team: Wren leads; Ash and Rowan (agent name example-research-lead)
+// report to Wren.
+const { test, describe, before, after, afterEach } = require('node:test');
+const assert = require('node:assert');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+
+const ROOT = path.join(__dirname, '..', '..');
+const fx = require('../fixtures/stream-json.js');
+const config = require(path.join(ROOT, 'lib', 'config.js'));
+const engineLib = require(path.join(ROOT, 'lib', 'delegation', 'engine.js'));
+const helpers = require(path.join(ROOT, 'lib', 'delegation', 'helpers.js'));
+const control = require(path.join(ROOT, 'lib', 'protocol', 'handlers', 'process-control.js'));
+const { readConversations } = require(path.join(ROOT, 'lib', 'store', 'persistence.js'));
+const { makeWorkspace, agentFile, cleanup } = require('../helpers/workspace.js');
+
+const SHIPPED = { message: helpers.MESSAGE_WAIT_MS, match: helpers.MATCH_WAIT_MS };
+const MATCH = 2000;
+const MESSAGE = 150000;
+const UNMATCHED = { allow: false, notice: "This call couldn't be matched to the lead's message, so it didn't start. Do this part yourself." };
+
+let sent = [];
+let cards = [];
+let prev;
+let engine;
+before(() => {
+  prev = { workspace: config.getWorkspace(), enabled: helpers.HELPERS_ENABLED };
+  config.setWorkspace(makeWorkspace({ agents: {
+    wren: agentFile({ name: 'wren', displayName: 'Wren', role: 'Lead', order: 1 }),
+    ash: agentFile({ name: 'ash', displayName: 'Ash', order: 2, reportsTo: 'wren' }),
+    'example-research-lead': agentFile({ name: 'example-research-lead', displayName: 'Rowan', order: 3, reportsTo: 'wren' }),
+  } }));
+  helpers.HELPERS_ENABLED = true;
+  prev.deps = helpers.wireHelpersDeps({
+    safeSend: (s) => sent.push(JSON.parse(s)),
+    requestServerPermission: (req) => cards.push(req),
+  });
+  const deps = {};
+  for (const name of engineLib.DEP_NAMES) deps[name] = () => {};
+  Object.assign(deps, { processes: new Map(), MAX_CONSECUTIVE_AGENT_RESUMES: 3, RESTORE_DELAY_MS: 0 });
+  engine = engineLib.createDelegationEngine(deps);
+});
+const leads = new Set();
+afterEach(() => {
+  for (const lead of leads) lead.proc.emit('close', 0);
+  leads.clear();
+  sent = [];
+  cards = [];
+  helpers.HELPERS_ENABLED = true;
+  helpers.MATCH_WAIT_MS = SHIPPED.match;
+  helpers.MESSAGE_WAIT_MS = SHIPPED.message;
+});
+after(() => {
+  helpers.HELPERS_ENABLED = prev.enabled;
+  helpers.wireHelpersDeps(prev.deps);
+  config.setWorkspace(prev.workspace);
+  cleanup();
+});
+
+// ---------------------------------------------------------------------------
+// A lead's process, its message and the requests for its calls
+// ---------------------------------------------------------------------------
+
+let n = 0;
+// A lead's process wired as a spawn wires it. Its process has no pid, so
+// nothing real is ever signaled.
+function lead(convo = `match-unit-${++n}`, agentId = 'wren') {
+  const proc = new EventEmitter();
+  proc.stdout = new EventEmitter();
+  proc.stderr = new EventEmitter();
+  Object.assign(proc, { stdin: { writable: true, write() {}, end() {} }, pid: undefined, exitCode: null, signalCode: null, kill() {} });
+  const entry = {
+    process: proc, agentId, processId: `p-${convo}`, runtime: 'claude',
+    buffer: '', responseText: '', toolCalls: [], exited: false, pendingAgentTools: null, deliveredTurns: [],
+  };
+  engine.wireProcessHandlers(entry, convo, null, { enableInterception: true, onResult: (e) => { e.responseText = ''; } });
+  const it = { convo, proc, entry, agentId };
+  it.emit = (...lines) => { for (const l of lines) proc.stdout.emit('data', Buffer.from(`${JSON.stringify(l)}\n`)); };
+  leads.add(it);
+  return it;
+}
+const call = (id, type = 'Explore', more = {}) => ({ id, input: { subagent_type: type, description: `Part ${id}`, prompt: `Brief ${id}.`, ...more } });
+const explores = (count, prefix) => Array.from({ length: count }, (_, i) => call(`${prefix}${i + 1}`));
+const start = (c, index = 1) => fx.toolUseStart('Agent', index, c.id);
+const block = (c, index = 1) => fx.toolUseFlow('Agent', c.input, index, c.id);
+const begins = () => fx.messageStart();
+const ends = () => [fx.messageDelta('tool_use'), fx.messageStop()];
+const result = () => fx.result({ text: 'Done.' });
+
+// A request for one call: its answer as it stands, undefined while it waits.
+function put(it, c, askedBy = it.agentId) {
+  const asked = { answer: undefined };
+  asked.reply = helpers.answerAgentRequest({ convoId: it.convo, askedBy, data: { tool_name: 'Agent', tool_use_id: c.id, tool_input: c.input } })
+    .then((answer) => { asked.answer = answer; });
+  return asked;
+}
+// Everything already decided has reached its request.
+async function settled() { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); }
+const answersOf = async (asked) => { await settled(); return asked.map((a) => a.answer); };
+// The clock, moved by the test alone.
+function clock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  return async (ms) => { t.mock.timers.tick(ms); await settled(); };
+}
+const rows = (it) => helpers.helperRows(it.convo).map((r) => r.toolUseId);
+const states = (it) => helpers.helperRows(it.convo).map((r) => r.state);
+const cardsIn = (it) => cards.filter((c) => c.convoId === it.convo);
+const onCard = (card) => card.grading.helpers.map((x) => x.agent);
+const allowCard = (it) => cardsIn(it)[0].onDecision(true, null, { card: true });
+// A refused call leaves nothing behind it.
+function nothingOf(it, c, label) {
+  assert.ok(!rows(it).includes(c.id), `${label}: no row`);
+  assert.ok(!cardsIn(it).some((card) => card.grading.helpers.length === 0 || JSON.stringify(card.grading.helpers).includes(`Part ${c.id}`)), `${label}: no card`);
+}
+
+// ---------------------------------------------------------------------------
+// The wait for the message's end
+// ---------------------------------------------------------------------------
+
+describe('a request for a call in a message still being written', () => {
+  test('a request that comes once its block has started waits for the message to end, however far past the match wait, and is answered by its placement', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two] = explores(2, 'after-start-');
+    it.emit(begins(), ...block(one, 1));
+    const first = put(it, one);
+    await tick(MATCH * 20);
+    assert.strictEqual(first.answer, undefined, 'the message is still open');
+    it.emit(...block(two, 2));
+    const second = put(it, two);
+    await tick(MATCH * 20);
+    assert.deepStrictEqual(await answersOf([first, second]), [undefined, undefined]);
+    assert.deepStrictEqual(rows(it), [], 'nothing has started');
+    it.emit(...ends());
+    assert.deepStrictEqual(await answersOf([first, second]), [{ allow: true }, { allow: true }]);
+    assert.deepStrictEqual(rows(it), [one.id, two.id]);
+  });
+
+  test('a request that comes before its block has started waits for the message to end too, once the start is read', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two] = explores(2, 'before-start-');
+    it.emit(begins());
+    const early = put(it, one);
+    await tick(MATCH - 1);
+    it.emit(start(one));
+    await tick(MATCH * 20);
+    assert.strictEqual(early.answer, undefined, 'the block\'s start was read inside the match wait');
+    it.emit(...block(one, 1).slice(1), ...block(two, 2), ...ends());
+    assert.deepStrictEqual(await answersOf([early, put(it, two)]), [{ allow: true }, { allow: true }]);
+  });
+
+  test('a message ended by its result, with no message_stop, answers the calls it finished', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two] = explores(2, 'result-');
+    it.emit(begins(), ...block(one, 1), ...block(two, 2));
+    const asked = [put(it, one), put(it, two)];
+    await tick(MATCH * 2);
+    assert.deepStrictEqual(await answersOf(asked), [undefined, undefined]);
+    it.emit(result());
+    assert.deepStrictEqual(await answersOf(asked), [{ allow: true }, { allow: true }]);
+  });
+
+  test('a lead\'s next message has its own wait: a call of it isn\'t answered by the one before', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two] = explores(2, 'next-own-');
+    it.emit(begins(), ...block(one), ...ends());
+    assert.deepStrictEqual(await answersOf([put(it, one)]), [{ allow: true }]);
+    it.emit(begins(), ...block(two));
+    const waiting = put(it, two);
+    await tick(MATCH * 2);
+    assert.strictEqual(waiting.answer, undefined);
+    it.emit(...ends());
+    assert.deepStrictEqual(await answersOf([waiting]), [{ allow: true }]);
+  });
+
+  // The waits here are real timers, each long enough to be told from any other.
+  test('each wait has one timer at a time, cleared as it is answered or refused, and none keeps the process alive', async (t) => {
+    helpers.MATCH_WAIT_MS = 3333333;
+    helpers.MESSAGE_WAIT_MS = 4444444;
+    const made = [];
+    const cleared = new Set();
+    const realSet = global.setTimeout;
+    const realClear = global.clearTimeout;
+    t.mock.method(global, 'setTimeout', (fn, ms, ...rest) => {
+      const timer = realSet(fn, ms, ...rest);
+      if (ms > 1000000) made.push(timer);
+      return timer;
+    });
+    t.mock.method(global, 'clearTimeout', (timer) => { cleared.add(timer); return realClear(timer); });
+    t.after(() => made.forEach((timer) => realClear(timer)));
+    const live = () => made.filter((timer) => !cleared.has(timer)).length;
+    const it = lead();
+    const [one, two] = explores(2, 'timers-');
+    it.emit(begins());
+    const early = put(it, one);
+    assert.deepStrictEqual([made.length, live()], [1, 1], 'the match wait');
+    it.emit(...block(one));
+    assert.deepStrictEqual([made.length, live()], [2, 1], 'then the message\'s, in its place');
+    it.emit(...ends());
+    assert.deepStrictEqual(await answersOf([early]), [{ allow: true }]);
+    assert.strictEqual(live(), 0, 'cleared by its answer');
+    it.emit(begins(), ...block(two));
+    const late = put(it, two);
+    assert.deepStrictEqual([made.length, live()], [3, 1]);
+    it.proc.emit('close', 0);
+    assert.deepStrictEqual(await answersOf([late]), [UNMATCHED]);
+    assert.strictEqual(live(), 0, 'and by its refusal');
+    assert.ok(made.every((timer) => timer.hasRef() === false), 'none keeps the process alive');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Anything else is refused, and nothing waits for good
+// ---------------------------------------------------------------------------
+
+describe('a request no message answers is refused', () => {
+  test('as shipped, a request waits 2 seconds for its block and 150 seconds for its message to end', () => {
+    assert.deepStrictEqual([SHIPPED.match, SHIPPED.message], [2000, 150000]);
+  });
+
+  test('an id in no message is refused after the match wait', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [known, stray] = explores(2, 'no-message-');
+    it.emit(begins(), ...block(known));
+    const own = put(it, known);
+    const asked = put(it, stray);
+    await tick(MATCH - 1);
+    assert.strictEqual(asked.answer, undefined, 'it waits for a match first');
+    await tick(1);
+    assert.deepStrictEqual(asked.answer, UNMATCHED);
+    assert.strictEqual(own.answer, undefined, 'the message\'s own call waits on');
+    it.emit(...ends());
+    assert.deepStrictEqual(await answersOf([own]), [{ allow: true }]);
+    nothingOf(it, stray, 'the stray');
+    assert.strictEqual(helpers.runningCount(it.convo), 1, 'and no count');
+  });
+
+  test('an id in another lead\'s message is refused after the match wait, and that lead\'s own request is answered by the message', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two] = explores(2, 'other-lead-');
+    const other = lead(it.convo, 'ash');
+    other.emit(begins(), ...block(two));
+    it.emit(begins(), ...block(one));
+    const own = put(it, one);
+    const asked = put(it, one, 'ash');
+    const others = put(other, two);
+    await tick(MATCH - 1);
+    assert.strictEqual(asked.answer, undefined);
+    await tick(1);
+    assert.deepStrictEqual(asked.answer, UNMATCHED);
+    assert.deepStrictEqual(await answersOf([own, others]), [undefined, undefined], 'each lead\'s own waits on');
+    it.emit(...ends());
+    assert.deepStrictEqual(await answersOf([own, others]), [{ allow: true }, undefined], 'one lead\'s end is not the other\'s');
+    assert.strictEqual(helpers.runningCount(it.convo), 1);
+  });
+
+  test('an id in a helper\'s own message is refused after the match wait, and the helper\'s message ends nothing of the lead\'s', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [parent, own] = explores(2, 'helper-');
+    const inner = call('helper-inner');
+    const line = (l) => fx.helperLine(l, parent.id);
+    it.emit(begins(), ...block(own));
+    const waiting = put(it, own);
+    it.emit(line(begins()), ...block(inner, 1).map(line));
+    const asked = put(it, inner);
+    await tick(MATCH - 1);
+    assert.strictEqual(asked.answer, undefined);
+    await tick(1);
+    assert.deepStrictEqual(asked.answer, UNMATCHED);
+    it.emit(...ends().map(line));
+    assert.deepStrictEqual(await answersOf([waiting]), [undefined], 'the lead\'s message is still open');
+    it.emit(...ends());
+    assert.deepStrictEqual(await answersOf([waiting]), [{ allow: true }]);
+    nothingOf(it, inner, 'the helper\'s call');
+    assert.deepStrictEqual(rows(it), [own.id]);
+  });
+
+  for (const [what, cut] of [
+    ['a block that never closed', (c) => block(c, 1).slice(0, -1)],
+    ['an input that isn\'t JSON', (c) => [start(c), fx.inputJsonDelta('{"subagent_type": "Exp', 1), fx.contentBlockStop(1)]],
+  ]) {
+    test(`${what} is refused as its message ends, and the message's other call starts`, async (t) => {
+      const tick = clock(t);
+      const it = lead();
+      const [bad, good] = explores(2, `cut-${n}-`);
+      it.emit(begins(), ...cut(bad), ...block(good, 2));
+      const asked = [put(it, bad), put(it, good)];
+      await tick(MATCH * 2);
+      assert.deepStrictEqual(await answersOf(asked), [undefined, undefined]);
+      it.emit(...ends());
+      assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, { allow: true }], 'at once');
+      assert.deepStrictEqual(await answersOf([put(it, bad)]), [UNMATCHED], 'and at once when it is asked again');
+      nothingOf(it, bad, what);
+      assert.strictEqual(helpers.runningCount(it.convo), 1);
+    });
+
+    test(`${what} is refused as its message ends when nothing else was placed`, async (t) => {
+      const tick = clock(t);
+      const it = lead();
+      const bad = call(`lone-cut-${n}`);
+      it.emit(begins(), ...cut(bad));
+      const asked = put(it, bad);
+      await tick(MATCH * 2);
+      assert.strictEqual(asked.answer, undefined);
+      it.emit(...ends());
+      assert.deepStrictEqual(await answersOf([asked, put(it, bad)]), [UNMATCHED, UNMATCHED]);
+      nothingOf(it, bad, what);
+    });
+  }
+
+  test('a call waiting for its message is refused at once when the lead\'s process closes, and another process closing leaves it', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two] = explores(2, 'close-');
+    it.emit(begins(), ...block(one), start(two, 2));
+    const asked = [put(it, one), put(it, two)];
+    await tick(MATCH * 2);
+    lead(it.convo).proc.emit('close', 0);
+    assert.deepStrictEqual(await answersOf(asked), [undefined, undefined], 'another process is not this lead\'s');
+    it.proc.emit('close', null, 'SIGKILL');
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, UNMATCHED]);
+    assert.deepStrictEqual(await answersOf([put(it, one)]), [UNMATCHED], 'and one asked for after it');
+    for (const c of [one, two]) nothingOf(it, c, 'after the close');
+  });
+
+  test('a call waiting for its message is refused at once when the person stops everyone', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const ash = call('stop-ash', 'ash');
+    const other = call('stop-other');
+    it.emit(begins(), ...block(ash), start(other, 2));
+    const asked = [put(it, ash), put(it, other)];
+    await tick(MATCH * 2);
+    assert.deepStrictEqual(await answersOf(asked), [undefined, undefined]);
+    it.entry.interrupt = () => {};
+    const ctx = { processes: new Map([[it.convo, it.entry]]), pendingPermissions: new Map(), broadcast() {} };
+    control.handleCancel(ctx, null, { type: 'cancel', conversationId: it.convo, all: true });
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, UNMATCHED]);
+    assert.deepStrictEqual(await answersOf([put(it, ash)]), [UNMATCHED], 'and one asked for after it');
+    for (const c of [ash, other]) nothingOf(it, c, 'after Stop all');
+  });
+
+  test('a call waiting for its message is refused at once when the lead\'s next message begins, and is no part of that one\'s batch', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const ash = call('next-ash', 'ash');
+    const cutOff = call('next-cut', 'example-research-lead');
+    const [one, two] = explores(2, 'next-');
+    it.emit(begins(), ...block(ash, 1), start(cutOff, 2));
+    const asked = [put(it, ash), put(it, cutOff)];
+    await tick(MATCH * 2);
+    it.emit(begins());
+    assert.deepStrictEqual(await answersOf(asked), [UNMATCHED, UNMATCHED]);
+    // The same block indexes again, so one left unfinished could take the new
+    // message's input for its own.
+    it.emit(...block(one, 1), ...block(two, 2), ...ends());
+    assert.deepStrictEqual(await answersOf([put(it, one), put(it, two), put(it, ash)]), [{ allow: true }, { allow: true }, UNMATCHED]);
+    assert.deepStrictEqual(helpers.stateOf(it.convo).latest.ids, [one.id, two.id]);
+    for (const c of [ash, cutOff]) nothingOf(it, c, 'the message cut off');
+  });
+
+  test('a message that never ends', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two] = explores(2, 'never-');
+    it.emit(begins());
+    const early = put(it, one);
+    await tick(1500);
+    it.emit(...block(one, 1), ...block(two, 2));
+    const later = put(it, two);
+    await tick(MESSAGE - 1500 - 1);
+    assert.deepStrictEqual(await answersOf([early, later]), [undefined, undefined]);
+    await tick(1);
+    assert.deepStrictEqual(await answersOf([early, later]), [UNMATCHED, undefined], 'from when it came, not from its block');
+    await tick(1500 - 1);
+    assert.strictEqual(later.answer, undefined);
+    await tick(1);
+    assert.deepStrictEqual(later.answer, UNMATCHED);
+    for (const c of [one, two]) nothingOf(it, c, 'the open message');
+    assert.strictEqual(helpers.runningCount(it.convo), 0);
+  });
+
+  test('the limit on an open message is read as each request waits', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two] = explores(2, 'limit-');
+    it.emit(begins(), ...block(one, 1), ...block(two, 2));
+    helpers.MESSAGE_WAIT_MS = 5000;
+    const short = put(it, one);
+    helpers.MESSAGE_WAIT_MS = 9000;
+    const long = put(it, two);
+    await tick(4999);
+    assert.strictEqual(short.answer, undefined);
+    await tick(1);
+    assert.deepStrictEqual(await answersOf([short, long]), [UNMATCHED, undefined]);
+    await tick(4000);
+    assert.deepStrictEqual(long.answer, UNMATCHED);
+  });
+
+  test('the same call asked twice before its message ends', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [one, two] = explores(2, 'twice-');
+    it.emit(begins(), ...block(one, 1), ...block(two, 2));
+    const asked = [put(it, one), put(it, one)];
+    await tick(MATCH * 2);
+    assert.deepStrictEqual(await answersOf(asked), [undefined, undefined]);
+    it.emit(...ends());
+    assert.deepStrictEqual(await answersOf(asked), [{ allow: true }, UNMATCHED]);
+    assert.deepStrictEqual([rows(it), helpers.runningCount(it.convo)], [[one.id], 1]);
+  });
+
+  test('a call refused while its message was open is refused when it is asked again, and when the message ends it is on no card and starts nothing', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const ash = call('gone-ash', 'ash');
+    const rowan = call('gone-rowan', 'example-research-lead');
+    const other = call('gone-other');
+    it.emit(begins(), ...block(ash, 1));
+    const gone = put(it, ash);
+    await tick(MESSAGE - 1000);
+    assert.strictEqual(gone.answer, undefined);
+    const second = put(it, ash);
+    it.emit(...block(rowan, 2), ...block(other, 3));
+    const waiting = [put(it, rowan), put(it, other)];
+    await tick(1000);
+    assert.deepStrictEqual(await answersOf([gone, second, ...waiting]), [UNMATCHED, undefined, undefined, undefined]);
+    assert.deepStrictEqual(await answersOf([put(it, ash)]), [UNMATCHED], 'asked again while the message is open');
+    it.emit(...ends());
+    await settled();
+    assert.deepStrictEqual(second.answer, UNMATCHED, 'the one that still waited');
+    assert.deepStrictEqual(cardsIn(it).map(onCard), [['example-research-lead']], 'one card, for the call that can still start');
+    allowCard(it);
+    assert.deepStrictEqual(await answersOf(waiting), [{ allow: true, card: true }, { allow: true, card: true }]);
+    assert.deepStrictEqual(await answersOf([put(it, ash)]), [UNMATCHED], 'and after it');
+    assert.deepStrictEqual(rows(it), [rowan.id, other.id]);
+  });
+
+  test('an id refused after the match wait is refused when it is asked again, though a message then starts it', async (t) => {
+    const tick = clock(t);
+    const it = lead();
+    const [own, late] = explores(2, 'late-');
+    it.emit(begins(), ...block(own, 1));
+    const waiting = put(it, own);
+    const asked = put(it, late);
+    await tick(MATCH);
+    assert.deepStrictEqual(await answersOf([waiting, asked]), [undefined, UNMATCHED]);
+    it.emit(...block(late, 2));
+    assert.deepStrictEqual(await answersOf([put(it, late)]), [UNMATCHED]);
+    it.emit(...ends());
+    assert.deepStrictEqual(await answersOf([waiting, put(it, late)]), [{ allow: true }, UNMATCHED]);
+    nothingOf(it, late, 'the late call');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A batch is decided once, together, whenever its requests come
+// ---------------------------------------------------------------------------
+
+// One message with these calls, its requests coming in `order`: all before it
+// ends, past the match wait, or all after it. What the batch came to.
+async function decided(t, when, calls, order) {
+  const it = lead();
+  const asked = new Map();
+  const askAll = async () => {
+    for (const i of order) { asked.set(calls[i].id, put(it, calls[i])); await settled(); }
+  };
+  it.emit(begins());
+  calls.forEach((c, i) => it.emit(...block(c, i + 1)));
+  if (when === 'before') {
+    await askAll();
+    t.mock.timers.tick(MATCH * 5);
+    await settled();
+    it.emit(...ends());
+  } else {
+    it.emit(...ends());
+    await askAll();
+  }
+  await settled();
+  const raised = cardsIn(it);
+  const waitingOnCard = [...asked.values()].filter((a) => a.answer === undefined).length;
+  if (raised.length) raised[0].onDecision(true, null, { card: true });
+  await settled();
+  const record = readConversations().find((c) => c && c.id === it.convo);
+  const row = ({ toolUseId, agent, kind, task, state, step, batch, file, lead: by, firstBatch }) => ({ toolUseId, agent, kind, task, state, step, batch, file, lead: by, firstBatch });
+  return {
+    it, asked,
+    came: {
+      cards: raised.map((c) => ({ agentId: c.agentId, toolName: c.toolName, toolInput: c.toolInput, grading: c.grading })),
+      waitingOnCard,
+      answers: calls.map((c) => asked.get(c.id).answer),
+      rows: helpers.helperRows(it.convo).map(row),
+      allowed: record && record.helpersAllowed,
+      most: helpers.activeRow(it.convo, {}, null).most,
+    },
+  };
+}
+
+describe('a batch is decided once, together', () => {
+  test('the card\'s text and order, helpersAllowed, the rows and the answers are the same whether its requests all came before the message ended or all after', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    const calls = [call('both-1', 'example-research-lead'), call('both-2'), call('both-3', 'ash'), call('both-4', 'fork')];
+    const order = [2, 0, 3, 1];
+    const late = await decided(t, 'after', calls, order);
+    const early = await decided(t, 'before', calls, order);
+    assert.deepStrictEqual(early.came, late.came);
+    assert.deepStrictEqual(late.came.cards.map((c) => [c.agentId, c.toolName, c.grading.helper_others, c.grading.helpers]), [
+      ['wren', 'Agent', 1, [{ agent: 'example-research-lead', task: 'Part both-1' }, { agent: 'ash', task: 'Part both-3' }]],
+    ], 'one card, in the message\'s order');
+    assert.deepStrictEqual([late.came.waitingOnCard, late.came.allowed], [3, ['wren']]);
+    assert.deepStrictEqual(late.came.answers.map((a) => a.allow), [true, true, true, false]);
+    assert.ok(late.came.rows.length === 3 && late.came.rows.every((r) => r.firstBatch === undefined && r.batch === 'both-1'), 'no first-batch mark on a Claude Code lead\'s rows');
+  });
+
+  test('the cap takes calls in the order their requests came, whether they all came before the message ended or all after', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    const calls = explores(7, 'cap-order-');
+    const order = [6, 5, 4, 3, 2, 1, 0];
+    const late = await decided(t, 'after', calls, order);
+    const early = await decided(t, 'before', calls, order);
+    assert.deepStrictEqual(early.came, late.came);
+    for (const { it, asked, came } of [late, early]) {
+      assert.deepStrictEqual(came.answers, [undefined, undefined, ...Array(5).fill({ allow: true })], 'the last two to come are held');
+      helpers.readTaskLine(it.convo, it.entry, fx.taskNotification({ taskId: 'task_first', toolUseId: calls[4].id }));
+      await settled();
+      assert.deepStrictEqual([asked.get(calls[1].id).answer, asked.get(calls[0].id).answer], [{ allow: true }, undefined], 'and start in that order');
+    }
+  });
+});
