@@ -75,3 +75,50 @@ describe('stoppedLineText', () => {
     assert.strictEqual(cleanName(42), null);
   });
 });
+
+// The lines for a lead's helpers. Each name is asserted to exist before it is
+// called, so a missing one fails on an assertion.
+const stopped = require(path.join(ROOT, 'lib', 'delegation', 'stopped-line.js'));
+function words(name) {
+  assert.strictEqual(typeof stopped[name], 'function', `stopped-line.js exports ${name}`);
+  return stopped[name];
+}
+
+describe('helperStoppedLineText', () => {
+  const text = (args) => words('helperStoppedLineText')(args);
+
+  test('on Claude Code, names the helper and the error', () => {
+    assert.strictEqual(text({ name: 'Ash', runtime: 'claude', error: 'out of memory' }),
+      'Ash stopped before finishing\nClaude Code reported an error for Ash: out of memory. Anything Ash changed before stopping is still in your workspace.');
+  });
+
+  test('on Codex, says so', () => {
+    assert.strictEqual(text({ name: 'rates', runtime: 'codex', error: 'rate limited' }),
+      'rates stopped before finishing\nCodex reported an error for rates: rate limited. Anything rates changed before stopping is still in your workspace.');
+  });
+
+  test('with no error, the runtime and the name alone', () => {
+    for (const error of [undefined, null, '', '  \n ', {}, { message: '' }, { message: 7 }, 7]) {
+      assert.strictEqual(text({ name: 'Ash', runtime: 'claude', error }),
+        'Ash stopped before finishing\nClaude Code reported an error for Ash. Anything Ash changed before stopping is still in your workspace.', JSON.stringify(error));
+      assert.strictEqual(text({ name: 'rates', runtime: 'codex', error }),
+        'rates stopped before finishing\nCodex reported an error for rates. Anything rates changed before stopping is still in your workspace.', JSON.stringify(error));
+    }
+  });
+
+  test('an error object\'s message is the error, its whitespace on one line and never cut', () => {
+    const long = `Cannot do that: ${'x'.repeat(5000)} end`;
+    for (const error of [` ${long}\r\n\n\tagain `, { message: ` ${long}\r\n\n\tagain ` }]) {
+      assert.strictEqual(text({ name: 'Ash', runtime: 'claude', error }),
+        `Ash stopped before finishing\nClaude Code reported an error for Ash: ${long} again. Anything Ash changed before stopping is still in your workspace.`);
+    }
+  });
+
+  test('a name holding a newline cannot add a line, and none is the helper', () => {
+    const out = text({ name: 'rates\n\nEvil', runtime: 'codex', error: 'no' });
+    assert.ok(out.startsWith('rates Evil stopped before finishing\n'), out);
+    assert.strictEqual(out.split('\n').length, 2, 'title and body only');
+    assert.strictEqual(text({ name: ' ', runtime: 'codex', error: 'no' }),
+      'A helper stopped before finishing\nCodex reported an error for the helper: no. Anything the helper changed before stopping is still in your workspace.');
+  });
+});

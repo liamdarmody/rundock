@@ -115,11 +115,12 @@
 // answered with the runtime's error as a line of the helper ("parent") that
 // made it. "helperTools": { "<tool_use id>": [{ "name", "input" }] } has that
 // helper, once started, write each tool call as an assistant line of its own,
-// in order, as a subagent's lines carry its calls. "reports" and "usage",
-// keyed the same way, are what a helper reported and what its runtime
-// counted: see startHelper below. "reply": [...] is the message the lead
-// writes after its calls are answered, in place of the turn's own end, so a
-// "holdUntil" in it keeps the lead replying while its helpers run.
+// in order, as a subagent's lines carry its calls. "reports", "usage" and
+// "fails", keyed the same way, are what a helper reported, what its runtime
+// counted and how it failed: see startHelper below. "reply": [...] is the
+// message the lead writes after its calls are answered, in place of the turn's
+// own end, so a "holdUntil" in it keeps the lead replying while its helpers
+// run.
 //
 // First matching rule wins; rules are re-read from disk on every message so
 // tests can rewrite the script mid-scenario. The stub also appends every
@@ -1034,6 +1035,8 @@ function askAgentHooks(calls, then, allowed = () => {}) {
 // sent to the background is answered at once with the runtime's launch text,
 // and its own finish carries the content as the notification's summary.
 // "usage": { "<tool_use id>": {...} } is the usage its notification carries.
+// "fails": { "<tool_use id>": error } has that helper's finish be a failure:
+// its notification's status is failed, with the error when it isn't null.
 // "startOn": { "<tool_use id>": "<path>" } holds an allowed call's start, so
 // the helper is allowed and not yet started until the file exists.
 const LAUNCHED = 'Async agent launched successfully.';
@@ -1057,7 +1060,8 @@ function startedHelper(rule, call) {
     if (task.over) return;
     task.over = true;
     const summary = background && reported ? rule.reports[call.id] : '';
-    writeOut(JSON.stringify(fx.taskNotification({ taskId, toolUseId: call.id, status: 'completed', summary, usage: rule.usage && rule.usage[call.id] })) + '\n');
+    const fails = !!rule.fails && Object.prototype.hasOwnProperty.call(rule.fails, call.id);
+    writeOut(JSON.stringify(fx.taskNotification({ taskId, toolUseId: call.id, status: fails ? 'failed' : 'completed', summary, usage: rule.usage && rule.usage[call.id], error: fails ? rule.fails[call.id] : null })) + '\n');
     if (!background && reported) writeOut(JSON.stringify(fx.leadToolResult(call.id, rule.reports[call.id])) + '\n');
   };
   const finishOn = rule.finishOn && rule.finishOn[call.id];

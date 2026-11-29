@@ -655,6 +655,34 @@ describe('a batch of helpers kept in the transcript, in history', () => {
       'Wren started Rowan and a helper. Both stopped.');
   });
 
+  // The lines a person was told, kept after the record of the batch they are
+  // about, as the server words them.
+  function lineText(name, args) {
+    const stopped = require('../../lib/delegation/stopped-line.js');
+    assert.strictEqual(typeof stopped[name], 'function', `stopped-line.js exports ${name}`);
+    return stopped[name](args);
+  }
+  // The batch reopened with these rows and then this entry, as the order of
+  // what the history sends for them, with the fold its record draws.
+  async function reopened(convoId, rows, entry) {
+    const words = require('../../public/room-words.js');
+    const sessionIds = writeBatch(convoId, `sess-${convoId}`, { ...record, rows });
+    const file = path.join(h.workspaceDir, '.rundock', 'transcripts', `${convoId}.json`);
+    const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+    kept.splice(3, 0, { role: 'system', agent: null, timestamp: iso(3), ...entry });
+    fs.writeFileSync(file, JSON.stringify(kept, null, 2));
+    const res = await withHelpers(true, () => getHistory({ conversationId: convoId, sessionIds }));
+    return res.messages.map((m) => (m.type === 'helpers'
+      ? words.outcome(m.helpers.rows.map((r) => ({ name: null, finished: r.state === 'completed' })))
+      : m.role === 'system' ? { type: m.type, content: m.content } : m.content));
+  }
+
+  test('a failure line after reopen', async () => {
+    const text = lineText('helperStoppedLineText', { name: 'Search helper', runtime: 'claude', error: 'out of memory' });
+    const order = await reopened('sh-line-failed', [ROWS[0], { ...ROWS[1], state: 'failed' }], { type: 'delegation', text });
+    assert.deepStrictEqual(order, ['Look into the notes.', 'Starting two.', '1 finished, 1 stopped.', { type: 'delegation', content: text }, 'And the budget?', 'Budget next.']);
+  });
+
   // By design this passes before records existed too: Rundock has always
   // hidden a task notification. Its sibling above, "with helpers on, a record
   // is sent in its place with its own fields only, after the lead's message
