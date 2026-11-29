@@ -594,16 +594,74 @@ test('a result that answers nothing, with another turn still owed, begins the wa
   assert.deepStrictEqual([lead.seen(), lead.parked()], [[...AFTER_HELD, 'done'], OVER]);
 });
 
-test('a message that waits stops the wait, which begins anew once it has its own result', (t) => {
+test('a message that is never answered', (t) => {
+  const lead = wiredLead(t);
+  const acted = [];
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  helpers.holdWhileHelping(lead.convo, () => acted.push('return'));
+  const id = message(lead);
+  lead.emit(wake('a', 'It is back.'));
+  t.mock.timers.tick(WAIT - 1);
+  assert.deepStrictEqual([lead.dones(), lead.parked(), acted], [0, HELD, []], 'held for the whole wait, for the message alone');
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual([lead.dones(), lead.parked(), acted], [1, OVER, ['return']], 'and then over, once');
+  t.mock.timers.tick(WAIT * 3);
+  assert.deepStrictEqual([lead.dones(), lead.parked(), acted], [1, OVER, ['return']]);
+  lead.emit(started('b'), ended('b'), answer('Started another.', 'an-id-nobody-wrote'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, HELD], 'the next request is held for its own turn');
+  lead.emit(wake('b', 'It is back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [2, OVER], 'and not for the message that was dropped');
+  lead.emit(answer('Here it is.', id));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [3, OVER], 'whose late answer is as any result');
+});
+
+test('a message written while the wait runs begins it anew, and goes with what is owed when it is over', (t) => {
   const lead = wiredLead(t);
   lead.emit(started('a'), ended('a'), turn('Started.'));
   t.mock.timers.tick(WAIT - 1);
+  message(lead);
+  t.mock.timers.tick(WAIT - 1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'the message has had its own whole wait');
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+  t.mock.timers.tick(WAIT * 3);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+test('a message\'s own result begins the wait anew for the turn still owed', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
   const id = message(lead);
-  t.mock.timers.tick(WAIT * 10);
-  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'the message is still to be answered');
+  t.mock.timers.tick(WAIT - 1);
   lead.emit(answer('Here it is.', id));
   t.mock.timers.tick(WAIT - 1);
-  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'and then the turn is still owed');
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+test('a line of a lead\'s turn stops the wait for a message, however long the turn takes', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  const id = message(lead);
+  lead.emit(wake('a', 'It is back.'));
+  t.mock.timers.tick(WAIT - 1);
+  lead.emit(fx.init('s1'));
+  t.mock.timers.tick(WAIT * 10);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.emit(answer('Here it is.', id));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+test('the wait for a message begins when the last helper ends, and not while one runs', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a', {}), turn('Started.'));
+  message(lead);
+  t.mock.timers.tick(WAIT * 2);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'a helper runs');
+  lead.emit(ended('a'));
+  t.mock.timers.tick(WAIT - 1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'it owes no turn, and the message waits');
   t.mock.timers.tick(1);
   assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
 });
