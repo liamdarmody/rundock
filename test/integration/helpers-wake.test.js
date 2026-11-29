@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const h = require('../helpers/harness.js');
 const { agentFile } = require('../helpers/workspace.js');
+const fx = require('../fixtures/stream-json.js');
 const helpers = require('../../lib/delegation/helpers.js');
 
 let client;
@@ -300,6 +301,28 @@ test('a cancel while a turn is owed ends the lead', async () => {
   client.send({ type: 'cancel', conversationId: convo });
   assert.deepStrictEqual(await over(convo, since), [...OPENED, 'cancelled', 'done']);
   assert.ok(await h.waitForPidExit(pid, 10000), 'its process is gone');
+});
+
+// The old process is killed, so its late line is written as it would have come.
+test('Stop all drops what is owed', async () => {
+  const convo = open('stop-all');
+  const c = call();
+  h.writeScenario([
+    rule('owed and stopped', [c], [{ untilFile: file('stop-all-never'), turn: [{ text: 'It is back.' }] }]),
+    { match: { agent: 'wren', promptIncludes: 'a fresh start' }, turn: [{ text: 'Fresh.' }] },
+  ]);
+  const since = say(convo, 'owed and stopped');
+  await until(() => seen(convo, since).includes('result Started.'), 'the opening turn is over');
+  const { process: lead } = entryOf(convo);
+  client.send({ type: 'cancel', conversationId: convo, all: true });
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, 'cancelled', 'done'], 'it is over at once');
+  lead.stdout.emit('data', Buffer.from(`${JSON.stringify(fx.result({ text: 'It is back.', extra: fx.wakeFields(`run_${c.id}`) }))}\n`));
+  assert.ok(await h.waitForPidExit(lead.pid, 10000), 'its process is gone');
+  const again = say(convo, 'a fresh start');
+  await until(() => seen(convo, again).includes('result Fresh.'), 'the next message is answered');
+  assert.deepStrictEqual(parked(convo), [true, true], 'and nothing is owed in its request');
+  await over(convo, again);
+  assert.deepStrictEqual(seen(convo, since), [...OPENED, 'cancelled', 'done', 'init', 'words', 'result Fresh.', 'done'], 'the late result changed nothing');
 });
 
 test('a cancel during a wake, with no helper running, ends the lead', async () => {

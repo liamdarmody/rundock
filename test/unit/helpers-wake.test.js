@@ -19,8 +19,13 @@ const engineLib = require(path.join(ROOT, 'lib', 'delegation', 'engine.js'));
 const helpers = require(path.join(ROOT, 'lib', 'delegation', 'helpers.js'));
 const config = require(path.join(ROOT, 'lib', 'config.js'));
 const transcripts = require(path.join(ROOT, 'lib', 'store', 'transcripts.js'));
+const { handleCancel } = require(path.join(ROOT, 'lib', 'protocol', 'handlers', 'process-control.js'));
 const fx = require('../fixtures/stream-json.js');
 const { makeWorkspace, agentFile, cleanup } = require('../helpers/workspace.js');
+
+// The wait as the module ships it, read before any test here patches it.
+const SHIPPED = helpers.WAKE_WAIT_MS;
+const WAIT = 30000;
 
 const wasOpen = config.getWorkspace();
 before(() => {
@@ -42,7 +47,8 @@ function fakeProcess() {
   const p = new EventEmitter();
   p.stdout = new EventEmitter();
   p.stderr = new EventEmitter();
-  p.stdin = { writable: true, write() {}, end() {} };
+  p.said = [];
+  p.stdin = { writable: true, write(line) { p.said.push(JSON.parse(line)); }, end() {} };
   p.pid = 4242;
   p.kill = () => {};
   return p;
@@ -51,8 +57,8 @@ function fakeProcess() {
 let n = 0;
 // A lead wired as its spawn wires it, and what reached the page and the store.
 // Its onResult stores the turn's words and parks the entry, as the chat's does.
-function wiredLead(t) {
-  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+function wiredLead(t, { mocked = true } = {}) {
+  if (mocked) t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   const convo = String(1765000000000 + (++n));
   const sent = [];
   const deps = {};
@@ -83,7 +89,10 @@ function wiredLead(t) {
     wire();
   };
   lead.start();
-  t.after(() => lead.entry.process.emit('close', 0));
+  t.after(() => {
+    lead.entry.process.emit('close', 0);
+    helpers.WAKE_WAIT_MS = SHIPPED;
+  });
   lead.emit = (...lines) => { for (const l of lines.flat()) lead.entry.process.stdout.emit('data', Buffer.from(`${JSON.stringify(l)}\n`)); };
   lead.seen = () => sent.map((m) => {
     if (m.type === 'result') return `result ${m.result}`;
@@ -330,6 +339,149 @@ test('a lead that closes, and one that another process replaces, owe nothing mor
   lead.start();
   lead.emit(foreground('c'), ended('c'), turn('Three.'));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [2, OVER], 'and what the replaced one owed went with its run');
+});
+
+// ---------------------------------------------------------------------------
+// Nothing holds it open for good
+// ---------------------------------------------------------------------------
+
+test('a wake that never comes', (t) => {
+  const lead = wiredLead(t);
+  const acted = [];
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  assert.strictEqual(helpers.holdWhileHelping(lead.convo, () => acted.push('return')), true, 'a step is held');
+  t.mock.timers.tick(WAIT - 1);
+  assert.deepStrictEqual([lead.dones(), lead.parked(), acted], [0, HELD, []], 'held for the whole wait');
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual([lead.seen(), lead.parked(), acted], [['result Started.', 'done'], OVER, ['return']], 'and then over, once');
+  assert.strictEqual(helpers.activeRow(lead.convo, { idle: true }, lead.entry).idle, true);
+  const beats = lead.beats();
+  lead.emit(wakeResult('a', 'It is back.'));
+  t.mock.timers.tick(WAIT * 3);
+  assert.deepStrictEqual([lead.dones(), lead.parked(), acted, lead.beats()], [1, OVER, ['return'], beats], 'a late result with nothing said ends nothing again');
+  lead.emit(turn('And another thing.'));
+  assert.strictEqual(lead.dones(), 2, 'and the next request is its own');
+  assert.strictEqual(SHIPPED, WAIT);
+});
+
+test('the wait is read when it is used', (t) => {
+  const lead = wiredLead(t);
+  helpers.WAKE_WAIT_MS = 70;
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  t.mock.timers.tick(69);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+for (const [name, line] of [
+  ['Claude Code\'s own first line', fx.init('s1')],
+  ['a streamed line', fx.contentBlockStartText()],
+  ['an assistant line', fx.assistantMessage('It is')],
+  ['a tool\'s result', fx.leadToolResult('toolu_9', 'Found it.')],
+]) {
+  test(`${name} of a lead's turn stops the wait, however long the turn takes`, (t) => {
+    const lead = wiredLead(t);
+    lead.emit(started('a'), started('b'), ended('a'), ended('b'), turn('Started.'));
+    t.mock.timers.tick(WAIT - 1);
+    lead.emit(line);
+    t.mock.timers.tick(WAIT * 10);
+    assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+    lead.emit(wakeResult('a', 'One is back.'));
+    t.mock.timers.tick(WAIT - 1);
+    assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'its result begins the wait for the next one anew');
+    t.mock.timers.tick(1);
+    assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+  });
+}
+
+test('a line that is nobody\'s turn leaves the wait to run', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  t.mock.timers.tick(WAIT - 1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.emit(
+    fx.taskProgress({ taskId: 'task_a', toolUseId: 'a', lastToolName: 'Grep' }),
+    fx.helperToolUse('a', 'Read', { file_path: 'notes.md' }),
+    fx.controlResponse('nobody'),
+    { type: 'system', subtype: 'status', status: null },
+  );
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+test('the wait begins when the last helper ends, not at the result held for it', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), started('b'), ended('a'), turn('Started.'));
+  t.mock.timers.tick(WAIT * 2);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'a helper runs');
+  lead.emit(ended('b'));
+  t.mock.timers.tick(WAIT - 1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+test('a result that answers nothing, with another turn still owed, begins the wait for it', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), started('b'), ended('a'), ended('b'), turn('Started.'), fx.init('s1'), empty('a'));
+  t.mock.timers.tick(WAIT - 1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual([lead.seen(), lead.parked()], [[...AFTER_HELD, 'done'], OVER]);
+});
+
+test('a message that waits stops the wait, which begins anew once it has its own result', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  t.mock.timers.tick(WAIT - 1);
+  message(lead);
+  t.mock.timers.tick(WAIT * 10);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'the message is still to be answered');
+  lead.emit(turn('Here it is.'));
+  t.mock.timers.tick(WAIT - 1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'and then the turn is still owed');
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+test('the wait goes with the lead that closes, and with the run another process ends', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.entry.process.emit('close', 0);
+  t.mock.timers.tick(WAIT * 2);
+  assert.deepStrictEqual(lead.dones(), 0, 'it ends nothing once the lead is gone');
+  lead.start();
+  lead.emit(started('b'), ended('b'), turn('Two.'));
+  lead.start();
+  lead.emit(started('c'));
+  t.mock.timers.tick(WAIT * 2);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'nor a request another process leads');
+});
+
+test('the wait keeps no process alive', (t) => {
+  const lead = wiredLead(t, { mocked: false });
+  const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
+  const since = timers();
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'waiting');
+  assert.strictEqual(timers(), since);
+});
+
+test('a helper that ended between an interrupt Rundock wrote and that turn\'s result owes nothing', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), started('b'), ended('b'), words('Working.'));
+  handleCancel({ processes: new Map([[lead.convo, lead.entry]]), pendingPermissions: new Map(), broadcast() {} }, null, { conversationId: lead.convo });
+  const [line] = lead.entry.process.said;
+  assert.deepStrictEqual(line && line.request, { subtype: 'interrupt' }, 'the reply alone was stopped');
+  lead.emit(ended('a', 'killed'), fx.controlResponse(line.request_id), fx.result({ text: '' }));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'b, which ended before it, is owed');
+  lead.emit(wake('b', 'One was back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER], 'and a is not');
+  lead.entry.idle = false;
+  lead.emit(started('c'), ended('c'), turn('Another.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, HELD], 'a later turn\'s helpers are owed as ever');
 });
 
 // By design this passes before a turn could be owed too. Its sibling, "a wake
