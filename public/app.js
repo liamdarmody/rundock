@@ -687,8 +687,9 @@ function handle(d) {
         // The server's cancel sweep has already answered every pending
         // permission request for this conversation. Each held card ends as
         // stopped, so none renders live and a return shows it settled once,
-        // whether this or the request's own end arrives first.
-        for (const held of RundockPermissions.pendingPermissionsFor(pendingPermissionsByConvo, convoId)) endPermissionRequest(held.request_id, 'cancelled');
+        // whether this or the request's own end arrives first. Where only the
+        // lead's reply stopped, its helpers' requests are still pending.
+        for (const held of RundockPermissions.pendingPermissionsFor(pendingPermissionsByConvo, convoId)) if (!(d.replyOnly === true && held._helper)) endPermissionRequest(held.request_id, 'cancelled');
         const r = RundockConversationState.reduce(getConvoState(convoId), d, {});
         convoState[convoId] = r.state;
         executeEffects(convoId, r.effects);
@@ -1001,9 +1002,9 @@ const EFFECT_EXECUTORS = {
       console.warn(`[Stale] convo=${convoId} dropped ${ef.messageType} from pid=${ef.processId} (active=${ef.activeProcessId})`);
     }
   },
-  'remove-permission-cards': () => {
+  'remove-permission-cards': (convoId, ef) => {
     // Remove stale permission cards from the previous process
-    document.querySelectorAll('.msg-permission').forEach(el => el.remove());
+    document.querySelectorAll(ef.keepHelpers ? '.msg-permission:not([data-helper])' : '.msg-permission').forEach(el => el.remove());
   },
   'start-processing': (convoId) => startProcessing(convoId),
   'finish-processing': (convoId) => finishProcessing(convoId),

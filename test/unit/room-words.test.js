@@ -154,6 +154,30 @@ describe('a row\'s step and state', () => {
       stateWords({ state: 'killed', step: null, capped: true }),
     ], ['Done', 'Stopped before finishing', 'Stopped before finishing', 'Waiting. Starts when one finishes', 'Stopped. At most five helpers run at once.']);
   });
+  test('a row the person stopped reads "Stopped by you", and only a stopped one', () => {
+    const { stateWords } = words('stateWords');
+    assert.deepStrictEqual([
+      stateWords({ state: 'killed', stoppedBy: 'person' }),
+      stateWords({ state: 'killed', stoppedBy: 'someone' }),
+      stateWords({ state: 'completed', stoppedBy: 'person' }),
+      stateWords({ state: 'running', stoppedBy: 'person' }),
+      stateWords({ state: 'killed', capped: true, stoppedBy: 'person' }),
+    ], ['Stopped by you', 'Stopped before finishing', 'Done', 'Working', 'Stopped. At most five helpers run at once.']);
+  });
+  test('a stop that failed names the row, until the row ends', () => {
+    const { stateWords } = words('stateWords');
+    assert.deepStrictEqual([
+      stateWords({ state: 'running', step: step('Grep'), stopFailed: true }, 'Ash'),
+      stateWords({ state: 'running', stopFailed: true }, 'rates'),
+      stateWords({ state: 'killed', stopFailed: true, stoppedBy: 'person' }, 'rates'),
+      stateWords({ state: 'completed', stopFailed: true }, 'rates'),
+      stateWords({ state: 'running' }, 'rates'),
+    ], ['Couldn\'t stop Ash. Use Stop all to stop everyone.', 'Couldn\'t stop rates. Use Stop all to stop everyone.', 'Stopped by you', 'Done', 'Working']);
+  });
+  test('the composer\'s Stop says whether it stops the reply or everyone', () => {
+    const { composerStop } = words('composerStop');
+    assert.deepStrictEqual([composerStop(false), composerStop(true)], ['Stop', 'Stop all']);
+  });
   test('a file\'s name is its last part', () => {
     const { fileName } = words('fileName');
     assert.deepStrictEqual([fileName('out/report.md'), fileName('report.md'), fileName('a\\b\\c.md')], ['report.md', 'report.md', 'c.md']);
@@ -206,6 +230,10 @@ describe('the Codex notice and the Allow card\'s title', () => {
   test('Stop names its row', () => {
     const { stopLabel } = words('stopLabel');
     assert.deepStrictEqual(['Ash', 'Search helper', 'rates'].map(stopLabel), ['Stop Ash', 'Stop Search helper', 'Stop rates']);
+  });
+  test('the notice that a Codex helper was stopped names it', () => {
+    const { youStopped } = words('youStopped');
+    assert.deepStrictEqual(['rates', 'deck'].map(youStopped), ['You stopped rates', 'You stopped deck']);
   });
 });
 

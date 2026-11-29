@@ -54,6 +54,9 @@
 //     "loadAgentFiles": false,       // read agent files as Claude Code does, and
 //                                    // refuse an --agent no file loads for
 //                                    // (see AGENT_NOT_LOADED below)
+//     "control": { "stop_task", "interrupt", "stopUntilFile" },
+//                                    // how the control lines on stdin are
+//                                    // answered (see CONTROL LINES below)
 //     "refusalUntilFile": "..." }    // hold that refusal open until this file
 //                                    // exists, then exit as it would have
 // A rule may give "stderrChunks": [...] to write stderr in pieces: a crash
@@ -114,7 +117,10 @@
 // helper, once started, write each tool call as an assistant line of its own,
 // in order, as a subagent's lines carry its calls. "reports" and "usage",
 // keyed the same way, are what a helper reported and what its runtime
-// counted: see startHelper below.
+// counted: see startHelper below. "reply": [...] is the message the lead
+// writes after its calls are answered, in place of the turn's own end, so a
+// "holdUntil" in it keeps the lead replying while its helpers run.
+//
 // First matching rule wins; rules are re-read from disk on every message so
 // tests can rewrite the script mid-scenario. The stub also appends every
 // invocation to `stub-invocations.jsonl` (cwd) for spawn-arg assertions.
@@ -566,12 +572,20 @@ function matches(rule, prompt) {
 // so no envelope a scenario writes can be taken for one.
 const HOLDS = new WeakSet();
 
-// Write a turn's envelopes in order, waiting at each hold for its file.
+// Write a turn's envelopes in order, waiting at each hold for its file. A turn
+// waiting there is the reply an interrupt ends: see CONTROL LINES below.
+let heldTurn = null;
 function writeEvents(events, then) {
   const at = events.findIndex((e) => HOLDS.has(e));
   for (const e of at < 0 ? events : events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
   if (at < 0) { then(); return; }
-  whenFileExists(events[at].holdUntil, () => writeEvents(events.slice(at + 1), then));
+  const turn = { then, over: false };
+  heldTurn = turn;
+  whenFileExists(events[at].holdUntil, () => {
+    if (turn.over) return;
+    heldTurn = null;
+    writeEvents(events.slice(at + 1), then);
+  });
 }
 
 function buildEnvelopes(rule) {
@@ -744,11 +758,11 @@ function emitTurn(rule, prompt) {
     for (const e of events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
     askAgentHooks(agentCallsOf(rule), (refused) => {
       for (const r of refused) writeOut(JSON.stringify(toolError(r.id, r.said)) + '\n');
-      for (const e of events.slice(at)) writeOut(JSON.stringify(e) + '\n');
-      writeSteps(rule.then || [], () => {
+      const rest = rule.reply ? buildEnvelopes({ turn: rule.reply, resultExtra: rule.resultExtra }) : events.slice(at);
+      writeEvents(rest, () => writeSteps(rule.then || [], () => {
         if (rule.exitAfterTurn != null) exitWhenWritten(Number(rule.exitAfterTurn));
         else if (PRINT) exitWhenWritten(0);
-      });
+      }));
     }, (call) => startHelper(rule, call));
     return;
   }
@@ -1020,18 +1034,28 @@ function askAgentHooks(calls, then, allowed = () => {}) {
 // sent to the background is answered at once with the runtime's launch text,
 // and its own finish carries the content as the notification's summary.
 // "usage": { "<tool_use id>": {...} } is the usage its notification carries.
+// "startOn": { "<tool_use id>": "<path>" } holds an allowed call's start, so
+// the helper is allowed and not yet started until the file exists.
 const LAUNCHED = 'Async agent launched successfully.';
 function startHelper(rule, call) {
+  const startOn = rule.startOn && rule.startOn[call.id];
+  whenFileExists(startOn, () => startedHelper(rule, call));
+}
+function startedHelper(rule, call) {
   const input = call.input || {};
   const taskId = `task_${call.id}`;
   const background = input.run_in_background === true;
   const reported = !!rule.reports && Object.prototype.hasOwnProperty.call(rule.reports, call.id);
+  const task = { taskId, toolUseId: call.id, over: false };
+  TASKS.set(taskId, task);
   writeOut(JSON.stringify(fx.taskStarted({ taskId, toolUseId: call.id, description: input.description || '', subagentType: input.subagent_type })) + '\n');
   if (background && reported) writeOut(JSON.stringify(fx.leadToolResult(call.id, LAUNCHED)) + '\n');
   ((rule.helperTools && rule.helperTools[call.id]) || []).forEach((tool, i) => {
     writeOut(JSON.stringify(fx.helperToolUse(call.id, tool.name, tool.input || {}, `${call.id}_tool_${i}`)) + '\n');
   });
   const finish = () => {
+    if (task.over) return;
+    task.over = true;
     const summary = background && reported ? rule.reports[call.id] : '';
     writeOut(JSON.stringify(fx.taskNotification({ taskId, toolUseId: call.id, status: 'completed', summary, usage: rule.usage && rule.usage[call.id] })) + '\n');
     if (!background && reported) writeOut(JSON.stringify(fx.leadToolResult(call.id, rule.reports[call.id])) + '\n');
@@ -1052,8 +1076,8 @@ function writeSteps(steps, then) {
       for (const line of step.lines || []) writeOut(JSON.stringify(line) + '\n');
       askAgentHooks(step.helperCalls || [], (refused) => {
         for (const r of refused) writeOut(JSON.stringify(fx.helperLine(toolError(r.id, r.said), r.parent)) + '\n');
-        if (step.turn) for (const e of buildEnvelopes({ turn: step.turn, resultExtra: step.resultExtra })) writeOut(JSON.stringify(e) + '\n');
-        next();
+        if (step.turn) writeEvents(buildEnvelopes({ turn: step.turn, resultExtra: step.resultExtra }), next);
+        else next();
       }, (call) => startHelper({ running: true }, call));
     });
   };
@@ -1061,6 +1085,49 @@ function writeSteps(steps, then) {
 }
 function toolError(id, said) {
   return { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: said }] } };
+}
+
+// CONTROL LINES. A `control_request` on stdin is logged to
+// `stub-control.jsonl` (cwd) as it was sent, and answered by the scenario's
+// top-level `control`, read again for each line: "stop_task" and "interrupt"
+// each give "success" (the default), "error" or "none", or a list of those
+// used in turn, the last one kept. A `stop_task` that succeeds ends the task
+// it names with a task_notification (stopped), unless it has already ended,
+// once `control.stopUntilFile` exists when the scenario names one. An
+// `interrupt` that succeeds ends the turn waiting at a hold with its result,
+// none of what it held being written, and its helpers run on. An unknown task
+// is answered with an error.
+const CONTROL_LOG = path.join(process.cwd(), 'stub-control.jsonl');
+const TASKS = new Map();
+const controlSeen = {};
+function answerControl(msg) {
+  try {
+    fs.appendFileSync(CONTROL_LOG, JSON.stringify({ pid: process.pid, agent: AGENT, convo: process.env.RUNDOCK_CONVO_ID || null, ts: Date.now(), line: msg }) + '\n');
+  } catch (e) { /* logging is best-effort */ }
+  const request = msg.request || {};
+  const control = scenarioTop().control || {};
+  const said = [].concat(control[request.subtype] || 'success');
+  const n = controlSeen[request.subtype] || 0;
+  controlSeen[request.subtype] = n + 1;
+  const task = TASKS.get(request.task_id);
+  let answer = said[Math.min(n, said.length - 1)];
+  if (answer === 'success' && request.subtype === 'stop_task' && !task) answer = 'error';
+  if (answer === 'none') return;
+  writeOut(JSON.stringify(fx.controlResponse(msg.request_id, answer)) + '\n');
+  if (answer !== 'success') return;
+  if (request.subtype === 'stop_task') {
+    whenFileExists(control.stopUntilFile, () => {
+      if (task.over) return;
+      task.over = true;
+      writeOut(JSON.stringify(fx.taskNotification({ taskId: task.taskId, toolUseId: task.toolUseId, status: 'stopped' })) + '\n');
+    });
+  } else if (request.subtype === 'interrupt' && heldTurn) {
+    const turn = heldTurn;
+    heldTurn = null;
+    turn.over = true;
+    writeOut(JSON.stringify(fx.result({ text: '', sessionId: SESSION_ID })) + '\n');
+    turn.then();
+  }
 }
 
 // CLAUDE CODE'S OWN CHECK FOR A COMMAND OUTSIDE THE SANDBOX. A Bash or
@@ -1199,6 +1266,7 @@ if (rl) rl.on('line', (line) => {
   if (!line.trim()) return;
   let msg;
   try { msg = JSON.parse(line); } catch (e) { return; }
+  if (msg.type === 'control_request') answerControl(msg);
   if (msg.type === 'user' && msg.message) {
     // A turn sent with images or PDFs is an array: its text is its text
     // blocks joined, and the blocks' data is never matched or logged.

@@ -300,6 +300,21 @@ test('cancel then follow-up (result-only): the result payload wins because no st
   assert.strictEqual(finals.find(e => e.type === 'finalize-stream-bubble'), undefined);
 });
 
+test('cancelled with replyOnly keeps the helpers\' cards and removes the rest; without it, every card goes', () => {
+  const cards = (extra) => reduce(createState(), { ...seq.cancelled('cos', 'p1'), ...extra }, {}).effects.filter((e) => e.type === 'remove-permission-cards');
+  assert.deepStrictEqual(cards({ replyOnly: true }), [{ type: 'remove-permission-cards', keepHelpers: true }]);
+  assert.deepStrictEqual(cards({}), [{ type: 'remove-permission-cards' }]);
+  assert.deepStrictEqual(cards({ replyOnly: 'yes' }), [{ type: 'remove-permission-cards' }]);
+});
+
+test('cancelled with replyOnly does all else a cancelled does', () => {
+  const s = { ...createState(), activeProcessId: 'p1', isProcessing: true, hasStreamingBubble: true, streamingRawText: 'partial', latestText: 'partial', latestAgentId: 'cos' };
+  const [only, all] = [{ replyOnly: true }, {}].map((extra) => reduce(s, { ...seq.cancelled('cos', 'p1'), ...extra }, {}));
+  assert.deepStrictEqual(only.effects[0].keepHelpers, true);
+  assert.deepStrictEqual(only.effects.slice(1), all.effects.slice(1));
+  assert.deepStrictEqual(only.state, all.state);
+});
+
 test('cancelled resets the streaming accumulators; the partial bubble is detached, not removed', () => {
   const s = {
     ...createState(),

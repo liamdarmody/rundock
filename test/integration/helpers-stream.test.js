@@ -612,7 +612,10 @@ test('with helpers on, nothing in a hook request or a page message changes the c
   const known = m.helperRows(convo);
   assert.deepStrictEqual(Object.fromEntries(known.map((r) => [r.toolUseId, r.state])),
     { [finished.id]: 'completed', [running[0].id]: 'running', [running[1].id]: 'running' });
-  assert.deepStrictEqual(helpersChanged(convo, since).pop().helpers, known, 'the page has these rows');
+  // The page is sent the change after the count has moved, so wait for it.
+  const last = () => (helpersChanged(convo, since).pop() || {}).helpers;
+  await h.waitUntil(() => JSON.stringify(last()) === JSON.stringify(known), { timeout: 20000 });
+  assert.deepStrictEqual(last(), known, 'the page has these rows');
   async function unchanged(what, from) {
     await h.delay(200);
     assert.strictEqual(m.runningCount(convo), 2, `${what}: the count is unchanged`);
@@ -645,7 +648,9 @@ test('with helpers on, nothing in a hook request or a page message changes the c
   // Page messages over the socket, naming helpers or a count.
   for (const msg of [
     { type: 'helpers_changed', conversationId: convo, _conversationId: convo, agentId: 'wren', helpers: [] },
-    { type: 'stop_helper', conversationId: convo, toolUseId: running[0].id },
+    // A Stop for a row the run doesn't hold running: the one that has finished.
+    // The running rows' own is the person's, and ends the one it names.
+    { type: 'stop_helper', conversationId: convo, toolUseId: finished.id },
     { type: 'task_notification', conversationId: convo, task_id: `task_${running[1].id}`, tool_use_id: running[1].id, status: 'completed' },
     { type: 'set_helper_count', conversationId: convo, count: 0 },
   ]) {
@@ -1051,7 +1056,9 @@ async function withAnswers(fn) {
   };
   try { return await fn(answers); } finally { m.answerAgentRequest = original; }
 }
-async function closeWhileHeld(prefix, close) {
+// `kept` is how each of the six ends: a crash drops the held call's row, and
+// the person's Stop all keeps it, every row theirs.
+async function closeWhileHeld(prefix, close, kept) {
   const convo = open(prefix);
   const calls = Array.from({ length: 6 }, () => agentCall('Explore'));
   h.writeScenario([helpersRule(`six explorers then ${prefix}`, calls)]);
@@ -1071,20 +1078,63 @@ async function closeWhileHeld(prefix, close) {
     await requestDone(convo, since);
     // Stop sends its own done before the lead's process closes, and the rows
     // its close ends follow, so the last rows are waited for.
-    const lastStates = () => { const all = helpersChanged(convo, since); return all.length ? all[all.length - 1].helpers.map((r) => r.state) : []; };
-    await h.waitUntil(() => lastStates().length === 5 && lastStates().every((s) => s === 'killed'), { timeout: 5000 });
-    assert.deepStrictEqual(lastStates(), Array(5).fill('killed'), 'its helpers ended and the held one is gone');
+    const lastStates = () => { const all = helpersChanged(convo, since); return all.length ? all[all.length - 1].helpers.map((r) => [r.state, r.stoppedBy]) : []; };
+    await h.waitUntil(() => lastStates().length === kept.length && lastStates().every(([s]) => s === 'killed'), { timeout: 5000 });
+    assert.deepStrictEqual(lastStates(), kept, 'its helpers ended and the held one as it should');
   });
 }
 
-test('with helpers on, stopping the conversation refuses the lead\'s held calls, ends its helpers and ends the request', async () => {
+// By design this passes as it always has. "a crash ends running rows" shares
+// its setup and fails where a crash's rows and the person's are not told apart.
+test('close with no helpers', async () => {
+  const convo = open('close-none');
+  const call = agentCall('Explore');
+  h.writeScenario([helpersRule('close with none', [call], { then: [{ untilFile: wakeFile('close-none'), lines: [ended(call)], turn: [{ text: 'It is back.' }] }] })]);
+  const since = say(convo, 'close with none');
+  await nthResult(convo, since, 1);
+  wake('close-none');
+  await requestDone(convo, since);
+  const pid = entryOf(convo).process.pid;
+  const at = client.messages.length;
+  entryOf(convo).process.kill('SIGKILL');
+  assert.ok(await h.waitForPidExit(pid), 'the lead ended');
+  await h.delay(300);
+  assert.deepStrictEqual(helpersChanged(convo, at), [], 'the rows that had ended change in nothing');
+  assert.deepStrictEqual(helpersChanged(convo, since).pop().helpers.map((r) => r.state), ['completed']);
+});
+
+test('a crash ends running rows', async () => {
+  const convo = open('close-crash');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  h.writeScenario([helpersRule('a crash then', calls)]);
+  const since = say(convo, 'a crash then');
+  await rowsWhen(convo, since, (r) => r.length === 2 && r.every((x) => x.state === 'running'), 'both run');
+  await nthResult(convo, since, 1);
+  entryOf(convo).process.kill('SIGKILL');
+  const rows = await rowsWhen(convo, since, (r) => r.length === 2 && r.every((x) => x.state === 'killed'), 'both ended');
+  assert.deepStrictEqual(rows.map((r) => 'stoppedBy' in r), [false, false], 'as no one\'s stop');
+  const kept = () => (h.internal.loadTranscript(convo) || []).filter((t) => t.type === 'helpers');
+  assert.ok(await h.waitUntil(() => kept().length === 1, { timeout: 5000 }), 'the batch is stored');
+  assert.deepStrictEqual(kept()[0].rows.map((r) => [r.state, 'stoppedBy' in r]), [['killed', false], ['killed', false]]);
+  // The person's Stop all, in a request like it, is theirs.
+  const other = open('close-all');
+  const theirs = [agentCall('Explore')];
+  h.writeScenario([helpersRule('stopped instead', theirs)]);
+  const at = say(other, 'stopped instead');
+  await nthResult(other, at, 1);
+  client.send({ type: 'cancel', conversationId: other, all: true });
+  const stoppedAll = await rowsWhen(other, at, (r) => r.length === 1 && r[0].state === 'killed', 'it ended');
+  assert.strictEqual(stoppedAll[0].stoppedBy, 'person');
+});
+
+test('with helpers on, stopping everyone refuses the lead\'s held calls, ends its helpers and ends the request', async () => {
   names('runningCount', 'helperRows', 'helping');
-  await closeWhileHeld('a stop', (convo) => client.send({ type: 'cancel', conversationId: convo }));
+  await closeWhileHeld('a stop', (convo) => client.send({ type: 'cancel', conversationId: convo, all: true }), Array(6).fill(['killed', 'person']));
 });
 
 test('with helpers on, a lead that crashes refuses its held calls, ends its helpers and ends the request', async () => {
   names('runningCount', 'helperRows', 'helping');
-  await closeWhileHeld('a crash', (convo) => entryOf(convo).process.kill('SIGKILL'));
+  await closeWhileHeld('a crash', (convo) => entryOf(convo).process.kill('SIGKILL'), Array(5).fill(['killed', undefined]));
 });
 
 test('with helpers on, the reaper keeps a lead whose helpers run, and reaps it once the request ends', async () => {
@@ -1565,4 +1615,111 @@ test('with helpers on, a routine run sets no depth limit and keeps the workspace
   assert.strictEqual(inv.env.RUNDOCK_CONVO_ID, null, 'it has no conversation');
   assert.strictEqual(inv.env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH, null, 'no depth limit');
   assert.strictEqual(disallowedOf(inv), h.internal.getDisallowedTools(), 'its list is the workspace mode\'s own, without SendMessage');
+});
+
+// ---------------------------------------------------------------------------
+// A call Claude Code refuses after the hook allowed it
+// ---------------------------------------------------------------------------
+
+// A call that is allowed and never starts, and the error the lead reads for it.
+const NEVER = path.join(__dirname, 'never-written');
+const refusedLine = (call) => fx.leadToolResult(call.id, 'The call was refused.', true);
+const rowStates = (convo) => helpers().helperRows(convo).map((r) => [r.toolUseId, r.state]);
+
+test('a refused start releases the turn', async () => {
+  const convo = open('refused-turn');
+  const call = agentCall('Explore');
+  h.writeScenario([helpersRule('refused after', [call], { startOn: { [call.id]: NEVER },
+    then: [{ untilFile: wakeFile('refused-turn'), lines: [refusedLine(call)], turn: [{ text: 'It could not start.' }] }] })]);
+  const since = say(convo, 'refused after');
+  await nthResult(convo, since, 1);
+  await h.delay(300);
+  assert.deepStrictEqual([helpers().runningCount(convo), doneCount(convo, since)], [1, 0], 'its result is held while the call is counted');
+  wake('refused-turn');
+  await nthResult(convo, since, 2);
+  await requestDone(convo, since);
+  assert.strictEqual(doneCount(convo, since), 1, 'the next result sends done');
+  assert.deepStrictEqual(helpersChanged(convo, since).pop().helpers, [], 'and the page has no row for it');
+});
+
+test('a refused start lets a held kill act', async () => {
+  const convo = open('refused-kill');
+  const call = agentCall('Explore');
+  h.writeScenario([SKY_SILENT, { ...helpersRule('refused kill', [call], { startOn: { [call.id]: NEVER },
+    then: [{ untilFile: wakeFile('refused-kill'), lines: [refusedLine(call)], turn: [{ text: 'It could not start.' }] }] }),
+    turn: [{ text: `Started an explorer. ${fx.MARKERS.COMPLETE}` }, { agentTool: call.input, id: call.id }] }]);
+  const since = say(convo, 'refused kill');
+  await resultFrom(convo, 'wren', since);
+  await h.delay(800);
+  const entry = assertHeld(convo, 'wren', since);
+  assert.strictEqual(entry.pendingKill, true, 'its kill is pending');
+  wake('refused-kill');
+  await waitSwitch(convo, since, 'wren', SKY);
+});
+
+test('an error after the start', async () => {
+  const convo = open('refused-started');
+  const [ran, never] = [agentCall('Explore'), agentCall('Plan')];
+  h.writeScenario([helpersRule('error after start', [ran, never], { startOn: { [never.id]: NEVER },
+    then: [{ untilFile: wakeFile('refused-started'), lines: [refusedLine(ran), refusedLine(never)] }] })]);
+  const since = say(convo, 'error after start');
+  await nthResult(convo, since, 1);
+  assert.ok(await h.waitUntil(() => client.messages.slice(since).some((m) => m.subtype === 'task_started' && m.tool_use_id === ran.id), { timeout: 20000 }), 'one started');
+  wake('refused-started');
+  await rowsWhen(convo, since, (r) => r.length === 1, 'the one that never started goes');
+  assert.deepStrictEqual(rowStates(convo), [[ran.id, 'running']], 'the one that started still runs');
+  finishHelper(ran.id);
+  await rowsWhen(convo, since, (r) => r.length === 1 && r[0].state === 'completed', 'and ends as it did');
+});
+
+test('a refused call the person stopped', async () => {
+  const convo = open('refused-stopped');
+  const [theirs, other] = [agentCall('Explore'), agentCall('Plan')];
+  h.writeScenario([helpersRule('refused and stopped', [theirs, other], { startOn: { [theirs.id]: NEVER },
+    then: [{ untilFile: wakeFile('refused-stopped'), lines: [refusedLine(theirs)] }] })]);
+  const since = say(convo, 'refused and stopped');
+  await nthResult(convo, since, 1);
+  client.send({ type: 'stop_helper', conversationId: convo, toolUseId: theirs.id });
+  client.send({ type: 'get_conversations' });
+  await client.waitFor((m) => m.type === 'conversations', { since, timeout: 10000, label: 'the stop was handled' });
+  wake('refused-stopped');
+  const rows = await rowsWhen(convo, since, (r) => r.some((x) => x.toolUseId === theirs.id && x.state === 'killed'), 'it ended');
+  assert.strictEqual(rowOf(rows, theirs).stoppedBy, 'person', 'as theirs');
+  assert.strictEqual(helpers().runningCount(convo), 1, 'and leaves the count');
+  finishHelper(other.id);
+});
+
+test('the next call after a refused start', async () => {
+  const convo = open('refused-next');
+  const [never, again, ran] = [agentCall('Explore'), agentCall('Explore'), agentCall('Plan')];
+  h.writeScenario([
+    helpersRule('refused first', [never, ran], { startOn: { [never.id]: NEVER }, then: [{ lines: [refusedLine(never)] }] }),
+    helpersRule('asked again', [again]),
+  ]);
+  const since = say(convo, 'refused first');
+  await rowsWhen(convo, since, (r) => r.length === 1 && r[0].toolUseId === ran.id, 'the refused one goes');
+  await nthResult(convo, since, 1);
+  say(convo, 'asked again');
+  const rows = await rowsWhen(convo, since, (r) => r.length === 2, 'the next call for that work');
+  assert.deepStrictEqual(rows.map((r) => [r.toolUseId, r.state]), [[ran.id, 'running'], [again.id, 'running']], 'is placed as any call is');
+  // The row is listed before the stub has written the hook's answer.
+  assert.ok(await h.waitUntil(() => hookAnswer(again.id), { timeout: 20000 }), 'it was answered');
+  assert.deepStrictEqual(hookAnswer(again.id), allowedAnswer(false));
+  for (const c of [again, ran]) finishHelper(c.id);
+});
+
+test('no release without an error', async () => {
+  const convo = open('refused-none');
+  const [quiet, never] = [agentCall('Explore'), agentCall('Plan')];
+  h.writeScenario([helpersRule('not an error', [quiet, never], { startOn: { [quiet.id]: NEVER, [never.id]: NEVER },
+    then: [{ untilFile: wakeFile('refused-none'), lines: [fx.leadToolResult(quiet.id, 'Launched.'), refusedLine(never)] }] })]);
+  const since = say(convo, 'not an error');
+  await nthResult(convo, since, 1);
+  wake('refused-none');
+  await rowsWhen(convo, since, (r) => r.length === 1, 'the error releases its own call');
+  assert.deepStrictEqual(rowStates(convo), [[quiet.id, 'running']], 'and the other is still counted');
+  h.reapConvo(convo);
+  const rows = await rowsWhen(convo, since, (r) => r.length === 1 && r[0].state === 'killed', 'the lead\'s close releases it');
+  assert.strictEqual('stoppedBy' in rows[0], false);
+  assert.strictEqual(helpers().runningCount(convo), 0);
 });

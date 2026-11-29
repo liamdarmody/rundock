@@ -613,7 +613,7 @@ describe('a batch of helpers kept in the transcript, in history', () => {
   // The same conversation each test reads: the lead's message that started
   // the batch, the record, then a later exchange, in the transcript and in
   // the lead's session file, with a task notification Claude Code wrote there.
-  function writeBatch(convoId, sessionId) {
+  function writeBatch(convoId, sessionId, kept = record) {
     writeSession(sessionId, [
       userLine('Look into the notes.', iso(0)),
       assistantLine('Starting two.', iso(1)),
@@ -625,7 +625,7 @@ describe('a batch of helpers kept in the transcript, in history', () => {
     writeTranscript(convoId, [
       { role: 'user', agent: 'user', text: 'Look into the notes.', timestamp: iso(0) },
       { role: 'agent', agent: 'wren', text: 'Starting two.', timestamp: iso(1) },
-      record,
+      kept,
       { role: 'user', agent: 'user', text: 'And the budget?', timestamp: iso(4) },
       { role: 'agent', agent: 'wren', text: 'Budget next.', timestamp: iso(5) },
     ]);
@@ -641,6 +641,18 @@ describe('a batch of helpers kept in the transcript, in history', () => {
       role: 'system', content: '', agentId: 'wren', type: 'helpers',
       helpers: { batch: 'toolu_b1', runtime: 'claude', most: 2, rows: ROWS }, timestamp: iso(2),
     });
+  });
+
+  test('with helpers on, a reopened batch the person stopped folds to "Both stopped." and its row reads "Stopped by you"', async () => {
+    const words = require('../../public/room-words.js');
+    const rows = [{ ...ROWS[0], state: 'killed', stoppedBy: 'person' }, ROWS[1]];
+    const sessionIds = writeBatch('sh-helpers-stopped', 'sess-helpers-stopped', { ...record, rows });
+    const res = await withHelpers(true, () => getHistory({ conversationId: 'sh-helpers-stopped', sessionIds }));
+    const sentRows = res.messages.find((m) => m.type === 'helpers').helpers.rows;
+    assert.deepStrictEqual(sentRows, rows);
+    assert.deepStrictEqual(sentRows.map((r) => words.stateWords(r, 'Rowan')), ['Stopped by you', 'Stopped before finishing']);
+    assert.strictEqual(words.foldLine(words.title('Wren', ['Rowan'], 1), words.outcome(sentRows.map((r) => ({ name: null, finished: r.state === 'completed' })))),
+      'Wren started Rowan and a helper. Both stopped.');
   });
 
   // By design this passes before records existed too: Rundock has always

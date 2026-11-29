@@ -90,17 +90,18 @@
     return null;
   }
 
-  // A row's state. A completed row with a file is drawn "Done: <name>", its
-  // name linked by the view.
-  function stateWords(row) {
+  // A row's state, `name` being who the row is. A completed row with a file is
+  // drawn "Done: <name>", its name linked by the view.
+  function stateWords(row, name) {
     if (row.capped) return 'Stopped. At most five helpers run at once.';
+    if (row.state === 'running' && row.stopFailed === true) return `Couldn't stop ${name}. Use Stop all to stop everyone.`;
     if (row.state === 'running') {
       const step = stepWords(row.step);
       return step ? `Working: ${step}` : 'Working';
     }
     if (row.state === 'waiting') return 'Waiting. Starts when one finishes';
     if (row.state === 'completed') return 'Done';
-    return 'Stopped before finishing';
+    return row.stoppedBy === 'person' ? 'Stopped by you' : 'Stopped before finishing';
   }
 
   function helperLabel(type) {
@@ -133,6 +134,15 @@
     return `Stop ${name}`;
   }
 
+  function youStopped(name) {
+    return `You stopped ${name}`;
+  }
+
+  // The composer's Stop while any helper runs or waits.
+  function composerStop(all) {
+    return all ? 'Stop all' : 'Stop';
+  }
+
   // How a finished batch ended, each member { name, finished }: a teammate by
   // name, any other helper with a null name. Every row that didn't finish
   // stopped, a capped one among them.
@@ -162,7 +172,7 @@
   }
 
   return {
-    list, names, title, allowTitle, rateLine, fileName, stepWords, stateWords, helperLabel, numbered, noteWords, codexNotice, askedBy, stopLabel,
+    list, names, title, allowTitle, rateLine, fileName, stepWords, stateWords, helperLabel, numbered, noteWords, codexNotice, askedBy, stopLabel, youStopped, composerStop,
     outcome, foldLine, tokensLine, detailsLabel,
   };
 }));

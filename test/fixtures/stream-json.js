@@ -138,9 +138,10 @@ function helperLine(envelope, parentToolUseId) {
 // The lead's own user line answering one of its calls, as Claude Code writes
 // it: a tool_result for the call's id, its content a string or text blocks.
 // For an Agent call that waited for its helper, the content is what the
-// helper reported. A lead's line carries no parent id.
-function leadToolResult(toolUseId, content) {
-  return { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content }] }, parent_tool_use_id: null };
+// helper reported. `isError` marks the result of a call that failed. A lead's
+// line carries no parent id.
+function leadToolResult(toolUseId, content, isError = false) {
+  return { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content, ...(isError ? { is_error: true } : {}) }] }, parent_tool_use_id: null };
 }
 
 // A helper's own assistant line with one tool call, as Claude Code writes a
@@ -181,7 +182,17 @@ function taskNotification({ taskId, toolUseId, status = 'completed', summary = '
   };
 }
 
+// Claude Code's answer to a control_request on its stdin. answer: success or
+// error.
+function controlResponse(requestId, answer = 'success') {
+  return {
+    type: 'control_response',
+    response: { subtype: answer, request_id: requestId, ...(answer === 'error' ? { error: 'stub error' } : {}) },
+  };
+}
+
 module.exports = {
+  controlResponse,
   init, contentBlockStartText, textDelta, contentBlockStop,
   toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop,
   assistantMessage, result, textTurn, toLines, MARKERS, sandboxOverrideDenied, toolResult,

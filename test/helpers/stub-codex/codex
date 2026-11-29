@@ -107,10 +107,12 @@
 //                                            // "usage": false sends no
 //                                            // thread/tokenUsage/updated
 //           "delayMs": 0, "untilFile": "...", "holdForInterrupt": true,
+//           "silent": true,                  // nothing is sent for its turn at all
 //           "afterLead": true,               // its turn starts only once the
 //                                            // lead's turn has ended
 //           "interruptFails": true,          // turn/interrupt answered with an
-//                                            // error; the turn carries on
+//                                            // error; the turn carries on. A
+//                                            // number fails that many of them
 //           "dropInterrupt": true,           // turn/interrupt never answered; the
 //                                            // turn carries on
 //           "depth2": {"approval": {...}},   // the helper starts a helper of its own
@@ -293,6 +295,7 @@ function runAppServer() {
 
   async function helperTurnBody(ht, h) {
     const { threadId, turnId } = ht;
+    if (h.silent) return;
     if (h.afterLead) {
       const until = Date.now() + 30000;
       while (!ht.lead.finished && Date.now() < until) await tick(5);
@@ -679,7 +682,8 @@ function runAppServer() {
         // A helper's turn can refuse the interrupt (answered with an error) or
         // lose it (never answered); either way the helper carries on.
         if (t && t.helper && (t.helper.interruptFails || t.helper.dropInterrupt)) {
-          if (t.helper.interruptFails) send(asfx.errorResponse(id, -32600, 'turn cannot be interrupted'));
+          if (typeof t.helper.interruptFails === 'number') t.helper.interruptFails -= 1;
+          if (!t.helper.dropInterrupt) send(asfx.errorResponse(id, -32600, 'turn cannot be interrupted'));
           return;
         }
         // Zombie-interrupt simulation (Windows Finding 7, codex-cli 0.144.4

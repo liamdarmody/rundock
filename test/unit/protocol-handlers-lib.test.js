@@ -47,7 +47,7 @@ try { connectorWrite = require('../../lib/workspace/connector-write.js'); } catc
 // the first by test/unit/workspace-boundary.test.js and the second by
 // 'naming a folder reaches the operating system' below.
 const EXPECTED_TYPES = [
-  'permission_response', 'cancel',
+  'permission_response', 'cancel', 'stop_helper',
   'get_workspaces', 'client_render_time', 'list_workspaces', 'set_workspace',
   'pick_folder', 'create_workspace', 'set_workspace_mode',
   // Keep agents inside this workspace: its status, its own switch, and the

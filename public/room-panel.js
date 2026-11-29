@@ -3,8 +3,8 @@
 // per batch: a title saying who started what, a line saying how fast the
 // plan's allowance goes, and a row for each with who it is, its task, what it
 // is doing now and Stop. And the note under the composer while only helpers
-// work. Same UMD pattern as markers.js: a classic script in the browser,
-// required in Node.
+// work, and the composer's own Stop while any of them runs or waits. Same UMD
+// pattern as markers.js: a classic script in the browser, required in Node.
 //
 // Everything a helper or agent wrote (a task, a step, a file name, a nickname,
 // a role, a report) is drawn with textContent, never markup. A finished row's
@@ -23,11 +23,18 @@
 }(typeof self !== 'undefined' ? self : this, function () {
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  // Conversation id to { batches }: each batch's lead, its rows, its most at
-  // once, whoever else ran beside it, and its panel once drawn.
+  // Conversation id to { batches, replyStop, asked }: each batch's lead, its
+  // rows, its most at once, whoever else ran beside it, and its panel once
+  // drawn; whether the lead's reply can be stopped by itself; and the rows
+  // whose Stop was clicked and not listed since.
   const rooms = new Map();
+  function roomOf(convoId) {
+    if (!rooms.has(convoId)) rooms.set(convoId, { batches: new Map(), replyStop: false, asked: new Set() });
+    return rooms.get(convoId);
+  }
 
   const words = () => RundockRoomWords;
+  const byPerson = (row) => row.state === 'killed' && row.stoppedBy === 'person';
   const unfinished = (row) => !row.capped && (row.state === 'running' || row.state === 'waiting');
   const ended = (row) => ['completed', 'failed', 'killed'].includes(row.state);
   const counted = (n) => Number.isSafeInteger(n) && n >= 0;
@@ -96,9 +103,10 @@
   // it: the message's own agent can be another lead, or on a reload the
   // agent whose process is active.
   function changed(convoId, msg) {
-    const room = rooms.get(convoId) || { batches: new Map() };
-    rooms.set(convoId, room);
+    const room = roomOf(convoId);
     const rows = Array.isArray(msg.helpers) ? msg.helpers : [];
+    room.replyStop = msg.replyStop === true;
+    for (const row of rows) room.asked.delete(row.toolUseId);
     const groups = new Map();
     for (const row of rows) groups.set(row.batch || row.toolUseId, (groups.get(row.batch || row.toolUseId) || []).concat(row));
     // A batch drawn from its record is as it ended: live rows change nothing.
@@ -149,7 +157,7 @@
     if (!convo || !Array.isArray(convo.messages)) return;
     const helpers = {
       batch: key, runtime: batch.rows.some((r) => r.kind === 'codex') ? 'codex' : 'claude', most: batch.most,
-      rows: batch.rows.map((r) => Object.fromEntries(ROW_FIELDS.map((f) => [f, r[f] === undefined ? null : r[f]]))),
+      rows: batch.rows.map((r) => ({ ...Object.fromEntries(ROW_FIELDS.map((f) => [f, r[f] === undefined ? null : r[f]])), ...(byPerson(r) ? { stoppedBy: 'person' } : {}) })),
     };
     const held = convo.messages.find((m) => m && m.type === 'helpers' && m.helpers && m.helpers.batch === key);
     if (held) { held.helpers = helpers; return; }
@@ -173,8 +181,7 @@
   function recorded(convoId, record, leadId) {
     const rows = record && Array.isArray(record.rows) ? rowsOf(record.rows) : [];
     if (!rows.length) return null;
-    const room = rooms.get(convoId) || { batches: new Map() };
-    rooms.set(convoId, room);
+    const room = roomOf(convoId);
     const key = typeof record.batch === 'string' && record.batch ? record.batch : `record-${++recordSeq}`;
     let batch = room.batches.get(key);
     if (!batch) {
@@ -193,7 +200,7 @@
     return rows.filter((r) => r && typeof r === 'object').map((r) => ({
       agent: str(r.agent) || '', kind: ['teammate', 'builtin', 'codex'].includes(r.kind) ? r.kind : 'builtin', role: str(r.role), task: str(r.task),
       state: ended(r) ? r.state : 'killed', step: null, file: str(r.file), report: str(r.report), durationMs: num(r.durationMs), tokens: num(r.tokens),
-      capped: r.capped === true, firstBatch: r.firstBatch === true,
+      capped: r.capped === true, firstBatch: r.firstBatch === true, ...(byPerson(r) ? { stoppedBy: 'person' } : {}),
     }));
   }
   let recordSeq = 0;
@@ -290,7 +297,7 @@
     const head = panel.querySelector('.room-head');
     setText(head.querySelector('.room-title'), W.title(lead, rows.filter((r) => r.kind === 'teammate').map((r) => nameOf(r.agent)), rows.filter((r) => r.kind !== 'teammate').length));
     const stopAll = head.querySelector('.room-stop-all');
-    if (rows.some(unfinished) && !stopAll) head.append(button('room-stop-all', 'Stop all', () => send({ type: 'cancel', conversationId: convoId })));
+    if (rows.some(unfinished) && !stopAll) head.append(button('room-stop-all', 'Stop all', () => send({ type: 'cancel', conversationId: convoId, all: true })));
     if (!rows.some(unfinished) && stopAll) stopAll.remove();
     const others = W.names(lead, [...batch.others.values()]);
     setText(panel.querySelector('.room-rate'), W.rateLine(lead, rows.filter((r) => !r.capped).map((r) => member(r, batch.lead)), batch.most + 1, others));
@@ -343,10 +350,20 @@
     if (row.kind === 'codex' && row.role) who.append(el('span', 'room-role', String(row.role)));
     box.append(who);
     if (row.kind !== 'codex') box.append(el('div', 'room-task', String(row.task || '')));
-    box.append(stateEl(row));
+    box.append(stateEl(row, label));
+    if (row.state === 'running' && row.stopFailed === true) box.setAttribute('data-stop', 'failed');
     if (unfinished(row)) {
-      const stop = button('room-stop', 'Stop', () => send({ type: 'stop_helper', conversationId: convoId, toolUseId: row.toolUseId }));
+      // One click sends one message: the next list with this row in it, which
+      // says what came of the stop, makes its Stop ready again.
+      const { asked } = roomOf(convoId);
+      const stop = button('room-stop', 'Stop', () => {
+        if (asked.has(row.toolUseId)) return;
+        asked.add(row.toolUseId);
+        stop.setAttribute('aria-disabled', 'true');
+        send({ type: 'stop_helper', conversationId: convoId, toolUseId: row.toolUseId });
+      });
       stop.setAttribute('aria-label', words().stopLabel(label));
+      if (asked.has(row.toolUseId)) stop.setAttribute('aria-disabled', 'true');
       box.append(stop);
     }
     if (hasDetails(row)) box.append(...detailsEls(row, label, batch, at));
@@ -377,9 +394,9 @@
   }
 
   // "Done: <name>", the name a link while the tree has the file.
-  function stateEl(row) {
+  function stateEl(row, label) {
     const W = words();
-    const state = el('div', 'room-state', W.stateWords(row));
+    const state = el('div', 'room-state', W.stateWords(row, label));
     if (row.state === 'waiting' && !row.capped) state.prepend(clock());
     if (row.state !== 'completed' || !row.file || row.capped) return state;
     const name = W.fileName(row.file);
@@ -396,10 +413,30 @@
     return state;
   }
 
+  // Whether the composer's Stop stops everyone: while any row runs or waits,
+  // unless the lead's reply can be stopped by itself.
+  const working = (convoId) => rooms.has(convoId) && [...rooms.get(convoId).batches.values()].some((b) => b.rows.some(unfinished));
+  const stopsAll = (convoId) => working(convoId) && !rooms.get(convoId).replyStop;
+  // While any row runs or waits the composer's Stop says which it does. The
+  // words for everyone are shown in place of its icon.
+  function composerStop(convoId) {
+    const stop = document.getElementById('send-btn');
+    if (!stop) return;
+    const says = stop.classList.contains('cancel') && working(convoId);
+    const all = says && stopsAll(convoId);
+    const shown = stop.querySelector('.send-stop-all');
+    stop.classList.toggle('stop-all', all);
+    if (all && !shown) stop.append(el('span', 'send-stop-all', words().composerStop(true)));
+    if (!all && shown) shown.remove();
+    if (says) stop.setAttribute('aria-label', words().composerStop(all));
+    else stop.removeAttribute('aria-label');
+  }
+
   // While a row runs and the lead isn't replying, who still works and where a
-  // message goes.
+  // message goes; and what the composer's Stop does.
   function note(convoId) {
     if (typeof activeConversation === 'undefined' || !activeConversation || activeConversation.id !== convoId) return;
+    composerStop(convoId);
     const after = document.getElementById('composer-notice');
     let box = document.getElementById('helpers-note');
     if (!box && after) {
@@ -427,5 +464,5 @@
     return room ? runningIn(room) : [];
   }
 
-  return { changed, draw, note, bolt, avatar, running, people, recorded, keepFinished };
+  return { changed, draw, note, stopsAll, bolt, avatar, running, people, recorded, keepFinished };
 }));

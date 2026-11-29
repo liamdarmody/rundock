@@ -295,7 +295,7 @@ test('the switch is read when it is used by the stream, the holds and the spawns
   const calls = Array.from({ length: 6 }, () => agentCall('Explore'));
   const lone = agentCall('Explore');
   h.writeScenario([
-    { match: { agent: 'wren', promptIncludes: 'switch readers six' }, helpers: true, running: true, finishOn: { [calls[0].id]: switchFile(calls[0].id) }, turn: [
+    { match: { agent: 'wren', promptIncludes: 'switch readers six' }, helpers: true, running: true, finishOn: Object.fromEntries(calls.map((c) => [c.id, switchFile(c.id)])), turn: [
       { raw: fx.helperLine(fx.contentBlockStartText(0), parent) },
       { raw: fx.helperLine(fx.textDelta('words a helper wrote', 0), parent) },
       { text: 'Starting six.' },
@@ -334,14 +334,15 @@ test('the switch is read when it is used by the stream, the holds and the spawns
     await h.delay(800);
     assert.ok(h.internal.chatProcesses.get(six) === lead && !lead.exited && !lead.scopeReturn && h.pidAlive(lead.process.pid),
       'a return the page asks for waits while the helpers run');
-    fs.writeFileSync(switchFile(calls[0].id), '');
+    // Any of the six can be the one that waits, so one that started is ended.
+    fs.writeFileSync(switchFile(agentHookAnswers(calls.map((c) => c.id))[0].toolUseId), '');
     assert.ok(await h.waitUntil(() => answered().length === 6, { timeout: 20000 }), 'a task line read from the stream: a helper\'s end starts the held call');
     await client.waitFor((x) => x.type === 'result' && x._conversationId === six, { since, label: 'the result' });
     await h.delay(300);
     assert.strictEqual(doneCount(six, since), 0, 'the lead\'s result while its helpers run sends no done');
     const reply = wrenReplies(six);
     assert.ok(reply.includes('Starting six.') && !reply.includes('words a helper wrote'), `the parent filter: a helper's words are not the lead's: ${reply}`);
-    client.send({ type: 'cancel', conversationId: six });
+    client.send({ type: 'cancel', conversationId: six, all: true });
     assert.ok(await h.waitUntil(() => m.runningCount(six) === 0 && m.helperRows(six).length === 0, { timeout: 10000 }),
       'the lead\'s close ends its helpers');
 
@@ -708,4 +709,131 @@ test('with helpers off, a helper\'s command approval is declined at once with no
   assert.strictEqual(result.result, 'FERN-AFTER', 'Fern\'s turn carried on to her reply');
   assert.deepStrictEqual(appServerCalls('turn/steer'), [], 'no line was steered');
   assert.deepStrictEqual(helpersChanged(convo), [], 'no helpers_changed was sent');
+});
+
+// STOPPING, WITH HELPERS OFF. A row's Stop, Stop all and a Codex lead's end
+// leave everything as it was before helpers: nothing is written to a lead for
+// them, and a Stop ends what it always ended.
+//
+// By design these pass before helpers could be stopped too. Each names its
+// sibling, which shares its setup and fails there.
+const controlLines = (convo) => h.readControlLines().filter((l) => l.convo === convo);
+const livePid = (convo) => h.internal.chatProcesses.get(convo).process.pid;
+// Every message the page got for a conversation, by its kind, its agent and
+// the fields it carries, heartbeats left out.
+const shapes = (convo, since) => client.messages.slice(since).filter((m) => m._conversationId === convo && m.subtype !== 'keepalive')
+  .map((m) => [m.type, m.subtype || null, m._agent || null, Object.keys(m).sort()]);
+// A Wren turn that starts a helper, ended with the helper still running, then
+// another held open until its file exists: Wren is replying.
+async function offReplying(tag) {
+  const convo = open(`off-stop-${tag}`);
+  const call = agentCall('Explore');
+  const gate = hold(`stop-${tag}`);
+  h.writeScenario([
+    { match: { agent: 'wren', promptIncludes: `off starts ${tag}` }, helpers: true, running: true, turn: [{ text: 'Started one.' }, { agentTool: call.input, id: call.id }] },
+    { match: { agent: 'wren', promptIncludes: `off replies ${tag}` }, untilFile: gate, turn: [{ text: 'Carried on.' }] },
+  ]);
+  const first = say(convo, `off starts ${tag}`);
+  await turnDone(convo, first);
+  const since = say(convo, `off replies ${tag}`);
+  assert.ok(await h.waitUntil(() => h.readPrompts().some((p) => p.agent === 'wren' && p.prompt.includes(`off replies ${tag}`)), { timeout: 15000 }), 'Wren is replying');
+  return { convo, call, gate, since };
+}
+
+// Its sibling in helpers-stop.test.js is "the others finish after a stop".
+test('with helpers off, a row\'s Stop is ignored and writes nothing anywhere, while the lead replies and once it has', async () => {
+  const { convo, call, gate, since } = await offReplying('row');
+  const pid = livePid(convo);
+  const prompts = h.readPrompts().length;
+  const stored = (h.internal.loadTranscript(convo) || []).length;
+  const stop = async () => {
+    const at = client.messages.length;
+    for (const toolUseId of [call.id, 'toolu_unknown', undefined]) client.send({ type: 'stop_helper', conversationId: convo, toolUseId });
+    client.send({ type: 'get_conversations' });
+    await client.waitFor((m) => m.type === 'conversations', { since: at, timeout: 10000, label: 'the stops were handled' });
+    await h.delay(300);
+    return shapes(convo, at);
+  };
+  assert.deepStrictEqual(await stop(), [], 'nothing is sent while Wren replies');
+  assert.deepStrictEqual([controlLines(convo), h.readPrompts().length, (h.internal.loadTranscript(convo) || []).length], [[], prompts, stored], 'and nothing written');
+  fs.writeFileSync(gate, 'go');
+  await turnDone(convo, since);
+  assert.ok(wrenReplies(convo).includes('Carried on.'), 'Wren\'s reply came to its end');
+  assert.deepStrictEqual(await stop(), [], 'nothing is sent once she has replied');
+  assert.deepStrictEqual([controlLines(convo), h.pidAlive(pid), livePid(convo)], [[], true, pid], 'and her process runs on');
+});
+
+// Its siblings in helpers-stop.test.js are "Stop all folds and is stored" and
+// "the reply stops, the batch goes on".
+test('with helpers off, cancel with or without all sends the messages it always has and ends the lead\'s process', async () => {
+  const seen = [];
+  for (const extra of [{}, { all: true }]) {
+    const { convo } = await offReplying(extra.all ? 'cancel-all' : 'cancel');
+    const pid = livePid(convo);
+    const at = client.messages.length;
+    client.send({ type: 'cancel', conversationId: convo, ...extra });
+    assert.ok(await h.waitForPidExit(pid), 'her process ended');
+    await turnDone(convo, at);
+    await h.delay(300);
+    assert.deepStrictEqual(controlLines(convo), [], 'no control line was written');
+    assert.strictEqual(h.internal.chatProcesses.has(convo), false, 'nothing is left of it');
+    seen.push(shapes(convo, at));
+  }
+  assert.deepStrictEqual(seen[0], [
+    ['system', 'cancelled', 'wren', ['_agent', '_conversationId', '_processId', '_toolCalls', '_turnStartTime', 'duration_ms', 'subtype', 'type']],
+    ['system', 'done', 'wren', ['_agent', '_conversationId', '_processId', 'code', 'subtype', 'type']],
+  ]);
+  assert.deepStrictEqual(seen[1], seen[0], 'the same for everyone as for the reply');
+});
+
+// Its sibling in helpers-stop.test.js is "a second Stop between replies".
+test('with helpers off, cancel with or without all does nothing to a lead that has replied, whatever its helpers do', async () => {
+  const { convo, gate, since } = await offReplying('idle');
+  fs.writeFileSync(gate, 'go');
+  await turnDone(convo, since);
+  const pid = livePid(convo);
+  const at = client.messages.length;
+  client.send({ type: 'cancel', conversationId: convo });
+  client.send({ type: 'cancel', conversationId: convo, all: true });
+  client.send({ type: 'get_conversations' });
+  await client.waitFor((m) => m.type === 'conversations', { since: at, timeout: 10000, label: 'the cancels were handled' });
+  await h.delay(300);
+  assert.deepStrictEqual([shapes(convo, at), controlLines(convo), h.pidAlive(pid)], [[], [], true]);
+});
+
+// Its sibling in codex-helpers.test.js is "turn end ends running helpers".
+test('with helpers off, Fern\'s turn ending while her helpers run interrupts none of them and keeps no row', async () => {
+  const convo = open('off-codex-end');
+  const gate = hold('codex-end');
+  h.clearInvocations();
+  h.writeCodexScenario([{ match: { promptIncludes: 'off codex end' }, text: 'Fern ended first.', helpers: [{ nickname: 'rates', untilFile: gate }, { nickname: 'deck', untilFile: gate }] }]);
+  const since = sayFern(convo, 'off codex end');
+  await turnDone(convo, since);
+  const at = client.messages.length;
+  await h.delay(400);
+  assert.deepStrictEqual(appServerCalls('turn/interrupt'), [], 'her helpers run on');
+  fs.writeFileSync(gate, 'go');
+  await h.delay(400);
+  assert.deepStrictEqual(shapes(convo, at), [], 'and their ends reach nobody');
+  assert.deepStrictEqual([helpersChanged(convo), helpers().runningCount(convo), helpers().stateOf(convo)], [[], 0, undefined]);
+});
+
+// Its sibling in codex-helpers.test.js is "Codex Stop all".
+test('with helpers off, cancel with or without all interrupts Fern\'s turn and none of her helpers', async () => {
+  for (const extra of [{}, { all: true }]) {
+    const convo = open(extra.all ? 'off-codex-all' : 'off-codex-cancel');
+    const gate = hold(extra.all ? 'codex-all' : 'codex-cancel');
+    h.clearInvocations();
+    h.writeCodexScenario([{ match: { promptIncludes: 'off codex cancel' }, text: 'Never said.', untilFile: gate, helpers: [{ nickname: 'rates', untilFile: gate }] }]);
+    const since = sayFern(convo, 'off codex cancel');
+    assert.ok(await h.waitUntil(() => appServerCalls('turn/start').length === 1, { timeout: 15000 }), 'Fern\'s turn started');
+    await h.delay(400);
+    client.send({ type: 'cancel', conversationId: convo, ...extra });
+    await turnDone(convo, since);
+    await h.delay(400);
+    const thread = appServerCalls('turn/start')[0].params.threadId;
+    assert.deepStrictEqual(appServerCalls('turn/interrupt').map((i) => i.params.threadId), [thread], 'Fern\'s thread alone');
+    assert.deepStrictEqual(helpersChanged(convo), [], 'no helpers_changed was sent');
+    fs.writeFileSync(gate, 'go');
+  }
 });
