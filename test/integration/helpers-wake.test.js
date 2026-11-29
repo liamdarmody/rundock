@@ -312,6 +312,19 @@ test('a line about a message that a lead leaves as it closes reaches no page', a
   assert.deepStrictEqual(client.messages.slice(since).filter((m) => JSON.stringify(m).includes('command_lifecycle')), []);
 });
 
+test('a line about a message that a teammate leaves as it closes reaches no page', async () => {
+  const convo = open('lifecycle-teammate');
+  h.writeScenario([
+    { match: { agent: 'wren', promptIncludes: 'one to hand over' }, turn: [{ text: 'Hello.' }] },
+    { match: { agent: 'ash', promptIncludes: 'a brief left open' }, crash: 0, crashTail: JSON.stringify(fx.commandLifecycle('an-id', 'completed')) },
+  ]);
+  const since = say(convo, 'one to hand over');
+  await over(convo, since);
+  client.send({ type: 'delegate', conversationId: convo, targetAgent: 'ash', context: 'a brief left open' });
+  await client.waitFor((m) => m.type === 'system' && m.subtype === 'done' && m._conversationId === convo && m._agent === 'ash', { since, timeout: 20000, label: 'its close' });
+  assert.deepStrictEqual(client.messages.slice(since).filter((m) => JSON.stringify(m).includes('command_lifecycle')), []);
+});
+
 test('a message sent in the opening turn before any helper starts', async () => {
   const convo = open('opening');
   const c = call();

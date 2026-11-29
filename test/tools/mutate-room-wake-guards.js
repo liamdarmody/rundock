@@ -119,6 +119,9 @@ const MUTATIONS = [
   [only(SERVER, 'a line about a message that a lead leaves as it closes reaches no page'), 'a command_lifecycle line left as the process closes is forwarded',
     "if (!helpers.HELPERS_ENABLED || parsed.type !== 'command_lifecycle') safeSend",
     'safeSend'],
+  [only(THROUGH_LINES, 'a line about a message that a teammate leaves as it closes reaches no page'), 'a command_lifecycle line left as a teammate\'s process closes is forwarded',
+    "if (!helpers.HELPERS_ENABLED || parsed.type !== 'command_lifecycle') safeSend",
+    'safeSend'],
 
   // ===== THE PERSON'S MESSAGE IS ENDED BY THE RESULT THAT ANSWERS IT =====
   [OWED, 'the person\'s message is ended by a wake\'s result that doesn\'t name it',
