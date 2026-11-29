@@ -28,6 +28,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { execSync } = require('node:child_process');
+const windowsLookup = require('./lib/runtime/windows-lookup.js');
 
 // Shared exec options for every version/which probe. Closed stdin is
 // REQUIRED, not an optimisation: verified live on Windows 11 (codex-cli
@@ -56,7 +57,8 @@ function isValidThreadId(id) {
 // Resolve the absolute path of the codex binary. Mirrors the Claude binary
 // resolution. On Windows, npm distributes `codex` as a .cmd shim, so the .cmd
 // branch is the EXPECTED case there; a standalone .exe is preferred when both
-// exist. Node refuses to start a .cmd without a shell, and a shell would read
+// exist, and `where.exe`'s answer may be misread (lib/runtime/windows-lookup.js).
+// Node refuses to start a .cmd without a shell, and a shell would read
 // prompt-bearing argv as a command, so a .cmd found here is never started:
 // the app server starts the entry point its npm package names, with Node
 // (codex-appserver.js _spawn). On lookup failure the bare command is returned
@@ -69,12 +71,7 @@ function resolveCodexBin(deps = {}) {
     const lookupCmd = isWindows ? 'where.exe codex' : 'which codex';
     const output = exec(lookupCmd, { timeout: 5000, encoding: 'utf-8', stdio: PROBE_STDIO }).trim();
     if (!output) return 'codex';
-    if (isWindows) {
-      const candidates = output.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      const exe = candidates.find(c => c.toLowerCase().endsWith('.exe'));
-      const cmd = candidates.find(c => c.toLowerCase().endsWith('.cmd'));
-      return exe || cmd || candidates[0] || 'codex';
-    }
+    if (isWindows) return windowsLookup.copyFound('codex', output, { env: deps.env || process.env, isThere: deps.isThere || windowsLookup.isThere });
     return output.split(/\r?\n/)[0].trim();
   } catch (e) {
     return 'codex';
@@ -98,7 +95,7 @@ function detectCodex(deps = {}) {
   const env = deps.env || process.env;
   const platform = deps.platform || process.platform;
 
-  const bin = resolveCodexBin({ execSync: exec, platform });
+  const bin = resolveCodexBin({ execSync: exec, platform, env, isThere: deps.isThere });
   if (bin === 'codex') {
     // Bare command means lookup failed: not installed (or not on PATH).
     // A second probe distinguishes "on PATH but which failed" cheaply.

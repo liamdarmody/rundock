@@ -284,6 +284,8 @@ function standIns(t, mod, world) {
     },
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout: () => {},
+    // The paths here aren't on this machine: the file found is there.
+    isThere: () => true,
   });
   return { started, timers };
 }

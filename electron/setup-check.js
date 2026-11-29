@@ -23,6 +23,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { launchPlan, CLAUDE_CODE } = require('../lib/runtime/npm-launcher.js');
 const { ensureClaudeFolders } = require('../lib/runtime/claude-folders.js');
+const { copyFound, isThere } = require('../lib/runtime/windows-lookup.js');
 const { createSignInReason } = require('./sign-in-reason.js');
 
 // What one child may print on each stream before it is stopped.
@@ -44,6 +45,7 @@ const deps = {
   execPath: () => process.execPath,
   inElectron: () => Boolean(process.versions && process.versions.electron),
   extendPath: (env, { platform }) => ensureClaudeFolders(env, { platform }),
+  isThere,
   timeouts: { lookup: 5000, pathWrite: 15000, version: 30000, signIn: 15000 },
 };
 
@@ -93,17 +95,12 @@ function runChild(program, args, env, ms) {
   });
 }
 
-// The copy a lookup's output names, chosen as the desktop always has: on
-// Windows `where.exe` may list several, and a claude.exe from the PowerShell
-// installer wins over an npm claude.cmd; elsewhere `which` names one.
-function chooseCandidate(output, platform) {
-  const text = String(output).trim();
-  if (!text) return null;
-  if (platform !== 'win32') return text;
-  const candidates = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  const exe = candidates.find((c) => c.toLowerCase().endsWith('.exe'));
-  const cmd = candidates.find((c) => c.toLowerCase().endsWith('.cmd'));
-  return exe || cmd || candidates[0] || null;
+// The copy a lookup's output names: on Windows `where.exe` may list several,
+// and its answer may be misread (lib/runtime/windows-lookup.js); elsewhere
+// `which` names one.
+function chooseCandidate(output, platform, env) {
+  if (platform === 'win32') return copyFound('claude', output, { env, isThere: deps.isThere });
+  return String(output).trim() || null;
 }
 
 // One entry of the User PATH, or the folder, in the form two are compared in:
@@ -227,7 +224,7 @@ function createSetupCheck({
     } catch { /* the lookup searches PATH as it is */ }
     try {
       const { stdout } = await runChild(platform === 'win32' ? 'where.exe' : 'which', ['claude'], { ...env }, deps.timeouts.lookup);
-      const bin = chooseCandidate(stdout, platform);
+      const bin = chooseCandidate(stdout, platform, env);
       log('lookup', bin ? 'found' : 'none', start);
       return bin;
     } catch (err) {
@@ -256,9 +253,12 @@ function createSetupCheck({
     return passed ? { status: 'ready' } : { status: 'not-authenticated', reason };
   }
 
-  // Adds `folder` to the User PATH. Never throws: it says what it did, and a
-  // failure leaves the check to go on.
-  async function writeUserPath(folder) {
+  // Adds the folder `bin` is in to the User PATH, only when it holds `bin`: a
+  // misread path names a folder that isn't there. Never throws: it says what
+  // it did, and a failure leaves the check to go on.
+  async function writeUserPath(bin) {
+    if (!deps.isThere(bin)) return 'skipped';
+    const folder = path.win32.dirname(bin);
     const key = comparable(folder);
     if (onUserPath.has(key)) return 'present';
     const powershell = (script, extra, ms) => runChild('powershell.exe', [...POWERSHELL_ARGS, script], { ...env, ...extra }, ms);
@@ -300,7 +300,7 @@ function createSetupCheck({
     // Before the first start, which on Windows can be slow.
     if (platform === 'win32') {
       const start = deps.now();
-      log('path-write', await writeUserPath(path.win32.dirname(bin)), start);
+      log('path-write', await writeUserPath(bin), start);
     }
     const start = deps.now();
     const plan = deps.launchPlan(bin, CLAUDE_CODE, { platform, execPath: deps.execPath() });
