@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 'use strict';
 // Break each rule that keeps the desktop's Claude Code setup check responsive
-// and the User PATH as the person stored it, and report which tests notice
-// (electron/setup-check.js).
+// and the User PATH as the person stored it, and each rule of what a Windows
+// lookup found, for the check and for a chat, and report which tests notice
+// (electron/setup-check.js, lib/runtime/windows-lookup.js, and the lookups in
+// lib/runtime/claude.js and codex.js).
 //
 // Every rule here can be deleted with the check still reading ready for a
 // person whose copy starts at once and is already on PATH. What goes is what
@@ -36,6 +38,10 @@ const ROOT = path.join(__dirname, '..', '..');
 const CHECK = { src: path.join(ROOT, 'electron', 'setup-check.js'), suite: 'test/unit/setup-check.test.js' };
 // The merge and the two PowerShell scripts, tested as values and text.
 const PATH_TEXT = { src: path.join(ROOT, 'electron', 'setup-check.js'), suite: 'test/unit/setup-check-path.test.js' };
+// Which copy a Windows lookup found, and the two lookups that start chats.
+const LOOKUP = { src: path.join(ROOT, 'lib', 'runtime', 'windows-lookup.js'), suite: 'test/unit/windows-lookup.test.js' };
+const CLAUDE_LOOKUP = { src: path.join(ROOT, 'lib', 'runtime', 'claude.js'), suite: 'test/unit/windows-lookup.test.js' };
+const CODEX_LOOKUP = { src: path.join(ROOT, 'codex.js'), suite: 'test/unit/windows-lookup.test.js' };
 
 const MUTATIONS = [
   // ===== NOTHING HOLDS THE WINDOW =====
@@ -112,6 +118,59 @@ const MUTATIONS = [
   [CHECK, 'a request joins the check running whatever its sign-in option',
     "      if (running) log('request', 'joined', deps.now());\n      else {",
     "      if (running && running.signIn === withSignIn) log('request', 'joined', deps.now());\n      else {"],
+  // ===== WHICH COPY A WINDOWS LOOKUP FOUND =====
+  // Search PATH first and a copy other than the one `where.exe` named starts,
+  // for a person whose path was never misread.
+  [LOOKUP, 'the file where.exe named is looked for before PATH is searched',
+    '  if (!named || there(named)) return named;',
+    '  if (!named) return named;'],
+  // Look in a relative entry and a file put in the current folder starts.
+  [LOOKUP, 'only an absolute entry on PATH is looked in',
+    '    .filter((entry) => ABSOLUTE.test(entry));',
+    '    .filter(Boolean);'],
+  // Take the first .cmd and an older npm copy starts in place of the .exe.
+  [LOOKUP, 'a .exe on a later entry wins over a .cmd on an earlier one',
+    "    if (!cmd && there(at('.cmd'))) cmd = at('.cmd');",
+    "    if (there(at('.cmd'))) return at('.cmd');"],
+  // Keep the quotes and a folder written with them on PATH is never found.
+  [LOOKUP, "an entry's surrounding quotes are taken off",
+    `    .map((entry) => entry.replace(/^"(.*)"$/s, '$1'))\n`,
+    ''],
+  // Follow a link and a Windows app's own alias reads as not there.
+  [LOOKUP, 'a link is never followed to find out whether it is there',
+    '    const found = fs.lstatSync(file);',
+    '    const found = fs.statSync(file);'],
+  // Read a failed look as there and a misread folder goes on the User PATH.
+  [LOOKUP, 'a look that fails is not there',
+    '  } catch { return false; }',
+    '  } catch { return true; }'],
+  // Write without looking and a folder that doesn't exist goes on the User
+  // PATH.
+  [CHECK, 'the User PATH is written only for a folder that holds the file found',
+    "    if (!deps.isThere(bin)) return 'skipped';\n",
+    ''],
+  // Remember it and the folder is never written, even once the file is there.
+  [CHECK, 'a skipped folder is not remembered as done',
+    "    if (!deps.isThere(bin)) return 'skipped';\n",
+    "    if (!deps.isThere(bin)) { onUserPath.add(comparable(path.win32.dirname(bin))); return 'skipped'; }\n"],
+  // Search on macOS and Linux and what `which` names is second-guessed.
+  [CHECK, 'the setup check searches on Windows only',
+    "  if (platform === 'win32') return copyFound('claude', output, { env, isThere: deps.isThere });",
+    "  return copyFound('claude', output, { env, isThere: deps.isThere });"],
+  [CLAUDE_LOOKUP, 'the Claude Code lookup for a chat searches on Windows only',
+    "(_resolvedClaudeBin = isWindows ? copyFound('claude', output, { env: process.env, isThere: deps.isThere }) : output);",
+    "(_resolvedClaudeBin = copyFound('claude', output, { env: process.env, isThere: deps.isThere }));"],
+  [CODEX_LOOKUP, 'the Codex lookup for a chat searches on Windows only',
+    "    if (isWindows) return windowsLookup.copyFound('codex',",
+    "    return windowsLookup.copyFound('codex',"],
+  // Keep the path and a test's stand-in is never asked.
+  [CLAUDE_LOOKUP, 'a path found is let go when another look at the disk is stood in',
+    " || 'isThere' in next)",
+    ')'],
+  // Search the app's own PATH and Codex detection ignores the one it was given.
+  [CODEX_LOOKUP, 'Codex detection searches the PATH of the environment it was given',
+    '  const bin = resolveCodexBin({ execSync: exec, platform, env, isThere: deps.isThere });',
+    '  const bin = resolveCodexBin({ execSync: exec, platform, isThere: deps.isThere });'],
 ];
 
 // The reporter is named explicitly rather than left to the default, which
