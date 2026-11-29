@@ -1022,6 +1022,7 @@ class CodexAppServer extends EventEmitter {
     }
     if (method === 'turn/started') {
       rec.turnId = turnId;
+      rec.durationMs = null;
       if (rec.state !== 'running') { rec.state = 'running'; this._tellHelper(rec, 'start'); }
       this._tellHelper(rec, 'turn');
     } else if ((method === 'item/started' || method === 'item/completed') && params.item) {

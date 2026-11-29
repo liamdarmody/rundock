@@ -332,6 +332,25 @@ describe('a batch is written once, where its panel sits', () => {
     assert.deepStrictEqual(recordsIn(convo).map((r) => r.rows.map(rowLeft)), [[['completed', 'Rates are flat.', null, 8200]]]);
   });
 
+  test('a Codex helper given more work, whose new turn ends with no time from its turn, is timed by the clock from that new start, never by its earlier turn', async (t) => {
+    const m = names('codexHelper');
+    let now = 1765000000000;
+    t.mock.method(Date, 'now', () => now);
+    const convo = fresh([user('fern, rates')]);
+    const fern = await fernTurn(m, convo);
+    fern.activity();
+    fern.worked();
+    now += 4000;
+    fern.ended(4000);
+    assert.strictEqual(onlyRow(m, convo)[2], 4000);
+    now += 60000;
+    fern.feed(P.turnStarted('th-rates', 'ht-2'));
+    assert.strictEqual(onlyRow(m, convo)[0], 'running');
+    now += 2500;
+    fern.activity('interrupted', 'act-stop');
+    assert.deepStrictEqual(onlyRow(m, convo), ['killed', 'Rates are flat.', 2500, 8200]);
+  });
+
   // By design this passes before records existed too: the preview reads the
   // last agent entry with text, which a record never is. Its sibling, "a
   // record goes directly after the entry it names, and after a record already

@@ -329,6 +329,26 @@ describe('a lead turn with the helpers option', () => {
     assert.strictEqual(early.told.slice(-1)[0][4], 8200);
   });
 
+  test('an ended helper given more work has no time from its earlier turn: it starts with none, and neither a stop nor the process going gives it one', async () => {
+    const stopped = await leaving();
+    feed(stopped.server, ...activity('h1'), P.turnStarted('h1', 'turn-1'), endedIn(4000, 'h1', 'turn-1'));
+    assert.deepStrictEqual(stopped.told.slice(-1), [['end', 'completed', null, 4000, null]], 'the first turn\'s time');
+    feed(stopped.server, P.turnStarted('h1', 'turn-2'));
+    assert.deepStrictEqual(stopped.told.slice(-2), [['start', 'running', null, null, null], ['turn', 'running', null, null, null]]);
+    feed(stopped.server, ...activity('h1', { id: 'act-stop', kind: 'interrupted' }));
+    assert.deepStrictEqual(stopped.told.slice(-1), [['end', 'killed', null, null, null]]);
+
+    // The same for one recorded after its first turn had ended.
+    const gone = await leaving();
+    feed(gone.server, P.turnStarted('h1', 'turn-1'), endedIn(4000, 'h1', 'turn-1'), ...activity('h1'), P.turnStarted('h1', 'turn-2'));
+    gone.server._onExit(1, null);
+    assert.deepStrictEqual(gone.told, [
+      ['start', 'completed', null, 4000, null],
+      ['start', 'running', null, null, null], ['turn', 'running', null, null, null],
+      ['end', 'failed', null, null, null],
+    ]);
+  });
+
   test('a helper that ends after its lead turn has ended still reports its end', async () => {
     const c = newClient();
     const { told, events } = await leadTurn(c);
