@@ -29,10 +29,11 @@ const control = require(path.join(ROOT, 'lib', 'protocol', 'handlers', 'process-
 const { readConversations } = require(path.join(ROOT, 'lib', 'store', 'persistence.js'));
 const { makeWorkspace, agentFile, cleanup } = require('../helpers/workspace.js');
 
-const SHIPPED = { message: helpers.MESSAGE_WAIT_MS, match: helpers.MATCH_WAIT_MS };
+const SHIPPED = { message: helpers.MESSAGE_WAIT_MS, hook: helpers.HOOK_LIMIT_MS, match: helpers.MATCH_WAIT_MS };
 const MATCH = 2000;
 const MESSAGE = 150000;
 const UNMATCHED = { allow: false, notice: "This call couldn't be matched to the lead's message, so it didn't start. Do this part yourself." };
+const CAPPED = { allow: false, notice: 'At most five helpers run at once. Wait for these to report back, then start the rest.' };
 
 let sent = [];
 let cards = [];
@@ -64,6 +65,7 @@ afterEach(() => {
   helpers.HELPERS_ENABLED = true;
   helpers.MATCH_WAIT_MS = SHIPPED.match;
   helpers.MESSAGE_WAIT_MS = SHIPPED.message;
+  helpers.HOOK_LIMIT_MS = SHIPPED.hook;
 });
 after(() => {
   helpers.HELPERS_ENABLED = prev.enabled;
@@ -471,6 +473,78 @@ describe('a request no message answers is refused', () => {
     it.emit(...ends());
     assert.deepStrictEqual(await answersOf([waiting, put(it, late)]), [{ allow: true }, UNMATCHED]);
     nothingOf(it, late, 'the late call');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The hook's own limit, and the hold at the cap inside it
+// ---------------------------------------------------------------------------
+
+// Six calls, the first a teammate, each put to the hook as its block ends. The
+// message then takes `message` ms to end and the card `card` ms to be allowed.
+async function sixth(t, prefix, { message, card }) {
+  const tick = clock(t);
+  const it = lead();
+  const calls = [call(`${prefix}1`, 'ash'), ...explores(6, prefix).slice(1)];
+  it.emit(begins());
+  const asked = calls.map((c, i) => { it.emit(...block(c, i + 1)); return put(it, c); });
+  await tick(message);
+  assert.deepStrictEqual(await answersOf(asked), Array(6).fill(undefined), 'the message is still open');
+  it.emit(...ends());
+  await settled();
+  assert.deepStrictEqual(cardsIn(it).map(onCard), [['ash']]);
+  await tick(card);
+  allowCard(it);
+  assert.deepStrictEqual((await answersOf(asked)).slice(0, 5), Array(5).fill({ allow: true, card: true }));
+  return { it, tick, held: asked[5], calls };
+}
+
+describe('a call held at the cap is answered inside the hook\'s limit', () => {
+  test('as shipped, the limit is 290 seconds from when the request came', () => {
+    assert.strictEqual(SHIPPED.hook, 290000);
+  });
+
+  test('one whose message and card were quick waits the whole hold', async (t) => {
+    const { it, tick, held } = await sixth(t, 'whole-', { message: 30000, card: 60000 });
+    assert.deepStrictEqual([held.answer, states(it)[5]], [undefined, 'waiting']);
+    await tick(helpers.HELPER_HOLD_MS - 1);
+    assert.strictEqual(held.answer, undefined);
+    await tick(1);
+    assert.deepStrictEqual(held.answer, CAPPED);
+  });
+
+  test('one whose message and card took longer is refused as its request reaches the limit, as a held call past its time is', async (t) => {
+    const { it, tick, held } = await sixth(t, 'cut-hold-', { message: 140000, card: 110000 });
+    assert.deepStrictEqual([held.answer, states(it)[5]], [undefined, 'waiting']);
+    await tick(290000 - 250000 - 1);
+    assert.strictEqual(held.answer, undefined, 'it waits as long as it can');
+    await tick(1);
+    assert.deepStrictEqual(held.answer, CAPPED);
+    const row = helpers.helperRows(it.convo)[5];
+    assert.deepStrictEqual([row.state, row.capped, row.report, row.durationMs, row.tokens], ['killed', true, null, null, null]);
+    assert.strictEqual(helpers.runningCount(it.convo), 5);
+  });
+
+  test('one with nothing left is refused at once, as a held call past its time is, and a slot that frees then starts nothing', async (t) => {
+    helpers.HOOK_LIMIT_MS = 20000;
+    const { it, held, calls } = await sixth(t, 'none-left-', { message: 15000, card: 5000 });
+    assert.deepStrictEqual(await answersOf([held]), [CAPPED]);
+    const row = helpers.helperRows(it.convo)[5];
+    assert.deepStrictEqual([row.state, row.capped], ['killed', true]);
+    for (const c of calls.slice(0, 5)) helpers.readTaskLine(it.convo, it.entry, fx.taskNotification({ taskId: `task_${c.id}`, toolUseId: c.id }));
+    assert.deepStrictEqual([states(it)[5], helpers.runningCount(it.convo)], ['killed', 0]);
+    // The open request remembers it: a lone teammate call is a helper.
+    it.emit(begins(), ...block(call('none-left-later', 'ash')), ...ends());
+    assert.strictEqual(helpers.stateOf(it.convo).latest.kind, 'helpers');
+  });
+
+  test('one held that gets a slot before the limit starts, and is not refused afterwards', async (t) => {
+    const { it, tick, held, calls } = await sixth(t, 'slot-', { message: 140000, card: 110000 });
+    await tick(20000);
+    helpers.readTaskLine(it.convo, it.entry, fx.taskNotification({ taskId: `task_${calls[2].id}`, toolUseId: calls[2].id }));
+    assert.deepStrictEqual(await answersOf([held]), [{ allow: true, card: true }]);
+    await tick(100000);
+    assert.deepStrictEqual([states(it)[5], helpers.runningCount(it.convo)], ['running', 5]);
   });
 });
 
