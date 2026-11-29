@@ -645,7 +645,9 @@ test('with helpers on, nothing in a hook request or a page message changes the c
   // Page messages over the socket, naming helpers or a count.
   for (const msg of [
     { type: 'helpers_changed', conversationId: convo, _conversationId: convo, agentId: 'wren', helpers: [] },
-    { type: 'stop_helper', conversationId: convo, toolUseId: running[0].id },
+    // A Stop for a row the run doesn't hold running: the one that has finished.
+    // The running rows' own is the person's, and ends the one it names.
+    { type: 'stop_helper', conversationId: convo, toolUseId: finished.id },
     { type: 'task_notification', conversationId: convo, task_id: `task_${running[1].id}`, tool_use_id: running[1].id, status: 'completed' },
     { type: 'set_helper_count', conversationId: convo, count: 0 },
   ]) {

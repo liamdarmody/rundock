@@ -53,6 +53,7 @@ const WRITES = [
   { at: 'lib/delegation/engine.js | handleDelegation | resumeProc.stdin.write #2', from: STARTED_HERE, what: 'the completion prompt to that parent' },
   { at: 'lib/delegation/engine.js | handleDelegation | resumeProc.stdin.write #3', from: STARTED_HERE, what: 'the plain prompt to that parent' },
   { at: 'lib/delegation/engine.js | handleDelegation | orig.process.stdin.write', from: ENTRY, what: "the specialist's return, to the orchestrator still running" },
+  { at: 'lib/delegation/helpers.js | sendStop | entry.process.stdin.write', from: ENTRY, what: 'the control line that stops one helper, to the lead it runs under' },
   { at: 'codex-appserver.js | _writeLine | proc.stdin.write', from: APP_SERVER, what: 'every request and notification to the Codex app-server' },
 ];
 
@@ -290,7 +291,7 @@ describe('every write to a child\'s stdin goes to a child whose stdin was given 
     // A pattern that stopped matching would find nothing and pass the lines
     // above; the scan is held to the inventory's exact size.
     assert.strictEqual(found.length, listed.length);
-    assert.strictEqual(found.length, 14);
+    assert.strictEqual(found.length, 15);
   });
 
   test('a write to a child started here writes to what spawnClaude returned', () => {

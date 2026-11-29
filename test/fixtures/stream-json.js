@@ -181,7 +181,17 @@ function taskNotification({ taskId, toolUseId, status = 'completed', summary = '
   };
 }
 
+// Claude Code's answer to a control_request on its stdin. answer: success or
+// error.
+function controlResponse(requestId, answer = 'success') {
+  return {
+    type: 'control_response',
+    response: { subtype: answer, request_id: requestId, ...(answer === 'error' ? { error: 'stub error' } : {}) },
+  };
+}
+
 module.exports = {
+  controlResponse,
   init, contentBlockStartText, textDelta, contentBlockStop,
   toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop,
   assistantMessage, result, textTurn, toLines, MARKERS, sandboxOverrideDenied, toolResult,
