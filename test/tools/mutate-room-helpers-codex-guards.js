@@ -105,8 +105,8 @@ const MUTATIONS = [
     'const HELPER_CAP = 5;',
     'const HELPER_CAP = 6;'],
   [CLIENT, 'a helper stopped by the cap can still raise a card',
-    "if (!rec || rec.state !== 'running' || rec.capped) return null;",
-    "if (!rec || rec.state !== 'running') return null;"],
+    "if (!rec || rec.state !== 'running' || rec.capped || rec.stopped) return null;",
+    "if (!rec || rec.state !== 'running' || rec.stopped) return null;"],
 
   // ===== A HELPER'S REFUSAL IS ITS OWN =====
   [only(GLUE, 'a helper\'s refusal line that cannot be steered is dropped, never carried into Fern\'s next turn'),
@@ -151,19 +151,19 @@ const MUTATIONS = [
     '    leadOf(run, entry.agentId, entry.process);\n'
       + "    for (const row of (codexRows.get(convoId) || new Map()).values()) if (row.state === 'running') row.state = 'killed';\n"],
   [ROWS, 'a Claude Code lead\'s process closing ends the conversation\'s running Codex helpers',
-    '  endRows(run);\n  changed(convoId);\n  recordsEnd(convoId);\n  runs.delete(convoId);\n',
-    '  endRows(run);\n'
+    '  endRows(run, byPerson);\n  changed(convoId);\n  recordsEnd(convoId);\n  requestOver(convoId);\n',
+    '  endRows(run, byPerson);\n'
       + "  for (const row of (codexRows.get(convoId) || new Map()).values()) if (row.state === 'running') row.state = 'killed';\n"
-      + '  changed(convoId);\n  recordsEnd(convoId);\n  runs.delete(convoId);\n'],
+      + '  changed(convoId);\n  recordsEnd(convoId);\n  requestOver(convoId);\n'],
   [ROWS, 'a Claude Code lead\'s request ending drops the conversation\'s Codex helpers',
-    '  runs.delete(convoId);\n  for (const act of run.after) {',
-    '  runs.delete(convoId);\n  codexRows.delete(convoId);\n  for (const act of run.after) {'],
+    '  requestOver(convoId);\n  for (const act of run.after) {',
+    '  requestOver(convoId);\n  codexRows.delete(convoId);\n  for (const act of run.after) {'],
   [ROWS, 'a Codex helper starting ends a Claude Code lead\'s live helpers and refuses its held calls',
     '    if (rec.firstBatch === undefined) rec.firstBatch = row ? row.firstBatch : firstBatchOf(convoId, lead, rec);',
     '    if (runs.get(convoId)) leadOf(runs.get(convoId), lead, null);\n'
       + '    if (rec.firstBatch === undefined) rec.firstBatch = row ? row.firstBatch : firstBatchOf(convoId, lead, rec);'],
   [ROWS, 'a Codex helper\'s end leaves a Claude Code lead\'s call held at the cap waiting with a slot free',
-    '    if (run) startHeld(convoId, run);\n',
+    '  if (run) startHeld(convoId, run);\n',
     ''],
 
   // ===== A WITHDRAWN THREAD GIVES BACK ITS FIRST-BATCH MARK =====

@@ -89,7 +89,7 @@ const MUTATIONS = [
     '          duration_ms: ev.durationMs, _runtime: \'codex\',\n',
     '          _runtime: \'codex\',\n'],
   [CANCEL, 'a stopped turn carries the time the server measured',
-    '      ...(Number.isFinite(entry.turnStartTime) ? { duration_ms: Date.now() - entry.turnStartTime } : {})\n',
+    '    ...(Number.isFinite(entry.turnStartTime) ? { duration_ms: Date.now() - entry.turnStartTime } : {})\n',
     ''],
 
   // ===== THE PAGE DRAWS WHAT IT WAS GIVEN, AND KEEPS NONE OF IT =====

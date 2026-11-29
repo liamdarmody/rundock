@@ -370,12 +370,27 @@ test('Stop all twice', async () => {
   assert.ok(changes(convo, since).pop().helpers.every((r) => r.stoppedBy === 'person'), 'and the first said whose stop it was');
 });
 
-test('Stop all refuses held calls', async () => {
+// A stub that is killed can't log the hook's answer for a call still held, so
+// each answer is read as the server gives it.
+async function withAnswers(fn) {
+  const original = helpers.answerAgentRequest;
+  const answers = new Map();
+  helpers.answerAgentRequest = async (args) => {
+    const answer = await original(args);
+    answers.set(args.data.tool_use_id, answer);
+    return answer;
+  };
+  try { await fn(answers); } finally { helpers.answerAgentRequest = original; }
+}
+test('Stop all refuses held calls', () => withAnswers(async (answers) => {
   const convo = open('all-held');
   const { since, calls, held, ran } = await sixCalls(convo, 'six, then stop all');
   const own = await asking(convo);
   const theirs = await asking(convo, 'agent-all-held');
+  assert.deepStrictEqual([answers.size, answers.has(held.id)], [5, false], 'the sixth is held');
   stopAll(convo);
+  await until(() => answers.has(held.id), 'the held call was answered');
+  assert.deepStrictEqual(answers.get(held.id), { allow: false }, 'refused');
   const rows = await rowsWhen(convo, since, (r) => r.every((x) => x.state === 'killed'), 'every row ended');
   assert.deepStrictEqual(calls.map((c) => rowIn(rows, c) && rowIn(rows, c).stoppedBy), Array(6).fill('person'), 'the held call\'s row is kept beside the five');
   assert.strictEqual(ran.length, 5);
@@ -385,7 +400,7 @@ test('Stop all refuses held calls', async () => {
     assert.deepStrictEqual(permissionEnds(convo, since).filter((m) => m.requestId === card.request_id).map((m) => m.reason), ['cancelled']);
   }
   await until(() => dones(convo, since).length === 1, 'the page was unblocked');
-});
+}));
 
 test('after Stop all, a lone call hands off', async () => {
   const convo = open('all-handoff');
