@@ -11,8 +11,9 @@
 // Keeping one source of truth means a later refactor that deduplicates the
 // parse sites can be validated against a single fixture set.
 
-function init(sessionId) {
-  return { type: 'system', subtype: 'init', session_id: sessionId };
+// `version` is the Claude Code the line names itself as; none by default.
+function init(sessionId, version) {
+  return { type: 'system', subtype: 'init', session_id: sessionId, ...(version === undefined ? {} : { claude_code_version: version }) };
 }
 
 function contentBlockStartText(index = 0) {
@@ -201,11 +202,11 @@ function taskNotification({ taskId, toolUseId, status = 'completed', summary = '
 }
 
 // Claude Code's answer to a control_request on its stdin. answer: success or
-// error.
-function controlResponse(requestId, answer = 'success') {
+// error. `said` is what a success tells besides, as an initialize's does.
+function controlResponse(requestId, answer = 'success', said) {
   return {
     type: 'control_response',
-    response: { subtype: answer, request_id: requestId, ...(answer === 'error' ? { error: 'stub error' } : {}) },
+    response: { subtype: answer, request_id: requestId, ...(answer === 'error' ? { error: 'stub error' } : {}), ...(said ? { response: said } : {}) },
   };
 }
 

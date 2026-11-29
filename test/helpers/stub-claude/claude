@@ -54,9 +54,14 @@
 //     "loadAgentFiles": false,       // read agent files as Claude Code does, and
 //                                    // refuse an --agent no file loads for
 //                                    // (see AGENT_NOT_LOADED below)
-//     "control": { "stop_task", "interrupt", "stopUntilFile" },
+//     "control": { "stop_task", "interrupt", "stopUntilFile", "initialize",
+//                  "initializeUntilFile" },
 //                                    // how the control lines on stdin are
 //                                    // answered (see CONTROL LINES below)
+//     "version": "2.1.246",          // the claude_code_version of every init
+//                                    // line; none when it isn't given
+//     "logStdin": true,              // log each line read from stdin to
+//                                    // `stub-stdin.jsonl` (cwd), as it was
 //     "refusalUntilFile": "..." }    // hold that refusal open until this file
 //                                    // exists, then exit as it would have
 // A rule may give "stderrChunks": [...] to write stderr in pieces: a crash
@@ -121,7 +126,9 @@
 // writes after its calls are answered, in place of the turn's own end, so a
 // "holdUntil" in it keeps the lead replying while its helpers run.
 // Such a rule may give "wakes": [...] to report its helpers as a Claude Code
-// that queues their reports does: see QUEUED REPORTS below.
+// that queues their reports does: see QUEUED REPORTS below. One that doesn't
+// may give "backgrounded": true, or { "<tool_use id>": true or false }, to say
+// on each task_started, or those, whether the helper is in the background.
 //
 // First matching rule wins; rules are re-read from disk on every message so
 // tests can rewrite the script mid-scenario. The stub also appends every
@@ -505,7 +512,7 @@ if (REFUSED_RESUME) {
   // `resumeRefusalUntilFile` holds all of it back until that file exists, so
   // a test can change the workspace while the resume is still undecided.
   whenFileExists(TOP.resumeRefusalUntilFile, () => {
-    if (TOP.refusalAfterInit) { writeOut(fx.toLines([fx.init(RESUME)])); initSent = true; }
+    if (TOP.refusalAfterInit) { writeOut(fx.toLines([fx.init(RESUME, TOP.version)])); initSent = true; }
     writePieces(pieces, finish);
   });
 }
@@ -590,9 +597,10 @@ function writeEvents(events, then) {
   });
 }
 
+const initLine = () => fx.init(SESSION_ID, scenarioTop().version);
 function buildEnvelopes(rule) {
   const events = [];
-  if (!initSent) { events.push(fx.init(SESSION_ID)); initSent = true; }
+  if (!initSent) { events.push(initLine()); initSent = true; }
   // Each command outside the sandbox the check above was asked about, with
   // its outcome: the call, then its result or Claude Code's refusal. Its ids
   // start at 1000, so they never meet a turn's own tool ids.
@@ -1053,8 +1061,9 @@ function startedHelper(rule, call) {
   const taskId = `task_${call.id}`;
   const background = input.run_in_background === true;
   const reported = !!rule.reports && Object.prototype.hasOwnProperty.call(rule.reports, call.id);
-  const run = rule.wakes ? { runId: `run_${call.id}`, background } : {};
-  const task = { taskId, toolUseId: call.id, over: false, run };
+  const told = rule.backgrounded === true || (rule.backgrounded || {})[call.id];
+  const run = rule.wakes ? { runId: `run_${call.id}`, background } : typeof told === 'boolean' ? { background: told } : {};
+  const task = { taskId, toolUseId: call.id, over: false, run, background: run.background === undefined ? background : run.background };
   TASKS.set(taskId, task);
   writeOut(JSON.stringify(fx.taskStarted({ taskId, toolUseId: call.id, description: input.description || '', subagentType: input.subagent_type, ...run })) + '\n');
   if (background && reported) writeOut(JSON.stringify(fx.leadToolResult(call.id, LAUNCHED)) + '\n');
@@ -1102,7 +1111,7 @@ function answerQueued() {
   const wake = queue.wakes[0];
   if (!wake || queue.reports.length < (wake.answers || 1)) {
     if (queue.reports.length || !queue.messages.length) return;
-    writeOut(JSON.stringify(fx.init(SESSION_ID)) + '\n');
+    writeOut(JSON.stringify(initLine()) + '\n');
     handleUserMessage(...queue.messages.shift());
     answerQueued();
     return;
@@ -1112,7 +1121,7 @@ function answerQueued() {
   const runs = queue.reports.splice(0, wake.answers || 1);
   const last = runs.pop();
   whenFileExists(wake.untilFile, () => {
-    writeOut(JSON.stringify(fx.init(SESSION_ID)) + '\n');
+    writeOut(JSON.stringify(initLine()) + '\n');
     for (const id of runs) writeOut(JSON.stringify(fx.result({ text: '', sessionId: SESSION_ID, extra: fx.wakeFields(id, 0) })) + '\n');
     writeEvents(buildEnvelopes({ turn: wake.turn, resultExtra: { ...fx.wakeFields(last), ...wake.resultExtra } }), turnOver);
   });
@@ -1150,14 +1159,39 @@ function toolError(id, said) {
 // `interrupt` that succeeds ends the turn waiting at a hold with its result,
 // none of what it held being written, and its helpers run on. An unknown task
 // is answered with an error.
+//
+// THE DECLARATION. "initialize" is answered the same way, once
+// `control.initializeUntilFile` exists when the scenario names one, and is kept
+// out of that log, which is of what Rundock asked to stop. A scenario that gives
+// it asks for a Claude Code that reads the declaration it carries
+// (`perTaskStopAffordance`): an `interrupt` then ends every helper of the turn,
+// but the ones in the background when a declaration was answered with success.
+// Each is reported killed, a foreground one's call answered first, and the
+// turn's result is an error (test/unit/stub-claude-declaration.test.js).
 const CONTROL_LOG = path.join(process.cwd(), 'stub-control.jsonl');
 const TASKS = new Map();
 const controlSeen = {};
+let declared = false;
+function answerInitialize(msg, control, answer) {
+  whenFileExists(control.initializeUntilFile, () => {
+    declared = answer === 'success' && msg.request.perTaskStopAffordance === true;
+    writeOut(JSON.stringify(fx.controlResponse(msg.request_id, answer, answer === 'success' ? { commands: [{ name: 'example', description: 'An example.' }] } : undefined)) + '\n');
+  });
+}
+function interruptHelpers() {
+  for (const task of TASKS.values()) {
+    if (task.over || (declared && task.background)) continue;
+    task.over = true;
+    if (!task.background) writeOut(JSON.stringify(fx.leadToolResult(task.toolUseId, 'The turn was interrupted.', true)) + '\n');
+    writeOut(JSON.stringify(fx.taskPatched(task.taskId, { status: 'killed' })) + '\n');
+    writeOut(JSON.stringify(fx.taskNotification({ taskId: task.taskId, toolUseId: task.toolUseId, status: 'stopped' })) + '\n');
+  }
+}
 function answerControl(msg) {
-  try {
-    fs.appendFileSync(CONTROL_LOG, JSON.stringify({ pid: process.pid, agent: AGENT, convo: process.env.RUNDOCK_CONVO_ID || null, ts: Date.now(), line: msg }) + '\n');
-  } catch (e) { /* logging is best-effort */ }
   const request = msg.request || {};
+  try {
+    if (request.subtype !== 'initialize') fs.appendFileSync(CONTROL_LOG, JSON.stringify({ pid: process.pid, agent: AGENT, convo: process.env.RUNDOCK_CONVO_ID || null, ts: Date.now(), line: msg }) + '\n');
+  } catch (e) { /* logging is best-effort */ }
   const control = scenarioTop().control || {};
   const said = [].concat(control[request.subtype] || 'success');
   const n = controlSeen[request.subtype] || 0;
@@ -1166,6 +1200,7 @@ function answerControl(msg) {
   let answer = said[Math.min(n, said.length - 1)];
   if (answer === 'success' && request.subtype === 'stop_task' && !task) answer = 'error';
   if (answer === 'none') return;
+  if (request.subtype === 'initialize') { answerInitialize(msg, control, answer); return; }
   writeOut(JSON.stringify(fx.controlResponse(msg.request_id, answer)) + '\n');
   if (answer !== 'success') return;
   if (request.subtype === 'stop_task') {
@@ -1180,7 +1215,8 @@ function answerControl(msg) {
     const turn = heldTurn;
     heldTurn = null;
     turn.over = true;
-    writeOut(JSON.stringify(fx.result({ text: '', sessionId: SESSION_ID })) + '\n');
+    if (control.initialize) interruptHelpers();
+    writeOut(JSON.stringify(fx.result({ text: '', isError: !!control.initialize, sessionId: SESSION_ID })) + '\n');
     turn.then();
   }
 }
@@ -1321,6 +1357,11 @@ if (rl) rl.on('line', (line) => {
   if (!line.trim()) return;
   let msg;
   try { msg = JSON.parse(line); } catch (e) { return; }
+  if (scenarioTop().logStdin) {
+    try {
+      fs.appendFileSync(path.join(process.cwd(), 'stub-stdin.jsonl'), JSON.stringify({ pid: process.pid, agent: AGENT, convo: process.env.RUNDOCK_CONVO_ID || null, line }) + '\n');
+    } catch (e) { /* logging is best-effort */ }
+  }
   if (msg.type === 'control_request') answerControl(msg);
   if (msg.type === 'user' && msg.message) {
     // A turn sent with images or PDFs is an array: its text is its text
