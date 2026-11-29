@@ -286,7 +286,7 @@ describe('a Notes-mode conversation', () => {
       await cards.stop();
       h.reapConvo(convoId);
     }
-    assert.strictEqual(listOf(h.readInvocations()[0].argv), NOTES_DISALLOWED_TOOLS, 'the conversation carried the Notes list');
+    assert.strictEqual(listOf(h.readInvocations()[0].argv), `${NOTES_DISALLOWED_TOOLS},SendMessage`, 'the conversation carried the Notes list, with SendMessage');
     const approved = cards.answered.map(m => m.request.input.command);
     assert.ok(approved.includes(commands[0]), 'deleting tool.py raised a card in the conversation, and it was approved');
     assert.ok(approved.includes(commands[3]), 'deleting gone.md raised a card, and it was approved');
@@ -371,7 +371,7 @@ describe('a routine whose workspace mode cannot be read', () => {
 });
 
 describe('one list', () => {
-  test('a routine and a conversation in Notes mode are handed the same value', async () => {
+  test('a routine and a conversation in Notes mode are handed the same list, a conversation\'s with SendMessage', async () => {
     const convoId = h.freshConvoId('notes-list');
     h.clearInvocations();
     h.writeScenario([{ match: { agent: 'lead-designer' }, turn: [{ text: 'answered.' }] }]);
@@ -381,7 +381,7 @@ describe('one list', () => {
     h.reapConvo(convoId);
 
     const routine = listOf((await runRoutine()).argv);
-    assert.strictEqual(routine, conversation);
+    assert.strictEqual(conversation, `${routine},SendMessage`, 'an agent in a conversation may not message its helpers; a routine runs its own');
     assert.strictEqual(routine, NOTES_DISALLOWED_TOOLS);
     assert.strictEqual(h.internal.DISALLOWED_TOOLS_KNOWLEDGE, NOTES_DISALLOWED_TOOLS);
   });

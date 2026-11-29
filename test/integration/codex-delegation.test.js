@@ -217,7 +217,8 @@ describe('delegation to a codex specialist', () => {
     h.reapConvo(convoId);
   });
 
-  test('off-roster codex target is soft-blocked: no Claude impersonation, corrective prompt names the runtime', async () => {
+  test('off-roster codex target is soft-blocked: no Claude impersonation, corrective prompt names the runtime', async (t) => {
+    h.helpersOff(t); // with helpers on, this call is refused through its hook and the caller's turn goes on
     // The observed live failure: a specialist names a codex agent outside its
     // direct reports. Pre-fix, Claude Code spawned a Claude subagent wearing
     // the codex agent's name, silently bypassing the user's runtime choice.

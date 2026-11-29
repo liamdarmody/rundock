@@ -240,7 +240,8 @@ describe('a marker in a turn that does not end with a result is not acted on', (
     }
   });
 
-  test('Doc\'s turn blocked for an off-roster Agent call changes nothing', async () => {
+  test('Doc\'s turn blocked for an off-roster Agent call changes nothing', async (t) => {
+    h.helpersOff(t); // with helpers on, this call is refused through its hook and the turn ends with its own result
     const convoId = h.freshConvoId('offroster');
     seed('offroster-target', 'Before');
     h.writeScenario([

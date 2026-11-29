@@ -81,6 +81,10 @@ describe('the workspace settings carry a PermissionRequest entry, and keep every
   });
 
   // The record is captured for a platform that starts the hook with sh.
+  // Nor did an earlier release write the Agent entry, which a lead's helpers
+  // need: each of these opens adds that one too, with the same hook.
+  const agentEntry = (settings) => ({ matcher: 'Agent', hooks: copy(settings.hooks.PreToolUse[0].hooks) });
+
   test('a workspace an earlier release left gains the entry, and every other key is unchanged', { skip: process.platform === 'win32' }, () => {
     const dir = workspace();
     const left = inWorkspace(RELEASE.leftByRelease, dir);
@@ -90,6 +94,7 @@ describe('the workspace settings carry a PermissionRequest entry, and keep every
     const settings = read(dir);
     assert.deepStrictEqual(settings.hooks.PermissionRequest, [entryFor(left)]);
     delete settings.hooks.PermissionRequest;
+    left.hooks.PreToolUse.push(agentEntry(left));
     assert.deepStrictEqual(settings, left);
   });
 
@@ -104,6 +109,7 @@ describe('the workspace settings carry a PermissionRequest entry, and keep every
     // A release after that one adds onFailure to its PreToolUse entries.
     const expected = copy(created);
     for (const e of expected.hooks.PreToolUse) for (const h of e.hooks) if (isOurs(h)) h.onFailure = scaffold.HOOK_ON_FAILURE;
+    expected.hooks.PreToolUse.push(agentEntry(expected));
     assert.deepStrictEqual(settings, expected);
   });
 

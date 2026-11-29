@@ -11,7 +11,7 @@
 // fake process, injects safeSend and appendTranscript, and reports what each
 // one received. It is the affordance the rest of the release kept discovering
 // it did not have.
-const { test, describe } = require('node:test');
+const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
@@ -211,6 +211,13 @@ describe('a delegation that reached nobody is recorded, not swallowed', () => {
     }
     return [];
   }
+
+  // Without helpers: with them on, each of these calls is a helper's, shown or
+  // refused as one, so none is a delegation that reached nobody.
+  const helpers = require(path.join(ROOT, 'lib', 'delegation', 'helpers.js'));
+  const on = helpers.HELPERS_ENABLED;
+  before(() => { helpers.HELPERS_ENABLED = false; });
+  after(() => { helpers.HELPERS_ENABLED = on; });
 
   // A successful delegation's effect is asserted where a delegate can actually
   // be spawned:

@@ -15,6 +15,11 @@
 // Driven here rather than in the engine harness because the effect of a
 // delegation is a delegate being started and a switch being sent, and that
 // needs a runtime to start.
+//
+// With helpers off. With them on, the first lead's call is a general helper's
+// that names a teammate, refused through its hook with the name to set the
+// agent to, so its own line says nothing that did not happen; and the second
+// lead's is a helper, shown in the conversation as one.
 const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
@@ -44,7 +49,8 @@ function readEvents() {
 }
 
 describe('a lead hands to its own report by naming them in the handoff line', () => {
-  test('the delegation happens, and the line travels with it', async () => {
+  test('the delegation happens, and the line travels with it', async (t) => {
+    h.helpersOff(t);
     // Wren leads Ana. Wren names Ana only in the description, exactly as the
     // reported call did, and the prompt is a brief that never says her name.
     const convoId = h.freshConvoId('target');
@@ -80,7 +86,8 @@ describe('a lead hands to its own report by naming them in the handoff line', ()
     h.reapConvo(convoId);
   });
 
-  test('a lead naming nobody on its roster delegates to nobody, and says so', async () => {
+  test('a lead naming nobody on its roster delegates to nobody, and says so', async (t) => {
+    h.helpersOff(t);
     // The other side of the same rule. Nothing matched, so nothing is
     // delegated, and the engine no longer lets that pass without a word.
     const convoId = h.freshConvoId('target-miss');

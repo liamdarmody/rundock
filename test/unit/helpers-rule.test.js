@@ -60,8 +60,8 @@ function refusal(input, opts) {
 }
 
 describe('the switch', () => {
-  test('HELPERS_ENABLED is exported and off', () => {
-    assert.strictEqual(helpers().HELPERS_ENABLED, false);
+  test('HELPERS_ENABLED is exported and on', () => {
+    assert.strictEqual(helpers().HELPERS_ENABLED, true);
   });
 
   // Nothing a caller can reach sets the switch: no environment variable, no
@@ -89,7 +89,7 @@ describe('the switch', () => {
         if (assigns || /process\.env|argv/.test(line)) writes.push(`${path.relative(root, file)}: ${line.trim()}`);
       });
     }
-    assert.deepStrictEqual(writes, [`${path.join('lib', 'delegation', 'helpers.js')}: HELPERS_ENABLED: false,`]);
+    assert.deepStrictEqual(writes, [`${path.join('lib', 'delegation', 'helpers.js')}: HELPERS_ENABLED: true,`]);
   });
 });
 

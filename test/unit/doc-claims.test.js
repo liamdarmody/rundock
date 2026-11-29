@@ -243,7 +243,8 @@ describe('ARCHITECTURE.md: what happens to a call when the permission hook fails
     const dir = useWorkspace({ claudeMd: '# x' });
     srv.scaffoldWorkspace(dir, { platform: 'darwin' });
     const settings = JSON.parse(fs.readFileSync(path.join(dir, '.claude', 'settings.local.json'), 'utf-8'));
-    assert.strictEqual(settings.hooks.PreToolUse.length, 4);
+    assert.deepStrictEqual(settings.hooks.PreToolUse.map((e) => e.matcher),
+      ['Bash', 'Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep', 'PowerShell', 'mcp__.*', 'Agent']);
     for (const e of settings.hooks.PreToolUse) assert.strictEqual(e.hooks[0].onFailure, quoted[1], `${e.matcher} carries it`);
     for (const event of ['PostToolUse', 'PostToolUseFailure']) {
       for (const e of settings.hooks[event]) assert.ok(!('onFailure' in e.hooks[0]), `${event} does not`);

@@ -27,7 +27,7 @@ const { spawnSync } = require('node:child_process');
 const scaffold = require('../../lib/workspace/scaffold.js');
 const { makeTempDir } = require('../helpers/workspace.js');
 
-const PRE_MATCHERS = ['Bash', 'Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep', 'PowerShell', 'mcp__.*'];
+const PRE_MATCHERS = ['Bash', 'Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep', 'PowerShell', 'mcp__.*', 'Agent'];
 const POST_MATCHER = 'Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|mcp__.*';
 
 let prevDeps;
@@ -48,11 +48,13 @@ const open = (dir, platform = 'darwin') => scaffold.scaffoldWorkspace(dir, { pla
 const isOurs = (h) => !!h && typeof h.command === 'string' && h.command.includes('permission-hook');
 const ourPre = (settings) => settings.hooks.PreToolUse.filter((e) => (e.hooks || []).some(isOurs));
 
-// What a release before this one wrote: this release's file with no onFailure
-// on any entry. The record below shows that this is exactly what the v0.15.7
+// What a release before this one wrote: this release's file with no Agent
+// entry, which only a lead that can start helpers needs, and no onFailure on
+// any other. The record below shows that this is exactly what the v0.15.7
 // release's own code writes in a new workspace.
 function asAnEarlierReleaseWroteIt(dir) {
   const settings = read(dir);
+  settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter((e) => e.matcher !== 'Agent');
   for (const e of settings.hooks.PreToolUse) for (const h of e.hooks) delete h.onFailure;
   save(dir, settings);
   return settings;
@@ -142,7 +144,7 @@ describe('every PreToolUse entry Rundock writes carries onFailure: "block"', () 
       const dir = workspace();
       open(dir, platform);
       const pre = read(dir).hooks.PreToolUse;
-      assert.deepStrictEqual(pre.map((e) => e.matcher), PRE_MATCHERS, `${platform}: the four entries`);
+      assert.deepStrictEqual(pre.map((e) => e.matcher), PRE_MATCHERS, `${platform}: the five entries`);
       for (const e of pre) {
         assert.strictEqual(e.hooks.length, 1, `${platform} ${e.matcher}: one hook`);
         assert.strictEqual(e.hooks[0].onFailure, 'block', `${platform} ${e.matcher}: exactly "block"`);
@@ -293,9 +295,11 @@ describe('the five sequences', () => {
     save(dir, left);
     open(dir, RELEASE.platform);
     const after = read(dir);
-    assert.deepStrictEqual(ourPre(after).map((e) => e.hooks[0].onFailure), ['block', 'block', 'block', 'block'], 'every Rundock entry has it');
+    assert.deepStrictEqual(ourPre(after).map((e) => e.hooks[0].onFailure), ['block', 'block', 'block', 'block', 'block'], 'every Rundock entry has it');
     const expected = JSON.parse(JSON.stringify(left));
     for (const e of ourPre(expected)) for (const h of e.hooks) if (isOurs(h)) h.onFailure = 'block';
+    // Nor was there an Agent entry then: the open adds it, with the same hook.
+    expected.hooks.PreToolUse.push({ matcher: 'Agent', hooks: JSON.parse(JSON.stringify(ourPre(expected)[0].hooks)) });
     // The record was captured before the PermissionRequest entry existed, so
     // the open adds it, with the same hook as the PostToolUse entry
     // (test/unit/scaffold-permission-request.test.js).
@@ -321,7 +325,7 @@ describe('the five sequences', () => {
     assert.strictEqual(bytes(dir), first);
   });
 
-  test('the most common next step: a workspace from an earlier release gets the field on every entry, and nothing else changes', () => {
+  test('the most common next step: a workspace from an earlier release gets the field on every entry and the entry it lacks, and nothing else changes', () => {
     const dir = workspace();
     const folder = makeTempDir('hook-on-failure-folder-');
     fs.writeFileSync(path.join(dir, '.rundock', 'state.json'), JSON.stringify({ workingFolders: [folder] }));
@@ -339,9 +343,11 @@ describe('the five sequences', () => {
 
     open(dir);
     const after = read(dir);
-    assert.strictEqual(ourPre(after).length, 4);
+    assert.strictEqual(ourPre(after).length, 5);
     for (const e of ourPre(after)) assert.strictEqual(e.hooks[0].onFailure, 'block', `${e.matcher} gets the field`);
     for (const e of ourPre(after)) delete e.hooks[0].onFailure;
+    // The one entry an earlier release never wrote is added, after the rest.
+    earlier.hooks.PreToolUse.push({ matcher: 'Agent', hooks: JSON.parse(JSON.stringify(ourPre(earlier)[0].hooks)) });
     assert.deepStrictEqual(after, earlier, 'and with the field taken out again, the file is the earlier release\'s, key for key');
   });
 
@@ -422,7 +428,7 @@ describe('the five sequences', () => {
       open(dir);
       assert.ok(fs.lstatSync(settingsPath(dir)).isSymbolicLink(), 'still a link');
       const values = JSON.parse(fs.readFileSync(elsewhere, 'utf-8')).hooks.PreToolUse.map((e) => e.hooks[0].onFailure);
-      assert.deepStrictEqual(values, ['block', 'block', 'block', 'block'], 'the file it names was written');
+      assert.deepStrictEqual(values, ['block', 'block', 'block', 'block', 'block'], 'the file it names was written');
       assert.strictEqual(fs.statSync(elsewhere).mode & 0o777, 0o600, 'with its permissions as they were');
       assert.deepStrictEqual(fs.readdirSync(path.dirname(elsewhere)), ['settings.json'], 'and nothing left beside it');
     });

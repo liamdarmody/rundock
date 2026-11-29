@@ -369,7 +369,8 @@ describe('each turn the server writes for an agent of its own accord', () => {
   const routing = (out, pending) => `[SYSTEM: routing-request] content-lead returned because the request was outside their scope. Here is what they said:\n\n--- content-lead ---\n${out}\n---\n\nThe user's latest request was: "${pending}". Respond with full awareness of what content-lead delivered. Do not re-delegate work already done. Route to the right specialist using the Agent tool.`;
   const routeOn = (who, pending) => `[SYSTEM: ${who} just returned because the user asked for something outside their scope. The user's pending request is: "${pending}"\n\nRoute this request now. Delegate to the right specialist if one fits, or handle it yourself. Do not summarise what the previous specialist did. Do not ask the user to repeat themselves. Respond to their request.]`;
 
-  test('a blocked handoff\'s notice is sent as text alone, and a deleted file\'s line in it as not available', async () => {
+  test('a blocked handoff\'s notice is sent as text alone, and a deleted file\'s line in it as not available', async (t) => {
+    h.helpersOff(t); // with helpers on, these calls are refused through their hooks and no notice is sent
     const agentAt = path.join(h.workspaceDir, '.claude', 'agents', 'gone-designer.md');
     for (const half of ['T', 'G']) {
       const id = h.freshConvoId(`turn-block-${half}`);

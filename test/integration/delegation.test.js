@@ -178,7 +178,8 @@ describe('Agent-tool interception', () => {
     h.reapConvo(convoId);
   });
 
-  test('off-roster Agent tool target is soft-blocked: no impersonation, caller resumed with a corrective message', async () => {
+  test('off-roster Agent tool target is soft-blocked: no impersonation, caller resumed with a corrective message', async (ctx) => {
+    h.helpersOff(ctx); // with helpers on, this call is refused through its hook and the caller's turn goes on
     // The impersonation gap: Wren (content-lead) explicitly names Des
     // (lead-designer), who reports to chief-of-staff, not to Wren. Pre-fix
     // this fell through to Claude Code, which spawned a generic subagent
@@ -967,7 +968,8 @@ describe('handback payload integrity', () => {
     }
   });
 
-  test('a turn emitting two Agent calls does not silently discard the second target', async () => {
+  test('a turn emitting two Agent calls does not silently discard the second target', async (ctx) => {
+    h.helpersOff(ctx); // with helpers on, two calls in one message are two helpers and neither is discarded
     const convoId = h.freshConvoId('handback-multitarget');
     h.clearInvocations();
 
