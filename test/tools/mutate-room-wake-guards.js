@@ -6,9 +6,9 @@
 // A background helper's end owes the lead a turn, and while any is owed a
 // result ends a turn and not the request. A wake's result clears the turn it
 // names and every one owed before it, and one that answers nothing is never
-// shown. A message the person sends is ended by its own result. A turn that
-// never comes holds nothing open for good, and one that does is never cut
-// short. Each of those can be lost with most tests still green, which is why
+// shown. A message the person sends is ended by the result that names it. A
+// turn that never comes holds nothing open for good, and one that does is never
+// cut short. Each of those can be lost with most tests still green, which is why
 // each is broken on purpose here and a test must go red for it.
 //
 // A guard whose mutation turns nothing red is reported as a FAILURE rather
@@ -61,11 +61,11 @@ function only(target, testName) {
 const MUTATIONS = [
   // ===== A RESULT WITH A TURN OWED DOESN'T END THE REQUEST =====
   [OWED, 'a wake\'s result ends the request, whatever else is owed',
-    '  return !!run && (helping(convoId) || run.owed.length > 0 || run.asked);\n',
-    '  return !!run && (helping(convoId) || run.asked);\n'],
+    '  return !!run && (helping(convoId) || run.owed.length > 0 || messageWaits(run));\n',
+    '  return !!run && (helping(convoId) || messageWaits(run));\n'],
   [only(THROUGH, 'one that ends inside the wake for another'), 'a wake\'s result ends the request, whatever else is owed, through the server',
-    '  return !!run && (helping(convoId) || run.owed.length > 0 || run.asked);\n',
-    '  return !!run && (helping(convoId) || run.asked);\n'],
+    '  return !!run && (helping(convoId) || run.owed.length > 0 || messageWaits(run));\n',
+    '  return !!run && (helping(convoId) || messageWaits(run));\n'],
   [OWED, 'a foreground helper owes a turn',
     '  if (runId && backgrounded && !run.interrupted) run.owed.push(runId);\n',
     '  if (runId && !run.interrupted) run.owed.push(runId);\n'],
@@ -81,14 +81,20 @@ const MUTATIONS = [
     'wake ? run.owed.indexOf(parsed.origin.runId) + 1\n',
     'wake ? Math.max(1, run.owed.indexOf(parsed.origin.runId) + 1)\n'],
   [OWED, 'a wake with no origin clears nothing',
-    'run.resultHeld && !run.asked ? run.owed.length : 0;',
+    'run.resultHeld && !waiting.size ? run.owed.length : 0;',
     '0;'],
+  [OWED, 'a message\'s own result clears the turn owed too',
+    'run.resultHeld && !waiting.size ?',
+    'run.resultHeld ?'],
   [OWED, 'a turn begun some other way clears what is owed',
     '    : !parsed.origin && run.resultHeld',
     '    : run.resultHeld'],
   [OWED, 'a wake\'s result that comes again is read as another',
-    '  const again = wake && !cleared && read.has(parsed.origin.runId) && !entry.responseText;\n',
+    '  const again = wake && !cleared && !answered && read.has(parsed.origin.runId) && !entry.responseText;\n',
     '  const again = false;\n'],
+  [OWED, 'a wake\'s result that comes again is dropped with the message it answers',
+    '  const again = wake && !cleared && !answered && ',
+    '  const again = wake && !cleared && '],
 
   // ===== A RESULT THAT ANSWERS NOTHING ADDS NOTHING =====
   [OWED, 'an empty wake\'s result is forwarded',
@@ -98,13 +104,40 @@ const MUTATIONS = [
     '          if (helpers.heldRequestOver(convoId)) endRequest(entry, convoId);\n          else ',
     '          '],
 
-  // ===== THE PERSON'S MESSAGE IS ENDED BY ITS OWN RESULT =====
-  [OWED, 'the person\'s message is ended by a wake\'s result',
-    '  if (run && !wake) run.asked = false;\n',
-    '  if (run) run.asked = false;\n'],
-  [only(SERVER, 'a message sent as the last helper ends'), 'the server writes the person\'s message without saying so',
-    '            helpers.messageWritten(convoId);\n',
+  // ===== THE PERSON'S MESSAGE IS ENDED BY THE RESULT THAT ANSWERS IT =====
+  [OWED, 'the person\'s message is ended by a wake\'s result that doesn\'t name it',
+    '  if (!named.length && !wake) waiting.clear();\n',
+    '  if (!named.length) waiting.clear();\n'],
+  [OWED, 'a message is ended by a result that names another',
+    '  if (!named.length && !wake) waiting.clear();\n',
+    '  if (!wake) waiting.clear();\n'],
+  [OWED, 'a message is kept waiting after a result that names it',
+    '  const answered = named.filter((id) => waiting.delete(id)).length > 0;\n',
+    '  const answered = named.filter((id) => waiting.has(id)).length > 0;\n'],
+  [only(THROUGH, 'a message answered inside a wake\'s turn'), 'a message is kept waiting after the wake\'s result that names it, through the server',
+    '  const answered = named.filter((id) => waiting.delete(id)).length > 0;\n',
+    '  const answered = !wake && named.filter((id) => waiting.delete(id)).length > 0;\n'],
+  [OWED, 'a message is kept waiting after a result that names none and is no wake\'s',
+    '  if (!named.length && !wake) waiting.clear();\n',
     ''],
+  [OWED, 'only the first message a result names is read',
+    '[parsed.user_message_uuids, parsed.user_message_uuid].flat()',
+    '[parsed.user_message_uuid].flat()'],
+  [OWED, 'only a result\'s list of messages is read',
+    '[parsed.user_message_uuids, parsed.user_message_uuid].flat()',
+    '[parsed.user_message_uuids].flat()'],
+  [OWED, 'a message waits whichever process it was written to',
+    'const waitingFor = (proc) => unanswered.get(proc) || new Set();\n',
+    'const waitingFor = () => (unanswered.all = unanswered.all || new Set());\n'],
+  [OWED, 'a message holds the request for a helper that never ran',
+    ' && [...run.rows.values()].some((row) => !keptOf(row).neverRan);\n',
+    ';\n'],
+  [only(SERVER, 'a message sent as the last helper ends'), 'a follow-up is written with no id',
+    "{ type: 'user', ...helpers.messageWritten(convoId, existing.process), message",
+    "{ type: 'user', message"],
+  [only(SERVER, 'each message the person sends carries an id of its own, the first and a follow-up'), 'the first message is written with no id',
+    "{ type: 'user', ...helpers.messageWritten(convoId, proc), message",
+    "{ type: 'user', message"],
   [LINES, 'the page is not told of a wake that comes before the person\'s message',
     '  if (own || helpers.owesTurn(convoId)) {\n',
     '  if (own) {\n'],
@@ -126,11 +159,11 @@ const MUTATIONS = [
     '  changed(convoId);\n  waitForWake(convoId);\n',
     '  changed(convoId);\n'],
   [OWED, 'the wait runs while a message of the person\'s waits',
-    ' && run.owed.length > 0 && !run.asked && !helping(convoId);',
+    ' && run.owed.length > 0 && !messageWaits(run) && !helping(convoId);',
     ' && run.owed.length > 0 && !helping(convoId);'],
   [OWED, 'the wait runs while a helper does',
-    ' && run.owed.length > 0 && !run.asked && !helping(convoId);',
-    ' && run.owed.length > 0 && !run.asked;'],
+    ' && run.owed.length > 0 && !messageWaits(run) && !helping(convoId);',
+    ' && run.owed.length > 0 && !messageWaits(run);'],
   [OWED, 'the wait keeps the process alive',
     '  if (run.wait && run.wait.unref) run.wait.unref();\n',
     ''],

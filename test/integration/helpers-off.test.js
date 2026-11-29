@@ -309,6 +309,25 @@ test('with helpers off, the result of a turn that answers queued reports, an emp
   assert.strictEqual(entryOf(waiting), undefined, 'and reaped while its turns are still to come, as it always was');
 });
 
+// By design this passes before a message was given an id too. Its sibling in
+// helpers-wake.test.js, "each message the person sends carries an id of its
+// own, the first and a follow-up", sends the same two with the switch on and
+// fails there.
+test('with helpers off, no line written for the person carries an id, and no result names one', async () => {
+  const convo = open('off-ids');
+  const texts = ['off ids the first message', 'off ids a follow-up'];
+  h.writeScenario([{ match: { agent: 'wren', promptIncludes: 'off ids' }, turn: [{ text: 'Hello.' }] }], { namesMessages: true });
+  const since = client.messages.length;
+  for (const [i, text] of texts.entries()) {
+    say(convo, text);
+    assert.ok(await h.waitUntil(() => doneCount(convo, since) === i + 1, { timeout: 15000 }), `message ${i + 1} was answered`);
+  }
+  assert.deepStrictEqual(h.readPrompts().filter((p) => p.prompt.includes('off ids')).map((p) => p.line),
+    texts.map((content) => JSON.stringify({ type: 'user', message: { role: 'user', content } })), 'each line is as it always was');
+  const page = client.messages.slice(since).filter((m) => m._conversationId === convo);
+  assert.deepStrictEqual(page.filter((m) => m.type === 'command_lifecycle' || 'user_message_uuid' in m || 'user_message_uuids' in m), []);
+});
+
 // By design this passes before helpers existed too. Its sibling in
 // helpers-stream.test.js, "with helpers on, every conversation spawn carries
 // the depth limit and refuses SendMessage", fails without helpers.

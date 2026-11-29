@@ -110,9 +110,11 @@ const foreground = (id) => started(id, { background: false, runId: `run_${id}` }
 const ended = (id, status = 'completed') => [fx.taskPatched(`task_${id}`, { status }), fx.taskNotification({ taskId: `task_${id}`, toolUseId: id, status: status === 'killed' ? 'stopped' : status, summary: 'Found it.' })];
 const words = (text) => [fx.contentBlockStartText(), fx.textDelta(text), fx.contentBlockStop(), fx.messageDelta(), fx.messageStop()];
 const turn = (text) => [...words(text), fx.result({ text })];
-const wakeResult = (id, text) => fx.result({ text, extra: fx.wakeFields(`run_${id}`) });
+const wakeResult = (id, text, ...names) => fx.result({ text, extra: { ...fx.wakeFields(`run_${id}`), ...fx.answeredFields(names) } });
 const wake = (id, text) => [fx.init('s1'), ...words(text), wakeResult(id, text)];
-const empty = (id) => fx.result({ text: '', extra: fx.wakeFields(`run_${id}`, 0) });
+const empty = (id, ...names) => fx.result({ text: '', extra: { ...fx.wakeFields(`run_${id}`, 0), ...fx.answeredFields(names) } });
+// A message's own turn, ended by a result that names every message it answered.
+const answer = (text, ...names) => [...words(text), fx.result({ text, extra: fx.answeredFields(names) })];
 
 const INTERVAL = 25000;
 const HELD = [false, false];
@@ -263,12 +265,16 @@ test('a result that answers nothing, in a conversation with nothing held, is sti
   assert.deepStrictEqual([lead.seen(), lead.parked()], [['result Hello.', 'done'], OVER]);
 });
 
-// What the server does as it writes the person's message to a live lead. A
-// module with no such name is read as it was, so a test of it fails on what
-// the lead does next, never on a call that throws.
+// ---------------------------------------------------------------------------
+// The person's message is ended by the result that answers it
+// ---------------------------------------------------------------------------
+
+// What the server does as it writes the person's message to a live lead, and
+// the id it writes it with. A module with no such name is read as it was, so a
+// test of it fails on what the lead does next, never on a call that throws.
 function message(lead) {
   Object.assign(lead.entry, { responseText: '', resultSent: false, idle: false, idleSince: null, toolCalls: [], turnStartTime: Date.now() });
-  if (helpers.messageWritten) helpers.messageWritten(lead.convo);
+  return ((helpers.messageWritten && helpers.messageWritten(lead.convo, lead.entry.process)) || {}).uuid;
 }
 
 test('a message written while a turn is owed is ended by its own result, not by the wake\'s before it', (t) => {
@@ -276,46 +282,183 @@ test('a message written while a turn is owed is ended by its own result, not by 
   const acted = [];
   lead.emit(started('a'), ended('a'), turn('Started.'));
   helpers.holdWhileHelping(lead.convo, () => acted.push('return'));
-  message(lead);
+  const id = message(lead);
   lead.emit(wake('a', 'It is back.'));
-  assert.deepStrictEqual([lead.dones(), lead.parked(), acted], [0, HELD, []], 'the wake\'s result ends nothing');
+  assert.deepStrictEqual([lead.dones(), lead.parked(), acted], [0, HELD, []], 'the wake\'s result names no message, and ends nothing');
   assert.strictEqual(helpers.activeRow(lead.convo, { idle: true }, lead.entry).idle, false);
   lead.emit(fx.init('s1'), words('Here it is.'));
   assert.deepStrictEqual(lead.parked(), HELD, 'nor while it is answered');
-  lead.emit(fx.result({ text: 'Here it is.' }));
-  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result It is back.', 'helpers_wake', 'init', 'result Here it is.', 'done'], 'the page is told before each turn\'s first line');
+  lead.emit(fx.result({ text: 'Here it is.', extra: fx.answeredFields([id]) }));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result It is back.', 'helpers_wake', 'init', 'result Here it is.', 'done'], 'the page is told of each turn');
   assert.deepStrictEqual([lead.parked(), acted], [OVER, ['return']]);
+});
+
+test('a message answered inside a wake\'s turn is ended by the wake\'s result', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'), fx.init('s1'), words('It is back.'));
+  const id = message(lead);
+  lead.emit(words('Here it is.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.emit(wakeResult('a', 'It is back.', id));
+  assert.deepStrictEqual([lead.seen(), lead.parked()], [[...AFTER_HELD, 'result It is back.', 'done'], OVER]);
 });
 
 test('a message written while a helper runs waits through the wakes before its own result', (t) => {
   const lead = wiredLead(t);
   lead.emit(started('a'), started('b'), turn('Started.'));
-  message(lead);
+  const id = message(lead);
   lead.emit(ended('a'), ended('b'), wake('a', 'One is back.'), wake('b', 'Both are back.'));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
-  lead.emit(turn('Here it is.'));
+  lead.emit(answer('Here it is.', id));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
 });
 
 test('a message answered while a helper still runs leaves the request open for the helper', (t) => {
   const lead = wiredLead(t);
   lead.emit(started('a'), turn('Started.'));
-  message(lead);
-  lead.emit(words('Here it'), ended('a'), words(' is.'), fx.result({ text: 'Here it is.' }));
+  const id = message(lead);
+  lead.emit(words('Here it'), ended('a'), words(' is.'), fx.result({ text: 'Here it is.', extra: fx.answeredFields([id]) }));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'a turn is owed for the one that ended while it was answered');
   lead.emit(wake('a', 'It is back.'));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
 });
 
-// By design this passes before a turn could be owed too. Its sibling, "a
-// message written while a helper runs waits through the wakes before its own
-// result", shares its setup and fails there.
-test('a message written with no helper running and no turn owed is ended by the first result', (t) => {
+test('a result that names one message and not another leaves the other waiting', (t) => {
   const lead = wiredLead(t);
-  lead.emit(turn('Hello.'));
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  const first = message(lead);
+  const second = message(lead);
+  lead.emit(wakeResult('a', 'It is back.', second));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'a wake\'s that names the second');
+  lead.emit(answer('Something else.', 'an-id-nobody-wrote'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'and one that names a message Rundock did not write');
+  lead.emit(answer('Here it is.', first));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+for (const [name, fields] of [
+  ['in the list of every one it answered', (id, other) => ({ user_message_uuids: [other, id] })],
+  ['as the first one it answered', (id) => ({ user_message_uuid: id })],
+]) {
+  test(`a message is answered by a result that names it ${name}`, (t) => {
+    const lead = wiredLead(t);
+    lead.emit(started('a'), ended('a'), turn('Started.'));
+    const id = message(lead);
+    lead.emit(wake('a', 'It is back.'));
+    assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+    lead.emit(words('Here it is.'), fx.result({ text: 'Here it is.', extra: fields(id, 'another') }));
+    assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+  });
+}
+
+test('two messages answered by one result are both ended by it', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  const ids = [message(lead), message(lead)];
+  assert.notStrictEqual(ids[0], ids[1], 'each has an id of its own');
+  lead.emit(wake('a', 'It is back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.emit(answer('Here they are.', ...ids));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+test('a result that names no message, and is no wake\'s, ends every message that waits', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
   message(lead);
-  lead.emit(turn('Here it is.'));
+  message(lead);
+  lead.emit(wake('a', 'It is back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.emit(turn('Here they are.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+test('a result that names a message, or comes while one waits, clears no turn that is owed', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  const id = message(lead);
+  lead.emit(answer('Here it is.', id));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'its wake is still to come');
+  message(lead);
+  lead.emit(turn('Here it is again.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'and still, after one that names none');
+  lead.emit(wake('a', 'It is back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+test('a message written in the opening turn, before any helper has run, holds the request once one has', (t) => {
+  const lead = wiredLead(t);
+  const first = message(lead);
+  lead.emit(words('Starting one.'));
+  const second = message(lead);
+  lead.emit(started('a'), ended('a'), fx.result({ text: 'Started.', extra: fx.answeredFields([first]) }));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.emit(wake('a', 'It is back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'the second message still waits');
+  lead.emit(answer('Here it is.', second));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+// By design this passes before a message could wait too. Its sibling, "a
+// message written in the opening turn, before any helper has run, holds the
+// request once one has", shares its setup and fails there.
+test('a message that waits holds nothing in a conversation with no helpers', (t) => {
+  const lead = wiredLead(t);
+  const first = message(lead);
+  lead.emit(words('Hello.'));
+  const second = message(lead);
+  lead.emit(fx.result({ text: 'Hello.', extra: fx.answeredFields([first]) }));
+  assert.deepStrictEqual([lead.seen(), lead.parked()], [['result Hello.', 'done'], OVER], 'its first result ends it, as it always did');
+  lead.emit(answer('Here it is.', second));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [2, OVER]);
+});
+
+test('a message holds nothing for a helper that never ran, and does for the next one that has', async (t) => {
+  const lead = wiredLead(t);
+  const { placeMessage, answerAgentRequest, stopHelper } = helpers;
+  assert.strictEqual(placeMessage(lead.convo, lead.entry, [{ id: 'never', input: { subagent_type: 'Explore', description: 'Look', prompt: 'Look.' } }]).kind, 'helpers');
+  assert.strictEqual((await answerAgentRequest({ convoId: lead.convo, askedBy: 'wren', data: { tool_use_id: 'never' } })).allow, true);
+  stopHelper(lead.convo, 'never', lead.entry);
+  message(lead);
+  lead.emit(fx.leadToolResult('never', 'Refused.', true));
+  assert.deepStrictEqual(helpers.helperRows(lead.convo).map((r) => [r.toolUseId, r.state]), [['never', 'killed']], 'its row is kept, stopped');
+  lead.emit(answer('Hello.', 'an-id-nobody-wrote'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER], 'none has run');
+  lead.emit(foreground('a'), ended('a'), answer('Hello again.', 'an-id-nobody-wrote'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, HELD], 'one has');
+});
+
+test('a message waits for the process it was written to, and for no other', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  message(lead);
+  lead.emit(wake('a', 'It is back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.entry.process.emit('close', 0);
+  lead.start();
+  lead.emit(started('b'), ended('b'), answer('Started again.', 'an-id-nobody-wrote'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'a turn is owed');
+  lead.emit(wake('b', 'It is back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER], 'and what the closed lead was sent went with it');
+  lead.emit(started('c'), ended('c'), answer('Started.', 'an-id-nobody-wrote'));
+  message(lead);
+  lead.start();
+  lead.emit(foreground('d'), ended('d'), answer('Three.', 'an-id-nobody-wrote'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [2, OVER], 'as did what the replaced one was');
+});
+
+test('with helpers off, a message is given no id', () => {
+  assert.strictEqual(typeof helpers.messageWritten, 'function');
+  const proc = fakeProcess();
+  helpers.HELPERS_ENABLED = false;
+  try {
+    assert.deepStrictEqual(helpers.messageWritten('1765000000000', proc), {});
+  } finally {
+    helpers.HELPERS_ENABLED = true;
+  }
+  const { uuid, ...more } = helpers.messageWritten('1765000000000', proc) || {};
+  assert.match(String(uuid), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'and on, one of its own');
+  assert.deepStrictEqual(more, {}, 'and nothing more');
 });
 
 test('a wake result that comes twice', (t) => {
@@ -325,10 +468,12 @@ test('a wake result that comes twice', (t) => {
   lead.emit(wake('b', 'Both are back.'), wakeResult('b', 'Both are back.'));
   assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result One is back.', 'helpers_wake', 'init', 'result Both are back.', 'done'], 'and ends nothing twice');
   assert.deepStrictEqual(lead.parked(), OVER);
-  Object.assign(lead.entry, { idle: false, resultSent: false, toolCalls: [] });
+  const id = message(lead);
   lead.emit(wakeResult('b', 'Both are back.'));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [1, HELD], 'nor the person\'s next request');
   assert.deepStrictEqual(lead.stored(), ['Started.', 'One is back.', 'Both are back.']);
+  lead.emit(wakeResult('b', 'Both are back.', id));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [2, OVER], 'one that answers a message says something new');
 });
 
 test('a lead that closes, and one that another process replaces, owe nothing more', (t) => {
@@ -441,10 +586,10 @@ test('a message that waits stops the wait, which begins anew once it has its own
   const lead = wiredLead(t);
   lead.emit(started('a'), ended('a'), turn('Started.'));
   t.mock.timers.tick(WAIT - 1);
-  message(lead);
+  const id = message(lead);
   t.mock.timers.tick(WAIT * 10);
   assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'the message is still to be answered');
-  lead.emit(turn('Here it is.'));
+  lead.emit(answer('Here it is.', id));
   t.mock.timers.tick(WAIT - 1);
   assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'and then the turn is still owed');
   t.mock.timers.tick(1);
