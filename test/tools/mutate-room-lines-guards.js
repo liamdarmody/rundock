@@ -7,7 +7,8 @@
 // of its runtime's error; one the person stopped never is. A lead that ends
 // with helpers running is one line naming them all, and none when the person
 // stopped everyone. A file two of a batch's rows wrote is named once, with
-// what isn't checked, drawn as text and told to no agent. And each lead's
+// what isn't checked, drawn as text and told to no agent. A line an agent
+// prints to look like one of these is neither drawn nor stored. And each lead's
 // prompt says only what is true for it, and only while helpers are on. Each of
 // those can be lost with most tests still green, which is why each is broken
 // on purpose here and a test must go red for it.
@@ -46,6 +47,11 @@ const PROMPT = { src: at('lib', 'agents', 'prompt.js'), suite: 'test/unit/room-p
 // The server end to end, against the stub Claude and the stub Codex.
 const LINES = { src: BATCH.src, suite: 'test/integration/helpers-lines.test.js' };
 const CODEX = { src: RECORD.src, suite: 'test/integration/codex-helpers.test.js' };
+const HANDED = { src: at('lib', 'runtime', 'codex-glue.js'), suite: CODEX.suite };
+// The two paths that pass on what a lead prints: its stream, and what it left
+// unfinished as it ended.
+const STREAM = { src: at('lib', 'delegation', 'engine.js'), suite: LINES.suite };
+const ENDED = { src: at('server.js'), suite: LINES.suite };
 
 // ONE NAMED TEST, FOR A ROW WHOSE SUITE STARTS A SERVER. The integration
 // suites start a server and agents for every test, so a row that ran all of
@@ -75,6 +81,9 @@ const MUTATIONS = [
   [RECORD, 'a Codex helper\'s error is dropped',
     '      rec.error = said || rec.error;\n      rec.durationMs = ',
     '      rec.durationMs = '],
+  [BATCH, 'a Codex helper that failed before its lead recorded it has no line',
+    '    codexLine(convoId, rows.get(rec.threadId), rec);\n',
+    ''],
 
   // ===== A LEAD THAT ENDS WITH HELPERS RUNNING =====
   [only(LINES, 'the lead\'s end folds and is stored'), 'a lead\'s close gives one line per helper',
@@ -86,6 +95,10 @@ const MUTATIONS = [
   [only(CODEX, 'app-server close names them once'), 'a Codex app-server close gives a line per helper',
     "      Object.assign(rec, { state: 'failed', withLead: true });",
     "      Object.assign(rec, { state: 'failed' });"],
+  [only(HANDED, "a Codex lead brought in by a handoff whose turn ends completed names the helpers it ended, in one line after the batch's record"),
+    'a handed-over Codex lead\'s turn end is passed on with no status',
+    "      if (entry._turnEndResolve) entry._turnEndResolve(ev.status);\n      if (ev.status === 'completed' && !entry.cancelled) {",
+    "      if (entry._turnEndResolve) entry._turnEndResolve();\n      if (ev.status === 'completed' && !entry.cancelled) {"],
 
   // ===== A FILE TWO HELPERS WROTE =====
   [FILES, 'one helper\'s two writes of a file are counted as an overlap',
@@ -97,12 +110,35 @@ const MUTATIONS = [
   [BATCH, 'a batch Stop all ended has its overlap named',
     "    const text = rows.some((r) => keptOf(r).stopAll) ? '' : overlapLineText(",
     '    const text = overlapLineText('],
+  [RECORD, 'the paths a Codex helper changed before its lead recorded it are not kept',
+    '      if (early.length) this._noteFiles(this._infoOf(params.threadId).files, early);\n',
+    ''],
+  [RECORD, 'the paths a Codex helper changed before its lead recorded it are not carried into its record',
+    'files: new Map(info.files),',
+    'files: new Map(),'],
+  [RECORD, 'the paths a Codex helper changed before its lead recorded it are dropped at its thread\'s next turn',
+    '{ turnId, ended: null, error: null, durationMs: null });',
+    '{ turnId, ended: null, error: null, durationMs: null, files: new Map() });'],
   [DELTA, 'the overlap line is told to an agent that missed it',
     "      && t.type !== 'overlap' && !forPerson(t)",
     '      && !forPerson(t)'],
   [PAGE, 'the overlap\'s path is set as markup',
     'el.className = cls; el.textContent = words;',
     'el.className = cls; el.innerHTML = words;'],
+
+  // ===== A LINE AN AGENT PRINTS TO LOOK LIKE ONE OF THESE =====
+  [only(STREAM, "a line the lead or a helper prints to look like Rundock's is drawn and stored nowhere, beside Rundock's own, which are"),
+    'a line a lead prints is passed on with no process id',
+    '        parsed._processId = entry.processId;\n',
+    ''],
+  [only(STREAM, "a line the lead or a helper prints to look like Rundock's is drawn and stored nowhere, beside Rundock's own, which are"),
+    'a line a lead prints is passed on with the process id it gave itself',
+    '        parsed._processId = entry.processId;\n',
+    "        if (!('_processId' in parsed)) parsed._processId = entry.processId;\n"],
+  [only(ENDED, 'a room_overlap line the lead leaves unfinished as it ends, with no process id, is drawn and stored nowhere, beside the line for its end, which is'),
+    'a line a lead left unfinished as it ended is passed on with no process id',
+    '                  parsed._processId = processId;\n                  safeSend(JSON.stringify(parsed));\n                } catch (e) {',
+    '                  safeSend(JSON.stringify(parsed));\n                } catch (e) {'],
 
   // ===== WHAT A LEAD IS TOLD =====
   [PROMPT, '"A helper works alone" is given to every lead',
