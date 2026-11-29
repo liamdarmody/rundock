@@ -902,3 +902,63 @@ describe('a batch is decided once, together', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// A lone teammate call in a request that has started helpers already
+// ---------------------------------------------------------------------------
+
+// A message of Explore helpers before it, asked for once it has ended.
+async function startsFirst(it, calls) {
+  it.emit(begins());
+  calls.forEach((c, i) => it.emit(...block(c, i + 1)));
+  it.emit(...ends());
+  return answersOf(calls.map((c) => put(it, c)));
+}
+async function oneRuns(it) {
+  const [explore] = explores(1, `${it.convo}-`);
+  assert.deepStrictEqual(await startsFirst(it, [explore]), [{ allow: true }]);
+  assert.deepStrictEqual([states(it), helpers.runningCount(it.convo)], [['running'], 1], 'it runs');
+}
+// Six of them: the sixth is held, then refused, and the five finish. No result
+// has ended the request, so it remembers the refusal with nothing running.
+async function refusedAtTheCap(it, tick) {
+  const six = explores(6, `${it.convo}-`);
+  assert.deepStrictEqual(await startsFirst(it, six), [...Array(5).fill({ allow: true }), undefined]);
+  await tick(helpers.HELPER_HOLD_MS);
+  const refused = helpers.helperRows(it.convo)[5];
+  assert.deepStrictEqual([refused.state, refused.capped], ['killed', true], 'the sixth was refused at the cap');
+  for (const c of six.slice(0, 5)) it.emit(fx.taskNotification({ taskId: `task_${c.id}`, toolUseId: c.id }));
+  assert.strictEqual(helpers.runningCount(it.convo), 0, 'the five finished');
+}
+
+// A handoff ends the lead first, which its entry records (exited). It starts
+// nobody here: the engine has no process for the conversation to park.
+describe('a lone teammate call without background, asked for before its message ends', () => {
+  for (const [what, first, earlier] of [
+    ['while an earlier helper runs', oneRuns, ['running']],
+    ['after a cap refusal in the open request', refusedAtTheCap, [...Array(5).fill('completed'), 'killed']],
+  ]) {
+    test(`${what} it is a helper, decided at the message's end and never handed over`, async (t) => {
+      const tick = clock(t);
+      const it = lead();
+      await first(it, tick);
+      const lone = call(`${it.convo}-lone`, 'ash');
+      it.emit(begins(), ...block(lone));
+      const asked = put(it, lone);
+      await tick(MATCH * 5);
+      assert.deepStrictEqual([asked.answer, cardsIn(it).length, rows(it).includes(lone.id)], [undefined, 0, false], 'with the message open, no answer, no card and no row');
+      it.emit(...ends());
+      await settled();
+      const { kind, ids, lead: by } = helpers.stateOf(it.convo).latest;
+      assert.deepStrictEqual([kind, ids, by], ['helpers', [lone.id], 'wren'], 'its placement');
+      assert.deepStrictEqual([it.entry.exited, asked.answer], [false, undefined], 'the lead is kept, and the call waits on its card');
+      assert.deepStrictEqual(cardsIn(it).map((c) => [c.agentId, c.grading]), [['wren', { helpers: [{ agent: 'ash', task: `Part ${lone.id}` }], helper_others: 0 }]]);
+      allowCard(it);
+      assert.deepStrictEqual(await answersOf([asked]), [CARD_YES]);
+      const own = helpers.helperRows(it.convo).filter((r) => r.toolUseId === lone.id);
+      assert.deepStrictEqual(own.map((r) => [r.agent, r.kind, r.task, r.state, r.batch, r.lead]), [['ash', 'teammate', `Part ${lone.id}`, 'running', lone.id, 'wren']], 'its row');
+      assert.deepStrictEqual(helpers.helperRows(it.convo).filter((r) => r.toolUseId !== lone.id).map((r) => r.state), earlier, 'the earlier helpers\' rows are as they were');
+      assert.deepStrictEqual([it.entry.exited, helpers.runningCount(it.convo)], [false, earlier.filter((s) => s === 'running').length + 1], 'and the lead runs on beside it');
+    });
+  }
+});

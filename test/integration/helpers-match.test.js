@@ -403,11 +403,15 @@ test('a message still open past its limit has its requests refused through the h
 // What one message came to. With `when` 'before', every request comes while
 // the message is open and waits past the match wait; with 'after', each comes
 // once the message has been placed. Ids differ from run to run, so a call is
-// named by its place in the message.
-async function cameTo(when, convo, words, makeCalls, { first = null } = {}) {
+// named by its place in the message. `first` sets up what comes before it, and
+// `busy` says that what it set up keeps a lone teammate call from being a
+// handoff. One that is handed over all the same is read as it is, not waited
+// out.
+async function cameTo(when, convo, words, makeCalls, { first = null, busy = false } = {}) {
   const calls = makeCalls();
   const at = (id) => calls.findIndex((c) => c.id === id);
-  const handoff = calls.length === 1 && calls[0].input.subagent_type === 'ash' && !calls[0].input.run_in_background;
+  const handoff = !busy && calls.length === 1 && calls[0].input.subagent_type === 'ash' && !calls[0].input.run_in_background;
+  const over = () => busy && invocations('ash', convo).length > 0;
   const ashRule = { match: { agent: 'ash', promptIncludes: calls[0].input.prompt }, turn: [{ text: 'Taking it from here.' }] };
   const rule = when === 'before' ? slowly(convo, words, calls) : {
     // A handoff ends the stub before it could ask, so that one is asked here.
@@ -426,17 +430,21 @@ async function cameTo(when, convo, words, makeCalls, { first = null } = {}) {
     await writtenToItsEnd(convo, calls);
     await h.delay(GAP);
     assert.deepStrictEqual(answered(), [], 'no call is answered before the message ends');
+    assert.deepStrictEqual(
+      [events(convo, 'message_stop').length, cards(convo).length, rowsOf(convo).filter((r) => at(r.toolUseId) >= 0)],
+      [before.stops, before.cards, []], 'and it has not ended, with no card and no row of it',
+    );
     release(`${convo}-${calls.length - 1}`);
   } else {
     if (handoff) askAgent(convo, 'wren', calls[0]);
-    await until(() => calls.every(came), 'every request came');
+    await until(() => calls.every(came) || over(), 'every request came');
   }
   await until(() => events(convo, 'message_stop').length > before.stops || invocations('ash', convo).length > 0, 'the message ended');
   const placed = helpers.stateOf(convo).latest;
   const teammates = placed.kind === 'helpers' && placed.calls.some((c) => c.verdict.kind === 'teammate');
   const record = () => readConversations().find((c) => c && c.id === convo);
   if (teammates) await allowCard(convo);
-  await until(() => calls.every(answerTo), () => `every call was answered: ${JSON.stringify(requests)}`);
+  await until(() => calls.every(answerTo) || over(), () => `every call was answered: ${JSON.stringify(requests)}`);
   if (handoff) await until(() => invocations('ash', convo).length === 1, 'Ash took over');
   const lead = invocations('wren', convo);
   const raised = cards(convo).slice(before.cards).map((m) => [m._agent, m.request.tool_name, m.request.input, m.request.helpers, m.request.helper_others]);
@@ -503,3 +511,72 @@ test('one teammate call in a new request, after the last one ended, is a handoff
     assert.deepStrictEqual(got, HANDOFF, when);
   }
 });
+
+// ---------------------------------------------------------------------------
+// A lone teammate call in a request that has started helpers already
+// ---------------------------------------------------------------------------
+
+// A message of Wren's before the one under test, and its result: each call is
+// an Explore helper that runs until its own file exists. Its requests come
+// once the whole message has been written, so they are matched as shipped.
+const resultsIn = (convo, since) => of(convo, since, (m) => m.type === 'result').length;
+const donesIn = (convo, since) => of(convo, since, (m) => m.type === 'system' && m.subtype === 'done').length;
+async function saidFirst(convo, calls) {
+  const words = `explorers first ${++seq}`;
+  const { rules } = JSON.parse(fs.readFileSync(path.join(h.workspaceDir, 'stub-scenario.json'), 'utf8'));
+  const later = hold;
+  hold = null;
+  helpers.MATCH_WAIT_MS = SHIPPED.match;
+  h.writeScenario([{
+    match: { agent: 'wren', promptIncludes: words }, helpers: true, running: true,
+    finishOn: Object.fromEntries(calls.map((c) => [c.id, file(`finish-${c.id}`)])),
+    turn: [{ text: 'On it.' }, ...calls.map((c) => ({ agentTool: c.input, id: c.id }))],
+  }, ...rules]);
+  const since = say(convo, words);
+  await until(() => resultsIn(convo, since) === 1, () => `the first message's result is in: ${JSON.stringify(requests)}`);
+  helpers.MATCH_WAIT_MS = MATCH;
+  hold = later;
+  return since;
+}
+async function oneRuns(convo) {
+  const explore = agentCall('Explore');
+  const since = await saidFirst(convo, [explore]);
+  await until(() => started(convo, explore), 'the earlier helper started');
+  assert.deepStrictEqual([rowsOf(convo).map((r) => [r.toolUseId, r.state]), donesIn(convo, since)], [[[explore.id, 'running']], 0], 'it runs, in the open request');
+}
+// Six calls with every slot taken by the first five to come: the sixth is held
+// and then refused. The five finish after the message's result, so nothing
+// runs, and no result since has ended the request.
+async function refusedAtTheCap(convo) {
+  const six = Array.from({ length: 6 }, () => agentCall('Explore'));
+  const shipped = helpers.HELPER_HOLD_MS;
+  helpers.HELPER_HOLD_MS = 300;
+  let since;
+  try { since = await saidFirst(convo, six); } finally { helpers.HELPER_HOLD_MS = shipped; }
+  await until(() => of(convo, since, (m) => m.type === 'helpers_changed' && m.helpers.length === 6 && m.helpers[5].state === 'waiting').length > 0, 'the sixth row came, held');
+  const refused = six.filter((c) => !answerTo(c).allow);
+  assert.deepStrictEqual(refused.map(answerTo), [{ allow: false, notice: 'At most five helpers run at once. Wait for these to report back, then start the rest.' }], 'one was refused at the cap');
+  const five = six.filter((c) => !refused.includes(c));
+  await until(() => five.every((c) => started(convo, c)), 'the five started');
+  five.forEach(finish);
+  await until(() => helpers.runningCount(convo) === 0, 'and finished');
+  assert.deepStrictEqual([resultsIn(convo, since), donesIn(convo, since)], [1, 0], 'the request is still open');
+}
+// The earlier helpers' own rows, each [agent, state, refused at the cap], are
+// as they were: the call under test never replaces or ends one.
+const BESIDE = [
+  ['while an earlier helper runs', oneRuns, [['Explore', 'running', false]]],
+  ['after a cap refusal in the open request', refusedAtTheCap, [...Array(5).fill(['Explore', 'completed', false]), ['Explore', 'killed', true]]],
+];
+const LONE_HELPER = { ...BATCH, cards: [card([ASH], 0)], answers: [CARD_YES], rows: [row(0, 'ash', 'teammate')], allowed: ['wren'] };
+for (const [what, first, earlier] of BESIDE) {
+  test(`one teammate call ${what} is a helper, the lead's process kept, whether its request came after the message ended or before`, async () => {
+    for (const when of ['after', 'before']) {
+      const convo = open(`beside-${when}`);
+      const lone = agentCall('ash');
+      const got = await cameTo(when, convo, `and now ash ${++seq}`, () => [lone], { first: () => first(convo), busy: true });
+      assert.deepStrictEqual(got, LONE_HELPER, when);
+      assert.deepStrictEqual(rowsOf(convo).filter((r) => r.toolUseId !== lone.id).map((r) => [r.agent, r.state, r.capped === true]), earlier, `${when}: the earlier helpers' rows`);
+    }
+  });
+}
