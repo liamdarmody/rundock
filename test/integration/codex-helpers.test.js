@@ -188,6 +188,28 @@ test('a Codex batch is kept once, after Fern\'s message that started it and befo
   assert.strictEqual(records().length, 1, 'once');
 });
 
+test('a Codex batch whose last helper ends after Fern\'s second turn has been stored is kept after her message that started it, above the person\'s second message and her second reply', async () => {
+  assert.strictEqual(typeof helpers().turnStored, 'function', 'helpers.js exports turnStored');
+  const convo = open('cxplace');
+  const gate = hold('place');
+  h.writeCodexScenario([
+    { match: { promptIncludes: 'PLACE-ONE' }, text: 'Fern started two.', helpers: [{ nickname: 'rates', text: 'Rates are flat.' }, { nickname: 'deck', untilFile: gate, text: 'Deck drafted.' }] },
+    { match: { promptIncludes: 'PLACE-TWO' }, text: 'Fern carries on.' },
+  ]);
+  const stored = () => (h.internal.loadTranscript(convo) || []).map((t) => (t.type === 'helpers' ? 'record' : t.text));
+  const since = say(convo, 'PLACE-ONE please');
+  await turnDone(convo, since);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed' && stateOf(rows, 'deck') === 'running', 'rates completed and deck running');
+  await turnDone(convo, say(convo, 'PLACE-TWO please'));
+  // Deck is let go only now, so the batch can't be kept before her second
+  // reply is stored, and one added at the end would stand below it.
+  assert.deepStrictEqual(stored(), ['PLACE-ONE please', 'Fern started two.', 'PLACE-TWO please', 'Fern carries on.'], 'her second turn is stored while deck runs');
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'deck') === 'completed', 'the deck row, completed');
+  assert.ok(await h.waitUntil(() => stored().includes('record'), { timeout: 5000 }), 'the batch was kept');
+  assert.deepStrictEqual(stored(), ['PLACE-ONE please', 'Fern started two.', 'record', 'PLACE-TWO please', 'Fern carries on.']);
+});
+
 test('with helpers off, a Fern turn with a helper keeps no row, report, time, tokens or record, and the transcript, the history and the delta are as they were', async () => {
   // By design this passes on a server that keeps no record too. Its sibling,
   // "a Codex batch is kept once, after Fern's message that started it and
