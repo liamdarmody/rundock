@@ -50,7 +50,9 @@ function settle(child, { stdout = '', stderr = '', status = 0, error = null } = 
 }
 
 // Every child the check starts, through a stand-in for spawn, and every timer
-// it sets, through stand-ins that never fire on their own.
+// it sets, through stand-ins that never fire on their own. The paths here
+// aren't on this machine, so the file found is there unless `extra` says
+// otherwise.
 function fakes(t, answer, extra = {}) {
   const mod = load();
   assert.ok(mod.deps && typeof mod.deps === 'object', 'the module has deps for a test to replace');
@@ -72,6 +74,7 @@ function fakes(t, answer, extra = {}) {
     execPath: () => APP,
     inElectron: () => true,
     extendPath: () => {},
+    isThere: () => true,
   }, extra);
   t.after(() => { for (const key of Object.keys(mod.deps)) delete mod.deps[key]; Object.assign(mod.deps, saved); });
   return { mod, calls, timers };
@@ -554,6 +557,192 @@ describe('the User PATH is written as soon as Claude Code is found', () => {
       assert.ok(write, `a write was started for ${folder}`);
       assert.deepStrictEqual(write.args, [...POWERSHELL_ARGS, f.mod.WRITE_SCRIPT], `the script is the same fixed text for ${folder}`);
       assert.strictEqual(write.options.env.SETUP_CHECK_PATH_NEW, `C:\\Windows;${folder}`, 'and the folder reaches it unchanged, as data');
+    }
+  });
+});
+
+// `where.exe` prints in the console's code page, which Rundock reads as UTF-8,
+// so a folder whose name has letters outside plain English comes back misread
+// and the file it names isn't there. The bytes are what it printed for each
+// name in code page 437.
+const folderOf = (name) => `C:\\Users\\${name}\\.local\\bin`;
+const printedFor = (bytes) => ({ stdout: Buffer.concat([Buffer.from('C:\\Users\\'), Buffer.from(bytes), Buffer.from('\\.local\\bin\\claude.exe\r\n')]) });
+const MISREAD = [
+  ['Zo\u00eb', [0x5a, 0x6f, 0x89]],
+  ['Jos\u00e9 Nu\u00f1ez', [0x4a, 0x6f, 0x73, 0x82, 0x20, 0x4e, 0x75, 0xa4, 0x65, 0x7a]],
+  ['\u65e5\u672c', [0x3f, 0x3f]],
+];
+
+describe('a copy in a folder whose name where.exe prints misread', () => {
+  // A check on Windows with the copy really in `name`'s folder, and nothing
+  // else there: any other program fails to start, as one that isn't there does.
+  async function finds(t, [name, bytes], { env, extendPath = () => {} }) {
+    const bin = `${folderOf(name)}\\claude.exe`;
+    const win = onWindows({ version: { error: Object.assign(new Error('spawn failed'), { code: 'ENOENT' }) } });
+    const f = fakes(t, (c) => (isLookup(c) ? printedFor(bytes) : c.program === bin ? { stdout: '2.1.0\n' } : win(c)),
+      { isThere: (file) => file === bin, extendPath });
+    const check = f.mod.createSetupCheck({ platform: 'win32', env });
+    assert.deepStrictEqual(await check.check({ signIn: false }), { status: 'started' });
+    assert.strictEqual(check.found().bin, bin, 'the copy kept for Sign in is the real one');
+    assert.strictEqual(f.calls.find(isVersion).program, bin, 'and it is the one started');
+    const write = f.calls.find(isPathWrite);
+    assert.ok(write, 'a write was started');
+    assert.strictEqual(write.options.env.SETUP_CHECK_PATH_NEW, `C:\\Windows;${folderOf(name)}`, 'and the User PATH ends with its real folder');
+    assert.deepStrictEqual(f.calls.map(step), ['lookup', 'path read', 'path write', 'version'], 'and nothing more was started');
+  }
+
+  for (const [name, bytes] of MISREAD) {
+    test(`Claude Code in a folder named ${name} on PATH is found, started and its real folder added to the User PATH`,
+      (t) => finds(t, [name, bytes], { env: { Path: `C:\\Windows;${folderOf(name)}` } }));
+    test(`Claude Code only in the installer's own folder under ${name} is found, started and its real folder added to the User PATH`,
+      (t) => finds(t, [name, bytes], {
+        env: { PATH: 'C:\\Windows' },
+        extendPath: (env) => require('../../lib/runtime/claude-folders.js').ensureClaudeFolders(env, { platform: 'win32', home: `C:\\Users\\${name}` }),
+      }));
+  }
+});
+
+describe('the User PATH is written only for a folder that holds the file found', () => {
+  const WRITTEN = ['lookup', 'path read', 'path write', 'version'];
+  const SKIPPED = ['lookup', 'version'];
+  // The check's own look at the disk, read before any test stands one in.
+  const ownLook = load().deps.isThere;
+  const outcomes = (dir) => logLines(dir).map((l) => l.split(' ').slice(1, 3).join(' '));
+
+  // Claude Code looked up at WIN_EXE, with `state.there` saying whether that
+  // file is there at the moment it is looked for. Each check logs in `appData`.
+  function at(t, state) {
+    const f = fakes(t, onWindows(), { isThere: (file) => state.there && file === WIN_EXE });
+    const appData = makeTempDir('setup-check-log-');
+    const make = () => f.mod.createSetupCheck({ platform: 'win32', env: { ...WIN_ENV }, appData });
+    return { f, appData, make, steps: () => f.calls.map(step) };
+  }
+
+  test('a file that is not there starts no PowerShell, is logged as skipped, and the version run goes on', async (t) => {
+    const { f, appData, make, steps } = at(t, { there: false });
+    const check = make();
+    assert.deepStrictEqual(await check.check({ signIn: false }), { status: 'started' });
+    assert.deepStrictEqual(steps(), SKIPPED, 'no PowerShell, the read included');
+    assert.deepStrictEqual(outcomes(appData), ['lookup found', 'path-write skipped', 'version started']);
+    assert.strictEqual(f.calls.find(isVersion).program, WIN_EXE, 'the version run is of the copy where.exe named, as before');
+    assert.strictEqual(check.found().bin, WIN_EXE);
+  });
+
+  // Passes before the change, by design: it pins what stays as it was. Its
+  // sibling, 'two checks with nothing there both skip', fails there.
+  test('the folder is written when it holds the file found', async (t) => {
+    const { f, appData, make, steps } = at(t, { there: true });
+    assert.deepStrictEqual(await make().check({ signIn: false }), { status: 'started' });
+    assert.deepStrictEqual(steps(), WRITTEN);
+    assert.deepStrictEqual(outcomes(appData), ['lookup found', 'path-write written', 'version started']);
+    const write = f.calls.find(isPathWrite);
+    assert.deepStrictEqual(write.args, [...POWERSHELL_ARGS, f.mod.WRITE_SCRIPT]);
+    assert.deepStrictEqual(
+      ['KIND', 'OLD', 'NEW', 'WRITE_KIND'].map((name) => write.options.env[`SETUP_CHECK_PATH_${name}`]),
+      ['ExpandString', 'C:\\Windows', `C:\\Windows;${WIN_FOLDER}`, 'ExpandString']);
+  });
+
+  test('a file gone by the next check writes nothing', async (t) => {
+    const state = { there: true };
+    const { appData, make, steps } = at(t, state);
+    const check = make();
+    await check.check({ signIn: false });
+    assert.deepStrictEqual(steps(), WRITTEN, 'sanity: the first check wrote the folder');
+    state.there = false;
+    // The next check in this run of the app, and the first in its next run.
+    for (const next of [check, make()]) assert.deepStrictEqual(await next.check({ signIn: false }), { status: 'started' });
+    assert.deepStrictEqual(steps(), [...WRITTEN, ...SKIPPED, ...SKIPPED], 'no PowerShell, so the entry already written is left as it is');
+    assert.deepStrictEqual(outcomes(appData).filter((l) => l.startsWith('path-write')), ['path-write written', 'path-write skipped', 'path-write skipped']);
+  });
+
+  test('two checks with nothing there both skip', async (t) => {
+    const { appData, make, steps } = at(t, { there: false });
+    const check = make();
+    await check.check({ signIn: false });
+    await check.check({ signIn: false });
+    assert.deepStrictEqual(steps(), [...SKIPPED, ...SKIPPED], 'no PowerShell is started by either');
+    assert.deepStrictEqual(outcomes(appData).filter((l) => l.startsWith('path-write')), ['path-write skipped', 'path-write skipped']);
+  });
+
+  test('a check after a skipped one writes the folder', async (t) => {
+    const state = { there: false };
+    const { f, appData, make, steps } = at(t, state);
+    const check = make();
+    await check.check({ signIn: false });
+    assert.deepStrictEqual(steps(), SKIPPED, 'sanity: the first check skipped');
+    state.there = true;
+    assert.deepStrictEqual(await check.check({ signIn: false }), { status: 'started' });
+    assert.deepStrictEqual(steps(), [...SKIPPED, ...WRITTEN], 'the skipped folder was not remembered as done');
+    assert.strictEqual(f.calls.find(isPathWrite).options.env.SETUP_CHECK_PATH_NEW, `C:\\Windows;${WIN_FOLDER}`);
+    assert.deepStrictEqual(outcomes(appData).filter((l) => l.startsWith('path-write')), ['path-write skipped', 'path-write written']);
+  });
+
+  test('a look that fails writes nothing', async (t) => {
+    const f = fakes(t, onWindows(), { isThere: ownLook });
+    const lstatSync = fs.lstatSync;
+    t.after(() => { fs.lstatSync = lstatSync; });
+    let failed = 0;
+    fs.lstatSync = (file, ...rest) => {
+      if (file !== WIN_EXE) return lstatSync(file, ...rest);
+      failed++;
+      throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+    };
+    const appData = makeTempDir('setup-check-log-');
+    const check = f.mod.createSetupCheck({ platform: 'win32', env: { ...WIN_ENV }, appData });
+    assert.deepStrictEqual(await check.check({ signIn: false }), { status: 'started' }, 'the check still answers');
+    assert.deepStrictEqual(f.calls.map(step), SKIPPED);
+    assert.deepStrictEqual(outcomes(appData), ['lookup found', 'path-write skipped', 'version started']);
+    assert.ok(failed > 0, 'sanity: the file was looked at, and the look failed');
+  });
+});
+
+describe('the lookup is as it was when nothing is misread', () => {
+  // PATH's value, with each read of it counted. Every child is given a copy of
+  // the environment, which reads it once.
+  function countedPath(PATH) {
+    const seen = { reads: 0 };
+    const env = { USERPROFILE: 'C:\\Users\\example' };
+    Object.defineProperty(env, 'PATH', { enumerable: true, get: () => { seen.reads++; return PATH; } });
+    return { env, seen };
+  }
+
+  // Passes before the change, by design: it pins what stays as it was. Its
+  // sibling 'on Windows, with the file where.exe named there, it is the copy
+  // found, and PATH is not searched' fails there.
+  test("on macOS and Linux which's answer is used as it is, and neither the file nor PATH is looked at", async (t) => {
+    for (const platform of ['darwin', 'linux']) {
+      const asked = [];
+      const f = fakes(t, installed(), { isThere: (file) => { asked.push(file); return false; } });
+      const { env, seen } = countedPath('C:\\a:/usr/bin');
+      const check = f.mod.createSetupCheck({ platform, env });
+      assert.deepStrictEqual(await check.check({ signIn: false }), { status: 'started' });
+      assert.strictEqual(check.found().bin, MAC_BIN);
+      assert.deepStrictEqual(asked, [], `${platform}: no file is looked at`);
+      assert.strictEqual(seen.reads, f.calls.length, `${platform}: PATH is read only for each child's environment`);
+    }
+  });
+
+  test('on Windows, with the file where.exe named there, it is the copy found, and PATH is not searched', async (t) => {
+    const asked = [];
+    const f = fakes(t, onWindows(), { isThere: (file) => { asked.push(file); return true; } });
+    const { env, seen } = countedPath('C:\\a;C:\\b');
+    const check = f.mod.createSetupCheck({ platform: 'win32', env });
+    assert.deepStrictEqual(await check.check({ signIn: false }), { status: 'started' });
+    assert.strictEqual(check.found().bin, WIN_EXE);
+    assert.deepStrictEqual([...new Set(asked)], [WIN_EXE], 'only the file it named is looked at');
+    assert.strictEqual(seen.reads, f.calls.length, "PATH is read only for each child's environment");
+  });
+
+  // Passes before the change, by design: it pins what stays as it was. Its
+  // sibling 'on Windows, with the file where.exe named there, it is the copy
+  // found, and PATH is not searched' fails there.
+  test('on Windows a lookup that fails or names nothing is not installed, though PATH holds a copy', async (t) => {
+    for (const reply of [{ status: 1 }, { stdout: '\r\n' }, { stdout: '' }]) {
+      const asked = [];
+      const f = fakes(t, (c) => (isLookup(c) ? reply : onWindows()(c)), { isThere: (file) => { asked.push(file); return true; } });
+      const check = f.mod.createSetupCheck({ platform: 'win32', env: { PATH: WIN_FOLDER } });
+      assert.deepStrictEqual(await check.check({ signIn: false }), { status: 'not-installed' });
+      assert.deepStrictEqual([asked, f.calls.map(step)], [[], ['lookup']]);
     }
   });
 });
