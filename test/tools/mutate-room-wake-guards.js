@@ -37,11 +37,13 @@ const HELPERS = path.join(ROOT, 'lib', 'delegation', 'helpers.js');
 // whole for every row.
 const UNIT = 'test/unit/helpers-wake.test.js';
 const OWED = { src: HELPERS, suite: UNIT };
-const LINES = { src: path.join(ROOT, 'lib', 'delegation', 'engine.js'), suite: UNIT };
+const ENGINE = path.join(ROOT, 'lib', 'delegation', 'engine.js');
+const LINES = { src: ENGINE, suite: UNIT };
 const REPLY = { src: path.join(ROOT, 'lib', 'protocol', 'handlers', 'process-control.js'), suite: UNIT };
 // The server end to end, against the stub Claude.
 const SUITE = 'test/integration/helpers-wake.test.js';
 const THROUGH = { src: HELPERS, suite: SUITE };
+const THROUGH_LINES = { src: ENGINE, suite: SUITE };
 const SERVER = { src: path.join(ROOT, 'server.js'), suite: SUITE };
 
 // ONE NAMED TEST, FOR A ROW WHOSE SUITE STARTS A SERVER. The integration
@@ -103,6 +105,19 @@ const MUTATIONS = [
   [LINES, 'an empty wake\'s result that clears the last one owed leaves the request open',
     '          if (helpers.heldRequestOver(convoId)) endRequest(entry, convoId);\n          else ',
     '          '],
+
+  [LINES, 'a command_lifecycle line is forwarded',
+    "        if (helpers.HELPERS_ENABLED && parsed.type === 'command_lifecycle') continue;\n",
+    ''],
+  [only(THROUGH_LINES, 'the lines Claude Code writes about a message reach no page and no record'), 'a command_lifecycle line is forwarded, through the server',
+    "        if (helpers.HELPERS_ENABLED && parsed.type === 'command_lifecycle') continue;\n",
+    ''],
+  [LINES, 'a command_lifecycle line is dropped with helpers off',
+    "        if (helpers.HELPERS_ENABLED && parsed.type === 'command_lifecycle') continue;\n",
+    "        if (parsed.type === 'command_lifecycle') continue;\n"],
+  [only(SERVER, 'a line about a message that a lead leaves as it closes reaches no page'), 'a command_lifecycle line left as the process closes is forwarded',
+    "if (!helpers.HELPERS_ENABLED || parsed.type !== 'command_lifecycle') safeSend",
+    'safeSend'],
 
   // ===== THE PERSON'S MESSAGE IS ENDED BY THE RESULT THAT ANSWERS IT =====
   [OWED, 'the person\'s message is ended by a wake\'s result that doesn\'t name it',

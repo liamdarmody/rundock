@@ -1939,7 +1939,8 @@ wss.on('connection', (ws) => {
                   parsed._agent = entry.agentId;
                   parsed._conversationId = convoId;
                   parsed._processId = processId;
-                  safeSend(JSON.stringify(parsed));
+                  // HELPERS: what Claude Code says of a message is for no page.
+                  if (!helpers.HELPERS_ENABLED || parsed.type !== 'command_lifecycle') safeSend(JSON.stringify(parsed));
                 } catch (e) {
                   safeSend(JSON.stringify({ type: 'raw', content: entry.buffer, _conversationId: convoId, _processId: processId }));
                 }

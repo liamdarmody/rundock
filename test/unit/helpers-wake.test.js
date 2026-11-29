@@ -269,6 +269,17 @@ test('a result that answers nothing, in a conversation with nothing held, is sti
 // The person's message is ended by the result that answers it
 // ---------------------------------------------------------------------------
 
+test('what Claude Code says of a message reaches no page and no record, and is no line of a turn', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), turn('Started.'));
+  const said = lead.sent.length;
+  lead.emit(['queued', 'started', 'completed'].map((state) => fx.commandLifecycle('an-id', state)));
+  assert.strictEqual(lead.sent.length, said, 'nothing reaches the page');
+  assert.deepStrictEqual(lead.stored(), ['Started.']);
+  lead.emit(ended('a'), wake('a', 'It is back.'));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result It is back.', 'done'], 'and the turn begins at its own first line');
+});
+
 // What the server does as it writes the person's message to a live lead, and
 // the id it writes it with. A module with no such name is read as it was, so a
 // test of it fails on what the lead does next, never on a call that throws.
@@ -555,6 +566,7 @@ test('a line that is nobody\'s turn leaves the wait to run', (t) => {
     fx.taskProgress({ taskId: 'task_a', toolUseId: 'a', lastToolName: 'Grep' }),
     fx.helperToolUse('a', 'Read', { file_path: 'notes.md' }),
     fx.controlResponse('nobody'),
+    fx.commandLifecycle('an-id', 'queued'),
     { type: 'system', subtype: 'status', status: null },
   );
   t.mock.timers.tick(1);
@@ -637,10 +649,12 @@ test('a helper that ended between an interrupt Rundock wrote and that turn\'s re
 
 // By design this passes before a turn could be owed too. Its sibling, "a wake
 // result that comes twice", shares its setup and fails there.
-test('with helpers off, a wake\'s results are read and sent as they came', (t) => {
+test('with helpers off, a wake\'s results and a line about a message are read and sent as they came', (t) => {
   const lead = wiredLead(t);
   helpers.HELPERS_ENABLED = false;
   try {
+    lead.emit(fx.commandLifecycle('an-id', 'queued'));
+    assert.deepStrictEqual(lead.sent.map((m) => [m.type, m.state]), [['command_lifecycle', 'queued']]);
     lead.emit(started('a'), started('b'), ended('a'), ended('b'), turn('Started.'), fx.init('s1'), empty('a'), words('Both.'), wakeResult('b', 'Both.'), wakeResult('b', 'Both.'));
     assert.deepStrictEqual(lead.seen(), ['result Started.', 'done', 'init', 'result ', 'done', 'result Both.', 'done', 'result Both.', 'done']);
     assert.deepStrictEqual(lead.parked(), OVER);

@@ -285,6 +285,32 @@ test('a message answered inside a wake\'s turn', async () => {
   assert.deepStrictEqual(named(convo, since), [[first], [second]], 'the wake\'s result names it');
 });
 
+test('the lines Claude Code writes about a message reach no page and no record', async () => {
+  const convo = open('lifecycle');
+  h.writeScenario([rule('one to follow', [call()], [{ turn: usesATool('lifecycle') }])], NAMES);
+  const since = say(convo, 'one to follow');
+  await spoken(convo, since, 2);
+  let written = '';
+  entryOf(convo).process.stdout.on('data', (d) => { written += d; });
+  await write(convo, 'followed into the wake');
+  await spoken(convo, since, 3);
+  release('lifecycle');
+  await over(convo, since);
+  const [, id] = idsOf('one to follow', 'followed into the wake');
+  const lines = written.split('\n').filter((l) => l.includes('"command_lifecycle"')).map((l) => JSON.parse(l));
+  assert.deepStrictEqual(lines.map((l) => [l.state, l.command_uuid]), [['queued', id], ['started', id], ['completed', id]], 'they were written');
+  assert.deepStrictEqual(client.messages.slice(since).filter((m) => JSON.stringify(m).includes('command_lifecycle')), [], 'the page was sent none');
+  assert.ok(!JSON.stringify(h.internal.loadTranscript(convo)).includes('command_lifecycle'), 'and none is stored');
+});
+
+test('a line about a message that a lead leaves as it closes reaches no page', async () => {
+  const convo = open('lifecycle-left');
+  h.writeScenario([{ match: { agent: 'wren', promptIncludes: 'one that closes' }, crash: 0, crashTail: JSON.stringify(fx.commandLifecycle('an-id', 'completed')) }]);
+  const since = say(convo, 'one that closes');
+  await over(convo, since);
+  assert.deepStrictEqual(client.messages.slice(since).filter((m) => JSON.stringify(m).includes('command_lifecycle')), []);
+});
+
 test('a message sent in the opening turn before any helper starts', async () => {
   const convo = open('opening');
   const c = call();
