@@ -99,6 +99,12 @@
 // call of its message to the PreToolUse hook once the message has ended, all
 // at once, with its tool_use_id, and to answer each refused call with an
 // error tool result before the rest of the turn: see askAgentHooks below.
+// Such a rule may give "asWritten": true to write its message as Claude Code
+// does and ask as it does: message_start, then each Agent call's block (its
+// start, its input, an `assistant` line with that one block, its stop), the
+// call put to the hook as its own block ends, while the message's later blocks
+// are still to be written. A "holdUntil" between two blocks is the gap between
+// them, and one after the last is the wait before the message ends.
 // Each call it allows starts as Claude Code starts it: a task_started line
 // with the call's id as its answer arrives, and, unless the rule gives
 // "running": true, a task_notification (completed) at once, so the helper is
@@ -571,20 +577,26 @@ function matches(rule, prompt) {
 // The holds a turn's blocks asked for, told apart from envelopes by identity,
 // so no envelope a scenario writes can be taken for one.
 const HOLDS = new WeakSet();
+// The same for the calls put to the hook as their blocks end ("asWritten").
+const ASKS = new WeakSet();
 
 // Write a turn's envelopes in order, waiting at each hold for its file. A turn
 // waiting there is the reply an interrupt ends: see CONTROL LINES below.
+// `ask(id)` puts a call to the hook where its block ends.
 let heldTurn = null;
-function writeEvents(events, then) {
+function writeEvents(events, then, ask) {
   const at = events.findIndex((e) => HOLDS.has(e));
-  for (const e of at < 0 ? events : events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
+  for (const e of at < 0 ? events : events.slice(0, at)) {
+    if (ASKS.has(e)) ask(e.ask);
+    else writeOut(JSON.stringify(e) + '\n');
+  }
   if (at < 0) { then(); return; }
   const turn = { then, over: false };
   heldTurn = turn;
   whenFileExists(events[at].holdUntil, () => {
     if (turn.over) return;
     heldTurn = null;
-    writeEvents(events.slice(at + 1), then);
+    writeEvents(events.slice(at + 1), then, ask);
   });
 }
 
@@ -600,6 +612,8 @@ function buildEnvelopes(rule) {
     if (call.ran) events.push(fx.toolResult(index, call.output, call.failed));
     else events.push(fx.sandboxOverrideDenied(call.tool, index, SESSION_ID), fx.toolResult(index, 'Run outside of the sandbox', true));
   }
+  const asWritten = !!rule.helpers && rule.asWritten === true;
+  if (asWritten) events.push(fx.messageStart());
   let fullText = '';
   let toolIndex = 1;
   let hadTool = false;
@@ -614,7 +628,13 @@ function buildEnvelopes(rule) {
       fullText += (fullText ? '\n' : '') + text;
     } else if (block.agentTool) {
       hadTool = true;
-      events.push(...fx.toolUseFlow('Agent', block.agentTool, toolIndex++, block.id));
+      const flow = fx.toolUseFlow('Agent', block.agentTool, toolIndex, block.id);
+      const id = block.id || `toolu_${toolIndex}`;
+      toolIndex++;
+      if (!asWritten) { events.push(...flow); continue; }
+      const asks = { ask: id };
+      ASKS.add(asks);
+      events.push(...flow.slice(0, -1), fx.assistantToolUse('Agent', block.agentTool, id), ...flow.slice(-1), asks);
     } else if (block.tool) {
       hadTool = true;
       events.push(...fx.toolUseFlow(block.tool.name, block.tool.input || {}, toolIndex++));
@@ -633,7 +653,7 @@ function buildEnvelopes(rule) {
   // the production shape.
   events.push(fx.messageDelta(hadTool ? 'tool_use' : 'end_turn'));
   events.push(fx.messageStop());
-  if (!rule.realStream) events.push(fx.assistantMessage(fullText));
+  if (!rule.realStream && !asWritten) events.push(fx.assistantMessage(fullText));
   events.push(fx.result({ text: fullText, isError: !!rule.isError, sessionId: SESSION_ID, extra: rule.resultExtra || {} }));
   return events;
 }
@@ -755,15 +775,26 @@ function emitTurn(rule, prompt) {
   if (rule.stderr) writeErr(String(rule.stderr));
   if (rule.helpers) {
     const at = events.findIndex((e) => e.type === 'stream_event' && e.event && e.event.type === 'message_stop') + 1;
-    for (const e of events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
-    askAgentHooks(agentCallsOf(rule), (refused) => {
+    const answered = (refused) => {
       for (const r of refused) writeOut(JSON.stringify(toolError(r.id, r.said)) + '\n');
       const rest = rule.reply ? buildEnvelopes({ turn: rule.reply, resultExtra: rule.resultExtra }) : events.slice(at);
       writeEvents(rest, () => writeSteps(rule.then || [], () => {
         if (rule.exitAfterTurn != null) exitWhenWritten(Number(rule.exitAfterTurn));
         else if (PRINT) exitWhenWritten(0);
       }));
-    }, (call) => startHelper(rule, call));
+    };
+    const calls = agentCallsOf(rule);
+    if (rule.asWritten === true) {
+      // The rest of the turn waits for the message's end and every answer.
+      let left = calls.length + 1;
+      const refused = [];
+      const one = (more) => { refused.push(...more); if (--left === 0) answered(refused); };
+      writeEvents(events.slice(0, at), () => one([]),
+        (id) => askAgentHooks(calls.filter((c) => c.id === id), one, (call) => startHelper(rule, call)));
+      return;
+    }
+    for (const e of events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
+    askAgentHooks(calls, answered, (call) => startHelper(rule, call));
     return;
   }
   if (rule.holdAfterText) {
@@ -996,7 +1027,8 @@ function askPermissionHook(call, done, options = {}) {
 }
 
 // A MESSAGE'S AGENT CALLS, PUT TO THE HOOK AS THE RUNTIME PUTS THEM: once the
-// message has ended, every call at once, each with its tool_use_id (and the
+// message has ended, every call at once (or each as its own block ends, for a
+// rule with "asWritten"), each with its tool_use_id (and the
 // subagent's agent_id and agent_type for a call one of them made), and only
 // when the --settings file names a hook for Agent. Each call the hook refuses
 // is named, with what the runtime says back for it, in `then(refused)`, once

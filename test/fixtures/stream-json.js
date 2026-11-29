@@ -51,6 +51,17 @@ function messageStop() {
   return { type: 'stream_event', event: { type: 'message_stop' } };
 }
 
+// The start of a message, which Claude Code writes before a message's blocks.
+function messageStart() {
+  return { type: 'stream_event', event: { type: 'message_start', message: { role: 'assistant' } } };
+}
+
+// One block of a message as an `assistant` line of its own, which Claude Code
+// writes just before that block's stop.
+function assistantToolUse(name, input, id) {
+  return { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } };
+}
+
 // Full tool_use flow with the input JSON split into two deltas.
 function toolUseFlow(name, input, index = 1, id = undefined) {
   const json = JSON.stringify(input);
@@ -194,7 +205,7 @@ function controlResponse(requestId, answer = 'success') {
 module.exports = {
   controlResponse,
   init, contentBlockStartText, textDelta, contentBlockStop,
-  toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop,
+  toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop, messageStart, assistantToolUse,
   assistantMessage, result, textTurn, toLines, MARKERS, sandboxOverrideDenied, toolResult,
   helperLine, taskStarted, taskProgress, taskUpdated, taskNotification,
   helperToolUse, leadToolResult,
