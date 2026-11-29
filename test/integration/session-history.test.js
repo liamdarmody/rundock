@@ -689,6 +689,24 @@ describe('a batch of helpers kept in the transcript, in history', () => {
     assert.deepStrictEqual(order, ['Look into the notes.', 'Starting two.', 'Both stopped.', { type: 'delegation', content: text }, 'And the budget?', 'Budget next.']);
   });
 
+  const OVERLAP = "Rowan and Search helper both edited Rates.md, so one may have overwritten the other's changes. Edits made by shell commands aren't checked.";
+  test('an overlap line after reopen', async () => {
+    const order = await reopened('sh-line-overlap', ROWS, { type: 'overlap', text: OVERLAP });
+    assert.deepStrictEqual(order, ['Look into the notes.', 'Starting two.', '1 finished, 1 stopped.', { type: 'overlap', content: OVERLAP }, 'And the budget?', 'Budget next.']);
+  });
+
+  test('an overlap line is sent whole, as no agent\'s, and with helpers off isn\'t sent', async () => {
+    const line = { role: 'system', agent: null, type: 'overlap', text: OVERLAP, timestamp: iso(2) };
+    for (const on of [true, false]) {
+      const convoId = `sh-overlap-${on}`;
+      const sessionIds = writeBatch(convoId, `sess-${convoId}`, line);
+      const res = await withHelpers(on, () => getHistory({ conversationId: convoId, sessionIds }));
+      const sentLine = { role: 'system', content: OVERLAP, agentId: null, type: 'overlap', timestamp: iso(2) };
+      assert.deepStrictEqual(res.messages.filter((m) => String(m.content).includes('edited Rates.md')), on ? [sentLine] : [], `helpers ${on ? 'on' : 'off'}`);
+      assert.deepStrictEqual(res.messages.filter((m) => m.role !== 'system').map((m) => m.content), ['Look into the notes.', 'Starting two.', 'And the budget?', 'Budget next.'], 'with the conversation around it');
+    }
+  });
+
   // By design this passes before records existed too: Rundock has always
   // hidden a task notification. Its sibling above, "with helpers on, a record
   // is sent in its place with its own fields only, after the lead's message

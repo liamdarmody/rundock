@@ -1076,6 +1076,21 @@ test('a silent switch never starts a working indicator, even for a specialist', 
     'an ordinary delegation still shows the delegate as working');
 });
 
+// ── The line naming a file two helpers edited ──────────────────────────────
+
+test('a room_overlap line shows its words, beside a delegate_stopped line that shows its own', () => {
+  const line = (subtype, extra) => ({ type: 'system', subtype, _conversationId: 'c1', content: 'Ash and Rowan both edited Rates.md.', ...extra });
+  const state = { ...createState(), activeProcessId: 'p1', isProcessing: true };
+  const r = reduce(state, line('room_overlap'), {});
+  assert.deepStrictEqual(r.effects, [{ type: 'show-overlap', content: 'Ash and Rowan both edited Rates.md.' }]);
+  assert.deepStrictEqual(r.state, state, 'and a turn in progress is left as it is');
+  assert.deepStrictEqual(reduce(state, line('delegate_stopped'), {}).effects, [{ type: 'show-delegate-stopped', content: 'Ash and Rowan both edited Rates.md.' }]);
+  // Only the server's own line has no process id; a lead's own printing has.
+  for (const bad of [{ _processId: 'p1' }, { _processId: null }, { content: '' }, { content: null }, { content: 42 }, { content: undefined }]) {
+    assert.deepStrictEqual(reduce(state, line('room_overlap', bad), {}).effects, [], JSON.stringify(bad));
+  }
+});
+
 // ── A lead's helpers: the cards a process keeps, and the wake ──────────────
 
 // Passes as it always has, by design: a new process still clears every card.
