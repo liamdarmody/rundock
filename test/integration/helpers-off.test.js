@@ -332,6 +332,52 @@ test('with helpers off, no spawn sets a helper depth or refuses SendMessage', as
   }
 });
 
+// WHAT EACH PROCESS IS STARTED WITH AND READS, WITH HELPERS OFF: a lead, the
+// teammate it hands over to, the lead started again, a resumed lead and one
+// started for a single message. The arguments are the ones each always had, and
+// nothing but the messages reaches its stdin.
+//
+// By design this passes before a process was told anything. Its siblings in
+// helpers-reply-stop.test.js, "a lead, the teammate it hands over to and the
+// lead started again are each declared to once, before their first message" and
+// "a resumed lead, and one started for a single message, are declared to once,
+// before that message", share its setup and fail there.
+const STREAMED = ['--output-format', '--input-format', '--verbose', '--include-partial-messages', '--permission-mode', '--allowed-tools', '--disallowed-tools', '--append-system-prompt'];
+const STARTED = [
+  ['Wren', ['--add-dir', '--settings', ...STREAMED, '--agent']],
+  ['Ash', ['--add-dir', '--settings', ...STREAMED, '--agent']],
+  ['Wren again', ['--add-dir', '--settings', ...STREAMED, '--agent', '--resume']],
+  ['a resumed lead', ['--add-dir', '--settings', ...STREAMED, '--resume']],
+  ['a lead for one message', ['--add-dir', '--settings', '--print', ...STREAMED, '--agent']],
+];
+test('with helpers off, each process of a conversation is started with the arguments it always was, and reads only the messages it is sent', async () => {
+  assert.strictEqual(helpers().HELPERS_ENABLED, false);
+  const chain = open('off-stdin-chain');
+  const back = `handed back ${++seq}`;
+  h.writeScenario([
+    { match: { agent: 'wren', promptIncludes: 'off stdin chain' }, turn: [{ agentTool: { subagent_type: 'ash', description: 'Draft it', prompt: 'ash brief with helpers off' }, id: `toolu_off_chain_${++seq}` }] },
+    { match: { agent: 'ash', promptIncludes: 'ash brief with helpers off' }, turn: [{ text: `${back}. ${MARKERS.COMPLETE}` }] },
+    { match: { agent: 'wren', promptIncludes: ['[SYSTEM: pipeline-complete]', back] }, turn: [{ text: '<silent>' }] },
+    { match: { promptIncludes: 'off stdin carry on' }, turn: [{ text: 'Carrying on.' }] },
+  ], { logStdin: true });
+  const started = (convo) => h.readInvocations().filter((i) => i.env && i.env.RUNDOCK_CONVO_ID === convo);
+  const flags = (i) => i.argv.filter((a) => a.startsWith('--'));
+  const read = (i) => h.readStdinLines().filter((l) => l.pid === i.pid).map((l) => { const line = JSON.parse(l.line); return [Object.keys(line), line.type]; });
+  const MESSAGE = [['type', 'message'], 'user'];
+  say(chain, 'off stdin chain');
+  assert.ok(await h.waitUntil(() => started(chain).length === 3 && started(chain).every((i) => read(i).length > 0), { timeout: 20000 }), 'Wren, Ash and Wren again each read a message');
+  const resumed = open('off-stdin-resumed');
+  const since = client.messages.length;
+  client.send({ type: 'chat', conversationId: resumed, agent: 'wren', content: 'off stdin carry on', sessionId: 'stub-prior-session' });
+  await turnDone(resumed, since);
+  const single = open('off-stdin-single');
+  process.env.RUNDOCK_LEGACY_SPAWN = '1';
+  try { await turnDone(single, say(single, 'off stdin carry on')); } finally { delete process.env.RUNDOCK_LEGACY_SPAWN; }
+  const all = [...started(chain), ...started(resumed), ...started(single)];
+  assert.deepStrictEqual(all.map(read), Array(5).fill([MESSAGE]), 'each reads its one message');
+  assert.deepStrictEqual(all.map((i, n) => [(STARTED[n] || [])[0], flags(i)]), STARTED);
+});
+
 // EACH READER OF THE SWITCH IN THE STREAM, THE HOLDS AND THE SPAWNS reads it
 // when it is used, never a copy taken at load: the server here loaded with
 // helpers off, and turned on afterwards, each reader acts. One assertion per
