@@ -151,11 +151,15 @@ function helperToolUse(parentToolUseId, name, input = {}, id = `toolu_helper_${n
   return helperLine({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } }, parentToolUseId);
 }
 
-function taskStarted({ taskId, toolUseId, description = '', subagentType } = {}) {
+// A Claude Code that names a helper's run and says whether it is in the
+// background gives both, `runId` and `background`; an older one neither.
+function taskStarted({ taskId, toolUseId, description = '', subagentType, runId, background } = {}) {
   return {
     type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: toolUseId,
     description, task_type: 'local_agent',
     ...(subagentType ? { subagent_type: subagentType } : {}),
+    ...(runId ? { run_id: runId } : {}),
+    ...(background === undefined ? {} : { is_backgrounded: background, spawn_depth: 1 }),
   };
 }
 
@@ -170,6 +174,31 @@ function taskProgress({ taskId, toolUseId, description = '', lastToolName, usage
 // status: completed, killed or failed.
 function taskUpdated(taskId, status) {
   return { type: 'system', subtype: 'task_updated', task_id: taskId, status };
+}
+
+// The same line as a Claude Code that names a run writes it: what changed is
+// its patch ({ status }, or { is_backgrounded: true } for a call moved to the
+// background).
+function taskPatched(taskId, patch) {
+  return { type: 'system', subtype: 'task_updated', task_id: taskId, patch };
+}
+
+// What the result of a turn that answers a queued report carries besides: the
+// run the report came from. Reports answered together give one result each,
+// and all but the last have no turns and no words.
+function wakeFields(runId, numTurns = 1) {
+  return { num_turns: numTurns, origin: { kind: 'task-notification', producer: 'session-task', runId } };
+}
+
+// A Claude Code given an id with a message says what becomes of it, in lines of
+// their own: queued as it is read, started as a turn begins for it or takes it
+// in, and completed at that turn's result, which carries the fields below: the
+// id of every message the turn answered, and the first of them by itself.
+function commandLifecycle(uuid, state) {
+  return { type: 'command_lifecycle', command_uuid: uuid, state };
+}
+function answeredFields(uuids) {
+  return uuids.length ? { user_message_uuid: uuids[0], user_message_uuids: [...uuids] } : {};
 }
 
 // status: completed, failed or stopped (a stopped helper is a killed one).
@@ -197,5 +226,5 @@ module.exports = {
   toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop,
   assistantMessage, result, textTurn, toLines, MARKERS, sandboxOverrideDenied, toolResult,
   helperLine, taskStarted, taskProgress, taskUpdated, taskNotification,
-  helperToolUse, leadToolResult,
+  helperToolUse, leadToolResult, taskPatched, wakeFields, commandLifecycle, answeredFields,
 };
