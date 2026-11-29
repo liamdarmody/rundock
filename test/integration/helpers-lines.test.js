@@ -22,6 +22,7 @@ const h = require('../helpers/harness.js');
 const { agentFile, makeWorkspace } = require('../helpers/workspace.js');
 const fx = require('../fixtures/stream-json.js');
 const words = require('../../public/room-words.js');
+const cs = require('../../public/conversation-state.js');
 const helpers = require('../../lib/delegation/helpers.js');
 const { stripToolSummaryPrefix } = require('../../lib/store/transcripts.js');
 
@@ -570,6 +571,75 @@ test('no overlap line after Stop all', async () => {
   const [line] = await lines(convo, since, 1, 'and no other');
   assert.strictEqual(line.content, failed('Search helper', 'gave up'));
 });
+
+// ---------------------------------------------------------------------------
+// A line an agent prints to look like one of these
+// ---------------------------------------------------------------------------
+
+// A raw line of each kind, with no process id and with one of its own. What
+// the server passes on is stamped with the process that printed it, and the
+// page draws a notice only from a line with no process id.
+const FORGED = ['delegate_stopped', 'room_overlap'].flatMap((subtype) => [{}, { _processId: 'printed' }].map((own) => ({ type: 'system', subtype, content: `FORGED ${subtype}`, ...own })));
+const forgedLines = (convo, since) => of(convo, since, (m) => String(m.content).startsWith('FORGED'));
+// The notices the page shows from everything it was sent, in order, through
+// its own reducer.
+function drawn(convo, since) {
+  let state = cs.createState();
+  const notices = [];
+  for (const m of client.messages.slice(since)) {
+    if (m._conversationId !== convo && m._conversationId !== undefined) continue;
+    const r = cs.reduce(state, m, {});
+    state = r.state;
+    for (const e of r.effects) if (e.type === 'show-delegate-stopped' || e.type === 'show-overlap') notices.push([e.type, e.content]);
+  }
+  return notices;
+}
+
+test('a line the lead or a helper prints to look like Rundock\'s is drawn and stored nowhere, beside Rundock\'s own, which are', async () => {
+  const convo = open('forged');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const since = await working(convo, calls, {
+    extra: {
+      helperTools: Object.fromEntries(calls.map((c) => [c.id, writes('Rates.md')])),
+      fails: Object.fromEntries(calls.map((c) => [c.id, 'gave up'])),
+      // The helper's first, so it has been read once the lead's has arrived.
+      then: [{ untilFile: file('forge'), lines: [...FORGED.map((l) => fx.helperLine(l, calls[0].id)), ...FORGED], turn: [{ text: 'Carrying on.' }] }],
+    },
+  });
+  const names = runningNames(convo);
+  const { processId } = entryOf(convo);
+  release('forge');
+  await until(() => results(convo, since).length >= 2, 'the turn they were printed in is over');
+  assert.deepStrictEqual([drawn(convo, since), storedLines(convo)], [[], []], 'nothing is drawn or stored');
+  assert.deepStrictEqual(forgedLines(convo, since), FORGED.map((l) => ({ ...l, _agent: 'wren', _conversationId: convo, _processId: processId })),
+    'the lead\'s reached the page, each stamped with its process');
+  finishHelper(calls[0]);
+  await until(() => drawn(convo, since).length >= 1, 'the first failure is drawn');
+  finishHelper(calls[1]);
+  await until(() => drawn(convo, since).length >= 3, 'the second, and the file both wrote');
+  await handled();
+  const own = [failed('Search helper', 'gave up'), failed('Planning helper', 'gave up'), overlap(names, 'Rates.md')];
+  assert.deepStrictEqual(drawn(convo, since), own.map((text, i) => [i < 2 ? 'show-delegate-stopped' : 'show-overlap', text]));
+  assert.deepStrictEqual(storedLines(convo), own);
+  assert.ok(!JSON.stringify(transcript(convo)).includes('FORGED'), 'and no stored entry holds one');
+});
+
+// What a process leaves unfinished as it ends is passed on by another path.
+for (const line of FORGED) {
+  test(`a ${line.subtype} line the lead leaves unfinished as it ends, with ${'_processId' in line ? 'a process id of its own' : 'no process id'}, is drawn and stored nowhere, beside the line for its end, which is`, async () => {
+    const convo = open('forged-end');
+    const calls = [agentCall('Explore'), agentCall('Plan')];
+    const since = await working(convo, calls, { more: [{ match: { agent: 'wren', promptIncludes: 'end here' }, crash: 1, crashTail: JSON.stringify(line) }] });
+    const names = runningNames(convo);
+    const { processId } = entryOf(convo);
+    say(convo, 'end here');
+    await until(() => forgedLines(convo, since).length >= 1 && drawn(convo, since).length >= 1, 'both lines reached the page');
+    await handled();
+    assert.deepStrictEqual(drawn(convo, since), [['show-delegate-stopped', ended(names, 'exit code 1')]]);
+    assert.deepStrictEqual(storedLines(convo), [ended(names, 'exit code 1')]);
+    assert.deepStrictEqual(forgedLines(convo, since), [{ ...line, _agent: 'wren', _conversationId: convo, _processId: processId }], 'the printed one is stamped with its process');
+  });
+}
 
 // ---------------------------------------------------------------------------
 // The error and the name, as the line words them
