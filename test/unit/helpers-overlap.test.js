@@ -4,7 +4,9 @@
 // Each row keeps, on the server only, the paths its helper wrote: the files
 // its own lines name in a Write, Edit, MultiEdit or NotebookEdit call, or in a
 // Codex file change. When the batch's last running row ends, each path two or
-// more of its rows wrote is named in one line for the person.
+// more of its rows wrote is named in one line for the person. The line for a
+// Codex helper that failed before its lead recorded it is read here too: the
+// same client and module make it.
 //
 // Reached through the modules' own exports, never the server, so it writes
 // nothing into the checkout: the only folder it makes is a temporary
@@ -488,5 +490,25 @@ describe('a batch under a Codex lead', () => {
     for (const id of ['rates', 'deck']) ends(id);
     over('completed');
     said([`${both('deck and rates', 'Deck.md')} ${SHELL}`]);
+  });
+
+  // Nothing is told of its end once it is recorded, so its line comes from the
+  // start it is recorded with. One that completed as early has none.
+  test('a helper that failed before Fern recorded it has one failure line, with its name and its error, after Fern\'s reply and the record', async () => {
+    const { convo, feed, recorded, starts, ends, over } = await fern();
+    const fails = (error) => feed(P.turnCompleted('h1', 'turn-h1', 'failed', { message: error }));
+    feed(P.subAgentThreadStarted('h1', { nickname: 'rates' }));
+    for (const id of ['h1', 'deck']) starts(id);
+    fails('rate\n  limited');
+    ends('deck');
+    for (const id of ['h1', 'deck']) recorded(id);
+    fails('told again');
+    const lines = () => sent.filter((m) => m.type === 'system');
+    assert.deepStrictEqual([stored, lines()], [[], []], 'nothing yet: Fern\'s turn is open');
+    over('completed');
+    const want = 'rates stopped before finishing\nCodex reported an error for rates: rate limited. Anything rates changed before stopping is still in your workspace.';
+    assert.deepStrictEqual(stored, [{ convo, role: 'system', agent: null, text: want, type: 'delegation' }]);
+    assert.deepStrictEqual(lines(), [{ type: 'system', subtype: 'delegate_stopped', _conversationId: convo, content: want }]);
+    assert.deepStrictEqual(order(convo), ['go', 'Fern is done.', 'helpers', 'delegation']);
   });
 });
