@@ -269,6 +269,110 @@ describe('a running row\'s Stop on Claude Code', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// A waiting row's Stop
+// ---------------------------------------------------------------------------
+
+describe('a waiting row\'s Stop', () => {
+  const WAITING = "The person stopped this helper before it started. Don't start it again; say plainly that its part wasn't done.";
+  const five = (p) => Array.from({ length: 5 }, (_, i) => call(`${p}${i + 1}`, 'Explore'));
+  // Five running and `more` held behind them, in order.
+  async function holding(p, more) {
+    const { convo, entry } = open();
+    const calls = [...five(p), ...more];
+    const answers = ask(convo, entry, calls);
+    await Promise.all(answers.slice(0, 5));
+    for (const c of calls.slice(0, 5)) started(convo, entry, c);
+    assert.deepStrictEqual(states(convo).slice(5), more.map(() => 'waiting'), 'the rest wait');
+    return { convo, entry, calls, held: answers.slice(5) };
+  }
+  const settled = (promise) => Promise.race([promise.then(() => 'answered'), new Promise((r) => setImmediate(() => r('open')))]);
+
+  test('the held call is refused at once with the stopped notice, and its row is kept, stopped by the person, with nothing left by a run it never had', async () => {
+    const { convo, entry, held } = await holding('wa', [call('wa6', 'Plan')]);
+    stop({ [convo]: entry }, convo, 'wa6');
+    assert.deepStrictEqual(await held[0], { allow: false, notice: WAITING });
+    const r = row(convo, 'wa6');
+    assert.deepStrictEqual([r.state, r.stoppedBy, r.capped, r.report, r.durationMs, r.tokens], ['killed', 'person', undefined, null, null, null]);
+    assert.strictEqual(changes(convo).pop().helpers.find((x) => x.toolUseId === 'wa6').stoppedBy, 'person', 'the page is sent it');
+    assert.deepStrictEqual(entry.lines, [], 'no task to stop');
+    assert.strictEqual(helpers.runningCount(convo), 5, 'the five run on');
+    ended(convo, entry, call('wa1', 'Explore'));
+    assert.deepStrictEqual([row(convo, 'wa6').state, helpers.runningCount(convo)], ['killed', 4], 'a slot freed later starts nothing');
+  });
+
+  test('a stopped waiting teammate joins the set', async () => {
+    const { convo, entry, held } = await holding('wb', [call('wb6', 'ash')]);
+    stop({ [convo]: entry }, convo, 'wb6');
+    assert.deepStrictEqual(await held[0], { allow: false, notice: STOPPED_ASH }, 'refused as a stopped teammate');
+    assert.deepStrictEqual(stopped(convo), ['ash']);
+    const [again] = ask(convo, entry, [call('wb7', 'ash'), call('wb8', 'Plan')]);
+    assert.deepStrictEqual(await again, { allow: false, notice: STOPPED_ASH }, 'and again');
+  });
+
+  test('a stopped waiting built-in helper adds nothing to the set', async () => {
+    const { convo, entry, held } = await holding('wc', [call('wc6', 'Explore')]);
+    stop({ [convo]: entry }, convo, 'wc6');
+    assert.deepStrictEqual(await held[0], { allow: false, notice: WAITING });
+    assert.deepStrictEqual(stopped(convo), []);
+  });
+
+  test('a second stop on a stopped waiting row', async () => {
+    const { convo, entry, held } = await holding('wd', [call('wd6', 'Explore')]);
+    stop({ [convo]: entry }, convo, 'wd6');
+    await held[0];
+    const at = changes(convo).length;
+    stop({ [convo]: entry }, convo, 'wd6');
+    assert.deepStrictEqual([entry.lines, changes(convo).length, row(convo, 'wd6').state], [[], at, 'killed'], 'the row is final');
+  });
+
+  test('stopping the first of two holds', async () => {
+    const { convo, entry, held } = await holding('we', [call('we6', 'Explore'), call('we7', 'Explore'), call('we8', 'Explore')]);
+    stop({ [convo]: entry }, convo, 'we6');
+    assert.deepStrictEqual(await held[0], { allow: false, notice: WAITING });
+    assert.deepStrictEqual(states(convo).slice(5), ['killed', 'waiting', 'waiting']);
+    ended(convo, entry, call('we2', 'Explore'));
+    assert.deepStrictEqual(await held[1], { allow: true }, 'the next held starts first');
+    assert.strictEqual(await settled(held[2]), 'open', 'the one after it still waits');
+    ended(convo, entry, call('we3', 'Explore'));
+    assert.deepStrictEqual(await held[2], { allow: true });
+    assert.deepStrictEqual(states(convo).slice(5), ['killed', 'running', 'running']);
+  });
+
+  test('one answer for a stop and a timeout', async (t) => {
+    // The hold's own callback is kept and run by hand, so each can be run in
+    // the tick the other is.
+    const callbacks = [];
+    const real = global.setTimeout;
+    t.mock.method(global, 'setTimeout', (fn, ms, ...rest) => {
+      if (ms !== helpers.HELPER_HOLD_MS) return real(fn, ms, ...rest);
+      callbacks.push(fn);
+      return real(() => {}, 0);
+    });
+    const one = await holding('wf', [call('wf6', 'Explore')]);
+    stop({ [one.convo]: one.entry }, one.convo, 'wf6');
+    callbacks[0]();
+    assert.deepStrictEqual(await one.held[0], { allow: false, notice: WAITING }, 'the stop first: its answer');
+    assert.deepStrictEqual([row(one.convo, 'wf6').state, row(one.convo, 'wf6').stoppedBy, row(one.convo, 'wf6').capped], ['killed', 'person', undefined]);
+    const two = await holding('wg', [call('wg6', 'Explore')]);
+    callbacks[1]();
+    stop({ [two.convo]: two.entry }, two.convo, 'wg6');
+    assert.deepStrictEqual(await two.held[0], { allow: false, notice: helpers.NOTICES.cap }, 'the timeout first: its answer');
+    assert.deepStrictEqual([row(two.convo, 'wg6').state, row(two.convo, 'wg6').stoppedBy, row(two.convo, 'wg6').capped], ['killed', undefined, true]);
+    assert.strictEqual(callbacks.length, 2, 'each hold has one timer');
+  });
+
+  test('a waiting row\'s stop in another conversation, or under a replaced lead, is ignored', async () => {
+    const one = await holding('wh', [call('wh6', 'Explore')]);
+    const two = open();
+    stop({ [one.convo]: one.entry, [two.convo]: two.entry }, two.convo, 'wh6');
+    stop({ [one.convo]: lead() }, one.convo, 'wh6');
+    assert.strictEqual(await settled(one.held[0]), 'open');
+    stop({ [one.convo]: one.entry }, one.convo, 'wh6');
+    assert.deepStrictEqual(await one.held[0], { allow: false, notice: WAITING });
+  });
+});
+
 // Each message names a row the conversation's own run doesn't hold running,
 // so nothing is written. Each test also stops a row that may be, which is.
 describe('stop_helper outside its run is ignored', () => {

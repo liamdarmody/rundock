@@ -230,6 +230,57 @@ test('a stop that fails keeps the row\'s Stop', async () => {
   for (const c of calls) finishHelper(c);
 });
 
+// ---------------------------------------------------------------------------
+// A waiting row's Stop
+// ---------------------------------------------------------------------------
+
+// What the hook told the runtime for a call, once it has.
+function hookAnswer(c) {
+  const logged = h.readHookAnswers().find((a) => a.toolUseId === c.id);
+  return logged && logged.answer ? logged.answer.hookSpecificOutput : null;
+}
+// Six calls in one message: five run, and the one held is `held`.
+async function sixCalls(convo, text) {
+  const calls = Array.from({ length: 6 }, () => agentCall('Explore'));
+  h.writeScenario([rule(text, calls)]);
+  const since = say(convo, text);
+  const rows = await rowsWhen(convo, since, (r) => r.length === 6 && r.filter((x) => x.state === 'waiting').length === 1, 'one waits');
+  const held = calls.find((c) => rowIn(rows, c).state === 'waiting');
+  const ran = calls.filter((c) => c !== held);
+  await until(() => ran.every((c) => of(convo, since, (m) => m.type === 'system' && m.subtype === 'task_started' && m.tool_use_id === c.id).length), 'each of the five has started');
+  return { calls, since, held, ran };
+}
+
+test('a waiting row\'s Stop refuses its call through the hook at once, and its row is kept', async () => {
+  const convo = open('stop-waiting');
+  const { since, held, ran } = await sixCalls(convo, 'six, one stopped waiting');
+  stop(convo, held);
+  await until(() => hookAnswer(held), 'the held call was answered');
+  assert.deepStrictEqual(hookAnswer(held), { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: helpers.NOTICES.stoppedWaiting });
+  const rows = await rowsWhen(convo, since, (r) => rowIn(r, held).state === 'killed', 'the waiting row ended');
+  assert.strictEqual(rowIn(rows, held).stoppedBy, 'person');
+  assert.deepStrictEqual(ran.map((c) => rowIn(rows, c).state), Array(5).fill('running'));
+  assert.deepStrictEqual(controlLines(convo), [], 'no task to stop');
+  finishHelper(ran[0]);
+  await rowsWhen(convo, since, (r) => rowIn(r, ran[0]).state === 'completed', 'a slot frees');
+  assert.strictEqual(rowIn(helpers.helperRows(convo), held).state, 'killed', 'and starts nothing');
+  for (const c of ran) finishHelper(c);
+});
+
+test('a waiting row that started', async () => {
+  const convo = open('stop-started');
+  const { since, held, ran } = await sixCalls(convo, 'six, one starts');
+  finishHelper(ran[0]);
+  await rowsWhen(convo, since, (r) => rowIn(r, held).state === 'running', 'the held one starts');
+  await until(() => of(convo, since, (m) => m.type === 'system' && m.subtype === 'task_started' && m.tool_use_id === held.id).length, 'and is reported');
+  stop(convo, held);
+  const [line] = await controlSent(convo, 1);
+  assert.deepStrictEqual(line.request, { subtype: 'stop_task', task_id: `task_${held.id}` }, 'stopped as a running row is');
+  const rows = await rowsWhen(convo, since, (r) => rowIn(r, held).state === 'killed', 'and ends');
+  assert.strictEqual(rowIn(rows, held).stoppedBy, 'person');
+  for (const c of ran) finishHelper(c);
+});
+
 test('a stop asked for before its helper has started is sent as it starts', async () => {
   const convo = open('stop-early');
   const calls = [agentCall('Explore'), agentCall('Explore')];
