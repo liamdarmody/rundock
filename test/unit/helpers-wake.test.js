@@ -22,6 +22,7 @@ const transcripts = require(path.join(ROOT, 'lib', 'store', 'transcripts.js'));
 const { handleCancel } = require(path.join(ROOT, 'lib', 'protocol', 'handlers', 'process-control.js'));
 const fx = require('../fixtures/stream-json.js');
 const { makeWorkspace, agentFile, cleanup } = require('../helpers/workspace.js');
+const { declareLead } = require('../helpers/declared-lead.js');
 
 // The wait as the module ships it, read before any test here patches it.
 const SHIPPED = helpers.WAKE_WAIT_MS;
@@ -477,6 +478,7 @@ test('the wait keeps no process alive', (t) => {
 
 test('a helper that ended between an interrupt Rundock wrote and that turn\'s result owes nothing', (t) => {
   const lead = wiredLead(t);
+  declareLead(lead.entry.process);
   lead.emit(started('a'), started('b'), ended('b'), words('Working.'));
   handleCancel({ processes: new Map([[lead.convo, lead.entry]]), pendingPermissions: new Map(), broadcast() {} }, null, { conversationId: lead.convo });
   const [line] = lead.entry.process.said;

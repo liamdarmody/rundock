@@ -20,7 +20,11 @@ const path = require('node:path');
 const h = require('../helpers/harness.js');
 const { agentFile } = require('../helpers/workspace.js');
 const { MARKERS } = require('../fixtures/stream-json.js');
+const { declaredScenario } = require('../helpers/declared-lead.js');
+const words = require('../../public/room-words.js');
 const helpers = require('../../lib/delegation/helpers.js');
+
+const SHIPPED = { answerMs: helpers.STOP_ANSWER_MS };
 
 let client;
 before(async () => {
@@ -38,6 +42,7 @@ before(async () => {
 });
 const opened = new Set();
 afterEach(() => {
+  helpers.STOP_ANSWER_MS = SHIPPED.answerMs;
   for (const convo of opened) h.reapConvo(convo);
   opened.clear();
 });
@@ -154,3 +159,161 @@ for (const [how, tail] of [['whole', ANSWER], ['cut short', ANSWER.slice(0, -30)
     assert.deepStrictEqual(read(convo), [[DECLARED, 'user']], 'and it was declared to');
   });
 }
+
+// ---------------------------------------------------------------------------
+// Offered only where it spares every helper
+// ---------------------------------------------------------------------------
+
+const release = (name) => fs.writeFileSync(file(name), '');
+const finishHelper = (c) => release(`finish-${c.id}`);
+function call(background) {
+  const n = ++seq;
+  return { id: `toolu_reply_${n}`, background, input: { subagent_type: 'Explore', description: `Part ${n}`, prompt: `Brief number ${n}.`, ...(background ? { run_in_background: true } : {}) } };
+}
+const back = () => call(true);
+const front = () => call(false);
+// The rule for one message of Wren's that starts these calls and then goes on
+// replying until her reply is stopped or `held-<name>` is released.
+function rule(text, calls, name, extra = {}) {
+  return {
+    match: { agent: 'wren', promptIncludes: text }, helpers: true, running: true,
+    backgrounded: Object.fromEntries(calls.map((c) => [c.id, c.background])),
+    finishOn: Object.fromEntries(calls.map((c) => [c.id, file(`finish-${c.id}`)])),
+    turn: [{ text: 'Starting these.' }, ...calls.map((c) => ({ agentTool: c.input, id: c.id }))],
+    reply: [{ text: 'While they work, ' }, { holdUntil: file(`held-${name}`) }, { text: 'and that is all.' }],
+    ...extra,
+  };
+}
+const changes = (convo, since = 0) => of(convo, since, (m) => m.type === 'helpers_changed');
+const cancels = (convo, since = 0) => of(convo, since, (m) => m.type === 'system' && m.subtype === 'cancelled');
+const entryOf = (convo) => h.internal.chatProcesses.get(convo);
+const rowIn = (rows, c) => rows.find((r) => r.toolUseId === c.id);
+const live = (convo, calls) => calls.map((c) => { const r = rowIn(helpers.helperRows(convo), c) || {}; return [r.state, r.stoppedBy]; });
+const stored = (convo) => (h.internal.loadTranscript(convo) || []).filter((e) => e.type === 'helpers');
+const controlLines = (convo) => h.readControlLines().filter((l) => l.convo === convo).map((l) => l.line.request.subtype);
+// What the page was last told of the reply's Stop.
+const offered = (convo, since) => { const all = changes(convo, since); return all.length > 0 && all[all.length - 1].replyStop === true; };
+const streamed = (convo, since) => of(convo, since, (m) => m.type === 'stream_event' && m.event.delta && m.event.delta.type === 'text_delta').map((m) => m.event.delta.text).join('');
+const taskStarted = (convo, since, c) => of(convo, since, (m) => m.type === 'system' && m.subtype === 'task_started' && m.tool_use_id === c.id).length > 0;
+// Wren replying while these work, each of them reported started.
+async function replying(convo, calls, { name = convo, extra, scenario } = {}) {
+  const text = `reply in ${convo}`;
+  h.writeScenario([rule(text, calls, name, extra)], declaredScenario(scenario));
+  const since = say(convo, text);
+  await until(() => calls.every((c) => taskStarted(convo, since, c)), 'each has started');
+  await until(() => streamed(convo, since).endsWith('While they work, '), 'Wren is replying');
+  return since;
+}
+// Everything sent so far has been handled: the server answers in order.
+async function handled() {
+  const since = client.messages.length;
+  client.send({ type: 'get_conversations' });
+  await client.waitFor((m) => m.type === 'conversations', { since, timeout: 10000, label: 'the conversation list' });
+}
+async function activeRow(convo) {
+  const other = await h.connect();
+  try {
+    const { msg } = await other.waitFor((m) => m.type === 'active_processes', { label: 'active_processes' });
+    return msg.processes.find((p) => p.conversationId === convo);
+  } finally {
+    other.close();
+  }
+}
+const stop = (convo, extra = {}) => client.send({ type: 'cancel', conversationId: convo, ...extra });
+// Everyone was stopped: each row reads the person's, live and stored, Wren's
+// process ended and nothing but that was done to it.
+async function stoppedEveryone(convo, since, calls, pid) {
+  await until(() => dones(convo, since).length === 1, 'the page was unblocked');
+  assert.deepStrictEqual(cancels(convo, since).map((m) => 'replyOnly' in m), [false], 'everyone, not the reply alone');
+  const rows = changes(convo, since).pop().helpers;
+  assert.deepStrictEqual(calls.map((c) => words.stateWords(rowIn(rows, c), 'it')), calls.map(() => 'Stopped by you'), 'live');
+  await until(() => stored(convo).length === 1, 'the batch is kept');
+  assert.deepStrictEqual(calls.map((c) => words.stateWords(stored(convo)[0].rows.find((r) => r.task === c.input.description), 'it')), calls.map(() => 'Stopped by you'), 'and stored');
+  assert.ok(await h.waitForPidExit(pid, 10000), 'Wren\'s process ended');
+  assert.deepStrictEqual(controlLines(convo), [], 'no control line was written');
+}
+
+test('the reply stops, the background helpers wake the lead', async () => {
+  const convo = open('reply-wakes');
+  const calls = [back(), back()];
+  const wakes = [{ answers: 2, turn: [{ text: 'Both are back.' }] }];
+  const since = await replying(convo, calls, { extra: { wakes } });
+  await until(() => offered(convo, since), 'the reply\'s Stop is offered');
+  assert.strictEqual((await activeRow(convo)).replyStop, true, 'and to a page that reloads');
+  const { pid } = entryOf(convo).process;
+  const at = client.messages.length;
+  stop(convo);
+  await until(() => cancels(convo, since).length === 1 && results(convo, since).length === 1, 'the reply ended');
+  assert.strictEqual(cancels(convo, since)[0].replyOnly, true, 'alone');
+  assert.deepStrictEqual(controlLines(convo), ['interrupt']);
+  assert.deepStrictEqual(live(convo, calls), Array(2).fill(['running', undefined]), 'no row changed');
+  assert.deepStrictEqual([changes(convo, at).length, dones(convo, since).length, h.pidAlive(pid)], [0, 0, true], 'nor was the page told one had, and Wren\'s process runs on');
+  for (const c of calls) finishHelper(c);
+  await until(() => dones(convo, since).length === 1, 'they finished, and Wren went on to the end');
+  assert.deepStrictEqual(results(convo, since).map((m) => m.result), ['', 'Both are back.'], 'woken once, with what both found');
+  assert.deepStrictEqual(stored(convo)[0].rows.map((r) => [r.state, r.stoppedBy]), Array(2).fill(['completed', undefined]), 'and nobody stopped them');
+  assert.strictEqual(entryOf(convo).process.pid, pid);
+});
+
+test('one foreground helper', async () => {
+  const convo = open('reply-front');
+  const calls = [back(), front()];
+  const since = await replying(convo, calls);
+  assert.strictEqual(offered(convo, since), false, 'Stop all is offered');
+  assert.ok(!('replyStop' in await activeRow(convo)), 'to a page that reloads too');
+  const { pid } = entryOf(convo).process;
+  stop(convo);
+  await stoppedEveryone(convo, since, calls, pid);
+});
+
+test('offered again once the foreground helper ends', async () => {
+  const convo = open('reply-again');
+  const calls = [back(), front()];
+  const since = await replying(convo, calls);
+  assert.strictEqual(offered(convo, since), false);
+  finishHelper(calls[1]);
+  await until(() => offered(convo, since), 'it is offered');
+  assert.strictEqual(rowIn(changes(convo, since).pop().helpers, calls[1]).state, 'completed', 'as the foreground one ends');
+  stop(convo);
+  await until(() => cancels(convo, since).length === 1 && results(convo, since).length === 1, 'the reply ended');
+  assert.strictEqual(cancels(convo, since)[0].replyOnly, true);
+  assert.deepStrictEqual(live(convo, calls), [['running', undefined], ['completed', undefined]], 'and no row changed');
+  finishHelper(calls[0]);
+});
+
+// Each way a lead's own Claude Code may not spare its helpers, every one of
+// them in the background.
+for (const [why, scenario] of [
+  ['a declaration never answered', { control: { initialize: 'none' } }],
+  ['a declaration answered with an error', { control: { initialize: 'error' } }],
+  ['a Claude Code older than the one that spares them', { version: '2.1.245' }],
+  ['a Claude Code that names no version', { version: undefined }],
+]) {
+  test(why, async () => {
+    const convo = open('reply-closed');
+    const calls = [back(), back()];
+    const since = await replying(convo, calls, { scenario });
+    await until(() => calls.every((c) => helpers.helperRows(convo).some((r) => r.toolUseId === c.id)), 'both are rows');
+    assert.strictEqual(changes(convo, since).some((m) => 'replyStop' in m), false, 'Stop all is offered throughout');
+    const { pid } = entryOf(convo).process;
+    stop(convo);
+    await stoppedEveryone(convo, since, calls, pid);
+  });
+}
+
+test('a declaration answered after the time a control line is given', async () => {
+  const convo = open('reply-late');
+  helpers.STOP_ANSWER_MS = 50;
+  const calls = [back()];
+  const since = await replying(convo, calls, { scenario: { control: { initializeUntilFile: file('late') } } });
+  await h.delay(150);
+  assert.strictEqual(offered(convo, since), false, 'not answered yet');
+  release('late');
+  await until(() => offered(convo, since), 'the page is told once it is');
+  helpers.STOP_ANSWER_MS = SHIPPED.answerMs;
+  stop(convo);
+  await until(() => cancels(convo, since).length === 1 && results(convo, since).length === 1, 'the reply ended');
+  assert.deepStrictEqual([cancels(convo, since)[0].replyOnly, live(convo, calls)], [true, [['running', undefined]]]);
+  assert.ok(!client.messages.some((m) => m.type === 'control_response'), 'and no answer ever reached the page');
+  finishHelper(calls[0]);
+});
