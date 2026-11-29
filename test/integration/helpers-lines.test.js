@@ -4,7 +4,8 @@
 //
 // A helper that fails gets one line in the conversation, naming it and the
 // error its runtime reported. A lead that ends with helpers running gets one
-// line naming them all. Each line is read where a person would: in the stored
+// line naming them all, and a batch with a file two of its helpers wrote gets
+// one naming it. Each line is read where a person would: in the stored
 // transcript, and among what the page was sent.
 //
 // The switch is a module attribute, turned on here after boot, and the
@@ -494,6 +495,80 @@ test('a conversation deleted while its helpers run is not listed again by a line
   entryOf(convo).process.kill('SIGKILL');
   await lines(convo, since, 2, 'and the lead\'s end line');
   assert.strictEqual(await listed(), false, 'and it is not listed again');
+});
+
+// ---------------------------------------------------------------------------
+// A file two helpers of a batch wrote
+// ---------------------------------------------------------------------------
+
+const writes = (file) => [{ name: 'Write', input: { file_path: path.join(h.workspaceDir, file), content: 'x' } }];
+const overlap = (names, files) => `${words.list(names)} both edited ${files}, so one may have overwritten the other's changes. Edits made by shell commands aren't checked.`;
+
+test('two helpers that wrote the same file are named once the batch ends, after the reply and the record', async () => {
+  const convo = open('overlap-reply');
+  const calls = [agentCall('ash'), agentCall('example-research-lead')];
+  const since = await working(convo, calls, {
+    card: true, extra: {
+      helperTools: Object.fromEntries(calls.map((c) => [c.id, writes('Acme-Proposal-Draft.md')])),
+      reports: Object.fromEntries(calls.map((c) => [c.id, 'Drafted.'])),
+      then: [{ untilFile: file('wake-overlap'), turn: [{ text: 'Both are back.' }] }],
+    },
+  });
+  const names = runningNames(convo);
+  for (const c of calls) finishHelper(c);
+  await rowsWhen(convo, since, (r) => r.every((x) => x.state === 'completed' && x.report), 'both reported');
+  await handled();
+  assert.deepStrictEqual(sentLines(convo, since), [], 'nothing yet: their results began Wren\'s turn');
+  release('wake-overlap');
+  const [line] = await lines(convo, since, 1, 'one line');
+  assert.deepStrictEqual(line, { type: 'system', subtype: 'room_overlap', _conversationId: convo, content: overlap(names, 'Acme-Proposal-Draft.md') });
+  assert.deepStrictEqual(storedOrder(convo).slice(1), ['agent:Starting these.', 'record', 'agent:Both are back.', `overlap:${line.content}`]);
+  assert.deepStrictEqual(sentOrder(convo, since), ['result:Starting these.', 'result:Both are back.', `room_overlap:${line.content}`]);
+  const [entry] = transcript(convo).filter((t) => t.type === 'overlap');
+  assert.deepStrictEqual([entry.role, entry.agent], ['system', null]);
+});
+
+test('a batch that ends while the lead waits has its overlap said at once, after its failures', async () => {
+  const convo = open('overlap-waits');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const since = await working(convo, calls, {
+    extra: {
+      helperTools: Object.fromEntries(calls.map((c) => [c.id, writes('Rates.md')])),
+      fails: Object.fromEntries(calls.map((c) => [c.id, 'gave up'])),
+    },
+  });
+  const names = runningNames(convo);
+  for (const c of calls) finishHelper(c);
+  const sent = await lines(convo, since, 3, 'a line each, and one for the file');
+  assert.deepStrictEqual(sent.map((m) => m.content).sort(), [failed('Planning helper', 'gave up'), failed('Search helper', 'gave up'), overlap(names, 'Rates.md')].sort());
+  assert.strictEqual(sent[2].content, overlap(names, 'Rates.md'), 'the file\'s last');
+  assert.deepStrictEqual(storedOrder(convo).slice(1, 3), ['agent:Starting these.', 'record']);
+});
+
+test('a lead that ends has its own line, then its batch\'s overlap', async () => {
+  const convo = open('overlap-end');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const since = await working(convo, calls, { extra: { ...exits('overlap'), helperTools: Object.fromEntries(calls.map((c) => [c.id, writes('Rates.md')])) } });
+  const names = runningNames(convo);
+  release('exit-overlap');
+  const sent = await lines(convo, since, 2, 'two lines');
+  assert.deepStrictEqual(sent.map((m) => m.content), [ended(names, 'exit code 1'), overlap(names, 'Rates.md')]);
+});
+
+test('no overlap line after Stop all', async () => {
+  const convo = open('overlap-stopall');
+  const calls = [agentCall('Explore'), agentCall('Plan'), agentCall('Plan')];
+  const since = await working(convo, calls, { extra: { fails: { [calls[0].id]: 'gave up' }, helperTools: Object.fromEntries(calls.map((c) => [c.id, writes('Rates.md')])) } });
+  finishHelper(calls[0]);
+  await lines(convo, since, 1, 'the failure\'s line');
+  const proc = entryOf(convo).process;
+  const closed = new Promise((resolve) => proc.once('close', resolve));
+  client.send({ type: 'cancel', conversationId: convo, all: true });
+  await closed;
+  await handled();
+  assert.strictEqual(records(convo).length, 1, 'the batch ended');
+  const [line] = await lines(convo, since, 1, 'and no other');
+  assert.strictEqual(line.content, failed('Search helper', 'gave up'));
 });
 
 // ---------------------------------------------------------------------------

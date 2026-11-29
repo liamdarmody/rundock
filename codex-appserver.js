@@ -172,7 +172,8 @@ class CodexAppServer extends EventEmitter {
     // is kept until the process goes, however many start after it, so more
     // work for it is always seen and counted.
     this._helperThreads = new Map(); // helper threadId -> record
-    this._threadInfo = new Map();    // threadId -> { name, role, upkeep, depth, turnId, ended }
+    this._threadInfo = new Map();    // threadId -> { name, role, upkeep, depth, turnId, ended, error }
+    this._fileWrites = 0;            // the order helpers' file changes were read in
     this._restartAttempt = 0;
     this._restartTimer = null;
     this._readBuffer = '';
@@ -987,7 +988,7 @@ class CodexAppServer extends EventEmitter {
       threadId: item.agentThreadId, leadThreadId: state.threadId, leadTurnId: state.turnId,
       name: info.name || lastPart(item.agentPath) || item.agentThreadId, role: info.role || null,
       state: info.ended || 'running', turnId: info.turnId || null, step: null, file: null, capped: false, notify: state.helpers,
-      report: null, tokens: null, durationMs: null, error: info.error || null,
+      report: null, tokens: null, durationMs: null, error: info.error || null, files: new Map(),
     };
     this._helperThreads.set(rec.threadId, rec);
     this._tellHelper(rec, 'start');
@@ -997,7 +998,8 @@ class CodexAppServer extends EventEmitter {
   // A notification on a thread with no active turn of ours. A recorded
   // helper's turn, items and end are its own, and so are what it leaves: its
   // last completed agent message (its report), its thread's token total, its
-  // turn's time and what a turn that failed said went wrong: the turn's own
+  // turn's time, every path its file changes name with the order it was first
+  // written in, and what a turn that failed said went wrong: the turn's own
   // error, or else the thread's last error notification. Its streamed text
   // goes nowhere. True when the notification was a helper's.
   _onOtherThread(method, params) {
@@ -1039,6 +1041,8 @@ class CodexAppServer extends EventEmitter {
       rec.step = helperStep(params.item);
       const paths = params.item.type === 'fileChange' && Array.isArray(params.item.changes) ? params.item.changes : [];
       if (method === 'item/completed' && paths.length) rec.file = paths[paths.length - 1].path;
+      const named = method === 'item/completed' ? paths.map((c) => c.path).filter((p) => typeof p === 'string' && p) : [];
+      for (const p of named) if (!rec.files.has(p)) rec.files.set(p, ++this._fileWrites);
       if (JSON.stringify([rec.step, rec.file]) !== before) this._tellHelper(rec, 'update');
     } else if (method === 'thread/tokenUsage/updated') {
       const total = params.tokenUsage && params.tokenUsage.total && params.tokenUsage.total.totalTokens;

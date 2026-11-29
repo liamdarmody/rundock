@@ -1666,6 +1666,41 @@ test('a helper given more work after Fern\'s turn ended it is said on its own wh
   await linesAre(convo, since, [first, codexFailed('rates', 'gave up')], 'and its own line follows');
 });
 
+// TWO HELPERS THAT CHANGED THE SAME FILE, by the paths of their file changes.
+test('two Codex helpers that changed the same file are named once, after Fern\'s reply and the batch\'s record', async () => {
+  const convo = open('cxoverlap');
+  const gate = hold('cxoverlap');
+  const { since, lead } = await fernHolds(convo, 'OVERLAP-ONE', [
+    { nickname: 'rates', untilFile: gate, items: [{ type: 'fileChange', paths: [path.join(h.workspaceDir, 'docs', 'Rates.md'), 'Deck.md'] }] },
+    { nickname: 'deck', untilFile: gate, items: [{ type: 'fileChange', paths: ['docs/Rates.md'] }, { type: 'fileChange', paths: ['Other.md'] }] },
+  ]);
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed' && stateOf(rows, 'deck') === 'completed', 'both finished');
+  await handled();
+  assert.deepStrictEqual(sentLines(convo, since), [], 'nothing yet: Fern\'s turn is open');
+  release(lead);
+  await turnDone(convo, since);
+  const want = "rates and deck both edited docs/Rates.md, so one may have overwritten the other's changes. Edits made by shell commands aren't checked.";
+  await linesAre(convo, since, [want], 'one line');
+  assert.deepStrictEqual(sentLines(convo, since)[0], { type: 'system', subtype: 'room_overlap', _conversationId: convo, content: want });
+  assert.deepStrictEqual(storedOrder(convo).slice(1), ['agent:Fern is done.', 'record', `overlap:${want}`]);
+});
+
+test('a Codex batch Stop all ended has no overlap line, beside a helper that failed first', async () => {
+  const convo = open('cxoverlapall');
+  const gate = hold('cxoverlapall');
+  const never = hold('cxoverlapall-never');
+  const items = [{ type: 'fileChange', paths: ['Deck.md'] }];
+  const { since } = await fernHolds(convo, 'OVERLAPALL-ONE', [{ nickname: 'rates', untilFile: gate, items, status: 'failed', error: 'gave up' }, { nickname: 'deck', items: [...items, { type: 'commandExecution', command: 'sleep' }], untilFile: gate, holdForInterrupt: true }, { nickname: 'pipeline', untilFile: never }]);
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'failed' && (rows.find((r) => r.agent === 'deck').step || {}).type === 'commandExecution', 'both changed the file');
+  client.send({ type: 'cancel', conversationId: convo, all: true });
+  await rowsWhere(convo, since, (rows) => ['deck', 'pipeline'].every((n) => rows.some((r) => r.agent === n && r.stoppedBy === 'person')), 'the rest are the person\'s');
+  await turnDone(convo, since);
+  await linesAre(convo, since, [codexFailed('rates', 'gave up')], 'the failure\'s line alone');
+  assert.ok(storedOrder(convo).includes('record'), 'the batch ended');
+});
+
 // By design this passes before Fern's turn ended her helpers. "turn end ends
 // running helpers" shares its setup and fails there.
 test('turn end with no helpers', async () => {
