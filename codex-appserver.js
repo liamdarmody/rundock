@@ -1048,11 +1048,11 @@ class CodexAppServer extends EventEmitter {
   }
 
   // The helper an approval request came from, when it may ask: recorded,
-  // running, not stopped by the cap, and its lead's thread has a turn running
-  // that records helpers. Anything else is declined at once.
+  // running, not stopped, and its lead's thread has a turn running that
+  // records helpers. Anything else is declined at once.
   _askingHelper(threadId) {
     const rec = this._helperThreads.get(threadId);
-    if (!rec || rec.state !== 'running' || rec.capped) return null;
+    if (!rec || rec.state !== 'running' || rec.capped || rec.stopped) return null;
     const lead = this._activeTurns.get(rec.leadThreadId);
     return lead && !lead.finished && lead.helpers ? rec : null;
   }

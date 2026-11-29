@@ -133,6 +133,10 @@
     return `Stop ${name}`;
   }
 
+  function youStopped(name) {
+    return `You stopped ${name}`;
+  }
+
   // How a finished batch ended, each member { name, finished }: a teammate by
   // name, any other helper with a null name. Every row that didn't finish
   // stopped, a capped one among them.
@@ -162,7 +166,7 @@
   }
 
   return {
-    list, names, title, allowTitle, rateLine, fileName, stepWords, stateWords, helperLabel, numbered, noteWords, codexNotice, askedBy, stopLabel,
+    list, names, title, allowTitle, rateLine, fileName, stepWords, stateWords, helperLabel, numbered, noteWords, codexNotice, askedBy, stopLabel, youStopped,
     outcome, foldLine, tokensLine, detailsLabel,
   };
 }));

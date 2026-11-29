@@ -207,6 +207,10 @@ describe('the Codex notice and the Allow card\'s title', () => {
     const { stopLabel } = words('stopLabel');
     assert.deepStrictEqual(['Ash', 'Search helper', 'rates'].map(stopLabel), ['Stop Ash', 'Stop Search helper', 'Stop rates']);
   });
+  test('the notice that a Codex helper was stopped names it', () => {
+    const { youStopped } = words('youStopped');
+    assert.deepStrictEqual(['rates', 'deck'].map(youStopped), ['You stopped rates', 'You stopped deck']);
+  });
 });
 
 describe('a finished batch folds to one line', () => {

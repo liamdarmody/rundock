@@ -1168,6 +1168,298 @@ test('after Fern hands over with five helpers running, Ash starting a helper and
   await turnDone(convo, next);
 });
 
+// A ROW'S STOP. The person stops one of Fern's helpers: its turn alone is
+// interrupted, its row reads as the person's, Fern reads why, the person is
+// told once, and a turn Fern gives it again is interrupted too.
+const STOP_LINE = (name) => `The person stopped the helper ${name}. Do not restart it or send it more work. Finish with the other helpers, then say plainly that ${name}'s part was not done because it was stopped.`;
+const stopRow = (convo, toolUseId) => client.send({ type: 'stop_helper', conversationId: convo, toolUseId });
+const notices = (convo, since) => client.messages.slice(since).filter((m) => m.type === 'system' && m.subtype === 'notice' && m._conversationId === convo).map((m) => m.content);
+const interrupts = (threadId) => appServer('turn/interrupt').filter((i) => i.params.threadId === threadId);
+const steers = () => appServer('turn/steer').map((s) => [s.params.threadId, s.params.input[0].text]);
+const listedLast = (convo, since, name) => { const all = changes(convo, since); return all.length ? rowNamed(all[all.length - 1], name) : undefined; };
+// Everything sent so far has been handled: the server answers in order.
+async function handled() {
+  const since = client.messages.length;
+  client.send({ type: 'get_conversations' });
+  await client.waitFor((m) => m.type === 'conversations', { since, timeout: 10000, label: 'the conversation list' });
+}
+// Fern starts these helpers, each in a turn of its own the client knows, and
+// her own turn stays open until `lead` is released.
+async function fernHolds(convo, tag, specs, { more = [], config } = {}) {
+  const lead = hold(`${tag}-lead`);
+  h.clearInvocations();
+  h.writeCodexScenario([{ match: { promptIncludes: tag }, text: 'Fern is done.', untilFile: lead, helpers: specs }, ...more], config);
+  const since = say(convo, `${tag} please`);
+  const { msg } = await rowsWhere(convo, since, (rows) => specs.every((s) => stateOf(rows, s.nickname) === 'running'), 'every helper, running');
+  const ids = Object.fromEntries(specs.map((s) => [s.nickname, rowNamed(msg, s.nickname).toolUseId]));
+  const server = await glue().getCodexAppServer();
+  assert.ok(await h.waitUntil(() => Object.values(ids).every((id) => (server._helperThreads.get(id) || {}).turnId), { timeout: 15000 }), 'each turn is known');
+  return { since, lead, ids, server };
+}
+// The first interrupt the server is asked for runs `first` before it is sent.
+function beforeInterrupt(server, first) {
+  const real = server.interruptTurn;
+  server.interruptTurn = async (...args) => {
+    server.interruptTurn = real;
+    await first();
+    return real.apply(server, args);
+  };
+}
+
+test('a Codex row\'s Stop ends that helper alone, of three, and Fern and the person are each told once', async () => {
+  const convo = open('cxstop');
+  const gate = hold('cxstop');
+  const { since, lead, ids } = await fernHolds(convo, 'STOP-ONE', ['rates', 'pipeline', 'deck'].map((nickname) => ({ nickname, untilFile: gate })));
+  stopRow(convo, ids.rates);
+  const { msg } = await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'killed', 'the rates row, stopped');
+  assert.deepStrictEqual([rowNamed(msg, 'rates').stoppedBy, rowNamed(msg, 'rates').capped], ['person', false]);
+  assert.deepStrictEqual(['pipeline', 'deck'].map((n) => [stateOf(msg.helpers, n), 'stoppedBy' in rowNamed(msg, n)]), [['running', false], ['running', false]], 'the others run on');
+  assert.strictEqual(helpers().runningCount(convo), 2, 'the count drops by one');
+  assert.ok(await h.waitUntil(() => steers().length === 1), 'Fern was steered');
+  assert.deepStrictEqual(steers(), [[fernThread(), STOP_LINE('rates')]]);
+  assert.deepStrictEqual(appServer('turn/interrupt').map((i) => i.params.threadId), [ids.rates], 'no other thread is interrupted');
+  assert.ok(await h.waitUntil(() => notices(convo, since).length === 1), 'the person is told');
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'pipeline') === 'completed' && stateOf(rows, 'deck') === 'completed', 'the others finished');
+  release(lead);
+  await turnDone(convo, since);
+  assert.deepStrictEqual(notices(convo, since), ['You stopped rates'], 'once');
+  const page = client.messages.slice(since).filter((m) => m._conversationId === convo);
+  assert.ok(!JSON.stringify(page).includes('Do not restart it'), 'the line reached Fern alone');
+  assert.ok(!page.some((m) => m.type === 'helpers_changed' && JSON.stringify(m).includes('interrupt')), 'nothing that stops a helper reaches the page');
+  const stored = h.internal.loadTranscript(convo);
+  assert.ok(!JSON.stringify(stored).includes('The person stopped') && !JSON.stringify(stored).includes('You stopped'), 'neither is stored');
+  assert.deepStrictEqual(stored.filter((t) => t.role === 'user').map((t) => t.text), ['STOP-ONE please'], 'nothing is the person\'s but their message');
+  const [record] = stored.filter((t) => t.type === 'helpers');
+  assert.deepStrictEqual(record.rows.map((r) => [r.agent, r.state, r.stoppedBy]).sort(), [['deck', 'completed', undefined], ['pipeline', 'completed', undefined], ['rates', 'killed', 'person']], 'the record keeps whose stop it was');
+});
+
+test('a Codex stop that loses the race', async () => {
+  const convo = open('cxstoprace');
+  const gate = hold('cxstoprace');
+  const { since, lead, ids, server } = await fernHolds(convo, 'RACE-ONE', [{ nickname: 'rates', untilFile: gate }]);
+  let sent = false;
+  beforeInterrupt(server, async () => {
+    release(gate);
+    await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed', 'the rates row, completed');
+    sent = true;
+  });
+  stopRow(convo, ids.rates);
+  assert.ok(await h.waitUntil(() => sent && interrupts(ids.rates).length === 1, { timeout: 15000 }), 'the stop was sent, too late');
+  release(lead);
+  await turnDone(convo, since);
+  const row = listedLast(convo, since, 'rates');
+  assert.deepStrictEqual([row.state, 'stoppedBy' in row, 'stopFailed' in row], ['completed', false, false]);
+  assert.deepStrictEqual([notices(convo, since), steers()], [[], []], 'no one is told');
+});
+
+test('the guard interrupts a restart', async () => {
+  const convo = open('cxguard');
+  const gate = hold('cxguard');
+  const more = hold('cxguard-more');
+  const { since, lead, ids } = await fernHolds(convo, 'GUARD-ONE', [{ nickname: 'rates', holdForInterrupt: true, again: { untilFile: more, holdForInterrupt: true } }, { nickname: 'deck', untilFile: gate }]);
+  stopRow(convo, ids.rates);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'killed', 'the rates row, stopped');
+  assert.ok(await h.waitUntil(() => steers().length === 1 && notices(convo, since).length === 1), 'Fern and the person were told');
+  const at = client.messages.length;
+  release(more);
+  assert.ok(await h.waitUntil(() => interrupts(ids.rates).length === 2, { timeout: 15000 }), 'the restart was interrupted');
+  const [first, again] = interrupts(ids.rates).map((i) => i.params.turnId);
+  assert.ok(first && again && first !== again, 'on its new turn');
+  release(gate);
+  await rowsWhere(convo, at, (rows) => stateOf(rows, 'deck') === 'completed', 'deck finished');
+  assert.deepStrictEqual(changes(convo, at).map((m) => [stateOf(m.helpers, 'rates'), rowNamed(m, 'rates').stoppedBy]), changes(convo, at).map(() => ['killed', 'person']), 'it stays stopped on the list');
+  release(lead);
+  await turnDone(convo, since);
+  assert.deepStrictEqual([notices(convo, since).length, steers().length], [1, 1], 'and no one is told again');
+});
+
+test('a helper the person stopped, given more work, has its approval declined at once and raises no card', async () => {
+  const convo = open('cxguardask');
+  const more = hold('cxguardask-more');
+  const { since, lead, ids } = await fernHolds(convo, 'GUARDASK-ONE', [{ nickname: 'rates', holdForInterrupt: true, again: { untilFile: more, interruptFails: true, delayMs: 100, approval: { command: 'rm -rf build' } } }]);
+  stopRow(convo, ids.rates);
+  await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'rates' && r.stoppedBy === 'person'), 'the rates row, stopped');
+  release(more);
+  assert.deepStrictEqual(await decidedOn(ids.rates), ['decline']);
+  assert.deepStrictEqual(cards(convo, since), [], 'no card');
+  release(lead);
+  await turnDone(convo, since);
+});
+
+test('a second Codex stop after a failure', async () => {
+  const convo = open('cxstoptwice');
+  const gate = hold('cxstoptwice');
+  const { since, lead, ids } = await fernHolds(convo, 'AFTERFAIL-ONE', [{ nickname: 'rates', untilFile: gate, interruptFails: 1 }]);
+  stopRow(convo, ids.rates);
+  await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'rates' && r.stopFailed === true && r.state === 'running'), 'the first failed');
+  const at = client.messages.length;
+  stopRow(convo, ids.rates);
+  const { msg } = await rowsWhere(convo, at, (rows) => stateOf(rows, 'rates') === 'killed', 'the rates row, stopped');
+  assert.deepStrictEqual([rowNamed(msg, 'rates').stoppedBy, 'stopFailed' in rowNamed(msg, 'rates')], ['person', false]);
+  assert.deepStrictEqual(changes(convo, at).map((m) => 'stopFailed' in rowNamed(m, 'rates')), changes(convo, at).map(() => false), 'the second Stop cleared the mark');
+  assert.strictEqual(interrupts(ids.rates).length, 2);
+  release(lead);
+  await turnDone(convo, since);
+  assert.deepStrictEqual(notices(convo, since), ['You stopped rates']);
+});
+
+test('the steer, then the queue: in Fern\'s running turn', async () => {
+  const convo = open('cxsteer');
+  const { since, lead, ids } = await fernHolds(convo, 'STEER-ONE', [{ nickname: 'rates', holdForInterrupt: true }], { more: [{ match: { promptIncludes: 'STEER-NEXT' }, text: 'Fern again.' }] });
+  stopRow(convo, ids.rates);
+  assert.ok(await h.waitUntil(() => steers().length === 1, { timeout: 15000 }), 'Fern was steered');
+  assert.deepStrictEqual(steers(), [[fernThread(), STOP_LINE('rates')]]);
+  release(lead);
+  await turnDone(convo, since);
+  await turnDone(convo, say(convo, 'STEER-NEXT please'));
+  const prompts = h.codexTurnPrompts();
+  assert.strictEqual(prompts.length, 2, 'Fern\'s next turn ran');
+  assert.ok(!prompts[1].includes(STOP_LINE('rates')), 'said once');
+});
+
+test('the steer, then the queue: once Fern\'s turn has ended', async () => {
+  const convo = open('cxqueue');
+  const gate = hold('cxqueue');
+  const { since, lead, ids, server } = await fernHolds(convo, 'QUEUE-ONE', [{ nickname: 'rates', untilFile: gate }], { more: [{ match: { promptIncludes: 'QUEUE-NEXT' }, text: 'Fern again.' }] });
+  beforeInterrupt(server, async () => { release(lead); await turnDone(convo, since); });
+  stopRow(convo, ids.rates);
+  assert.ok(await h.waitUntil(() => notices(convo, since).length === 1, { timeout: 15000 }), 'the stop worked');
+  assert.deepStrictEqual(steers(), [], 'no steer reached her ended turn');
+  await turnDone(convo, say(convo, 'QUEUE-NEXT please'));
+  const prompts = h.codexTurnPrompts();
+  assert.deepStrictEqual(prompts.map((p) => p.includes(STOP_LINE('rates'))), [false, true], 'the line opens her next');
+  assert.deepStrictEqual(h.internal.loadTranscript(convo).filter((t) => t.role === 'user').map((t) => t.text), ['QUEUE-ONE please', 'QUEUE-NEXT please'], 'and is never the person\'s');
+});
+
+test('interrupt error', async () => {
+  const convo = open('cxstoperr');
+  const gate = hold('cxstoperr');
+  const { since, lead, ids } = await fernHolds(convo, 'INTERR-ONE', [{ nickname: 'rates', untilFile: gate, interruptFails: true }, { nickname: 'deck', untilFile: gate }]);
+  stopRow(convo, ids.rates);
+  const { msg } = await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'rates' && r.stopFailed === true), 'the stop failed');
+  assert.deepStrictEqual([stateOf(msg.helpers, 'rates'), 'stoppedBy' in rowNamed(msg, 'rates')], ['running', false]);
+  assert.strictEqual(helpers().runningCount(convo), 2, 'both still run');
+  release(gate);
+  const { msg: end } = await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed' && stateOf(rows, 'deck') === 'completed', 'both finished');
+  assert.deepStrictEqual(['stopFailed' in rowNamed(end, 'rates'), 'stoppedBy' in rowNamed(end, 'rates')], [false, false], 'the mark goes with its end');
+  release(lead);
+  await turnDone(convo, since);
+  assert.deepStrictEqual([steers(), notices(convo, since)], [[], []], 'no one is told it stopped');
+  assert.strictEqual(interrupts(ids.deck).length, 0);
+});
+
+test('steer error', async () => {
+  const convo = open('cxsteererr');
+  const more = hold('cxsteererr-more');
+  const { since, lead, ids } = await fernHolds(convo, 'STEERERR-ONE', [{ nickname: 'rates', holdForInterrupt: true, again: { untilFile: more, holdForInterrupt: true } }],
+    { config: { noSteer: true }, more: [{ match: { promptIncludes: 'STEERERR-NEXT' }, text: 'Fern again.' }] });
+  stopRow(convo, ids.rates);
+  await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'rates' && r.stoppedBy === 'person'), 'the rates row, stopped');
+  assert.ok(await h.waitUntil(() => steers().length === 1), 'a steer was tried');
+  assert.ok(await h.waitUntil(() => notices(convo, since).length === 1), 'the notice still shows');
+  release(more);
+  assert.ok(await h.waitUntil(() => interrupts(ids.rates).length === 2, { timeout: 15000 }), 'the guard still interrupts a restart');
+  release(lead);
+  await turnDone(convo, since);
+  await turnDone(convo, say(convo, 'STEERERR-NEXT please'));
+  assert.deepStrictEqual(h.codexTurnPrompts().map((p) => p.includes(STOP_LINE('rates'))), [false, true], 'the line opens Fern\'s next turn');
+  assert.deepStrictEqual(notices(convo, since), ['You stopped rates']);
+});
+
+// Each message names a row Fern's running turn doesn't have running, in this
+// conversation. The row's own Stop after it works, so nothing was left behind.
+for (const [why, send] of [
+  ['another conversation\'s row', ({ ids }) => stopRow(open('cxother'), ids.rates)],
+  ['a row that has finished', ({ convo, ids }) => stopRow(convo, ids.deck)],
+  ['a thread no row has', ({ convo }) => stopRow(convo, '00000000-0000-4000-8000-000000000000')],
+]) {
+  test(`a Codex stop outside Fern's rows is ignored: ${why}`, async () => {
+    const convo = open('cxignored');
+    const tag = `IGNORED-${why.length}`;
+    const deckGate = hold(`${tag}-deck`);
+    const { since, lead, ids } = await fernHolds(convo, tag, [{ nickname: 'rates', holdForInterrupt: true }, { nickname: 'deck', untilFile: deckGate }]);
+    release(deckGate);
+    await rowsWhere(convo, since, (rows) => stateOf(rows, 'deck') === 'completed', 'deck finished');
+    send({ convo, ids });
+    await handled();
+    assert.deepStrictEqual(appServer('turn/interrupt'), []);
+    stopRow(convo, ids.rates);
+    await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'rates' && r.stoppedBy === 'person'), 'the row\'s own Stop');
+    assert.deepStrictEqual(appServer('turn/interrupt').map((i) => i.params.threadId), [ids.rates]);
+    assert.strictEqual(listedLast(convo, since, 'deck').state, 'completed');
+    release(lead);
+    await turnDone(convo, since);
+  });
+}
+
+test('a stop for a turn of Fern\'s that is not the one running is ignored', async () => {
+  const convo = open('cxnotlead');
+  const { since, lead, ids } = await fernHolds(convo, 'NOTLEAD-ONE', [{ nickname: 'rates', holdForInterrupt: true }]);
+  const entry = h.internal.chatProcesses.get(convo);
+  const thread = entry._turnThreadId;
+  entry._turnThreadId = null;
+  stopRow(convo, ids.rates);
+  await handled();
+  assert.deepStrictEqual(appServer('turn/interrupt'), []);
+  entry._turnThreadId = thread;
+  stopRow(convo, ids.rates);
+  await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'rates' && r.stoppedBy === 'person'), 'stopped in her running turn');
+  release(lead);
+  await turnDone(convo, since);
+});
+
+// STOP ALL on a Codex lead interrupts her turn and each helper's.
+async function stoppedEveryone(convo, since, ids, rows) {
+  const { msg } = await rowsWhere(convo, since, (list) => Object.keys(ids).every((n) => stateOf(list, n) === 'killed'), 'every row ended');
+  assert.deepStrictEqual(Object.keys(ids).map((n) => rowNamed(msg, n).stoppedBy), rows.map(() => 'person'));
+  await turnDone(convo, since);
+  assert.strictEqual(helpers().runningCount(convo), 0);
+  for (const id of [fernThread(), ...Object.values(ids)]) assert.ok(await h.waitUntil(() => interrupts(id).length >= 1, { timeout: 15000 }), 'each turn was interrupted');
+  await h.delay(200);
+  assert.deepStrictEqual([steers(), notices(convo, since)], [[], []], 'Fern ends too, so no one is told');
+}
+
+test('Codex Stop all', async () => {
+  const convo = open('cxstopall');
+  const gate = hold('cxstopall');
+  const { since, ids } = await fernHolds(convo, 'STOPALL-ONE', ['rates', 'deck'].map((nickname) => ({ nickname, untilFile: gate })));
+  client.send({ type: 'cancel', conversationId: convo, all: true });
+  await stoppedEveryone(convo, since, ids, ['rates', 'deck']);
+  const kept = () => (h.internal.loadTranscript(convo) || []).filter((t) => t.type === 'helpers');
+  assert.ok(await h.waitUntil(() => kept().length === 1, { timeout: 5000 }), 'the batch is kept');
+  assert.deepStrictEqual(kept()[0].rows.map((r) => [r.agent, r.state, r.stoppedBy]).sort(), [['deck', 'killed', 'person'], ['rates', 'killed', 'person']]);
+});
+
+test('Codex Stop all with an interrupt error', async () => {
+  const convo = open('cxstopallerr');
+  const gate = hold('cxstopallerr');
+  const { since, ids } = await fernHolds(convo, 'STOPALLERR-ONE', [{ nickname: 'rates', untilFile: gate, interruptFails: true }, { nickname: 'deck', untilFile: gate }]);
+  client.send({ type: 'cancel', conversationId: convo, all: true });
+  await stoppedEveryone(convo, since, ids, ['rates', 'deck']);
+  assert.ok(!changes(convo, since).some((m) => (m.helpers || []).some((r) => r.stopFailed)), 'nothing says it could not be stopped');
+});
+
+test('reply stop falls back to Stop all: a Codex lead', async () => {
+  const convo = open('cxreplystop');
+  const gate = hold('cxreplystop');
+  const { since, ids } = await fernHolds(convo, 'REPLYSTOP-ONE', ['rates', 'deck'].map((nickname) => ({ nickname, untilFile: gate })));
+  const other = await h.connect();
+  try {
+    const { msg } = await other.waitFor((m) => m.type === 'active_processes', { label: 'active_processes' });
+    const row = msg.processes.find((p) => p.conversationId === convo);
+    assert.ok(row && row.helpers.length === 2, 'Fern\'s row lists her helpers');
+    assert.ok(!('replyStop' in row), 'and never says her reply can be stopped by itself');
+  } finally {
+    other.close();
+  }
+  client.send({ type: 'cancel', conversationId: convo });
+  await stoppedEveryone(convo, since, ids, ['rates', 'deck']);
+  const cancelled = client.messages.slice(since).filter((m) => m.type === 'system' && m.subtype === 'cancelled' && m._conversationId === convo);
+  assert.deepStrictEqual(cancelled.map((m) => 'replyOnly' in m), [false]);
+  assert.ok(changes(convo, since).every((m) => !('replyStop' in m)));
+});
+
 test('when the app-server goes, every running helper row fails and the count is zero', async () => {
   const convo = open('cxcrash');
   const gate = hold('crash');
