@@ -694,6 +694,7 @@ test('a message written while a turn is open begins no wait, before or after a r
 
 test('an interrupted turn\'s result ends the turn, so the wait runs for what is owed after it', (t) => {
   const lead = wiredLead(t);
+  declareLead(lead.entry.process);
   lead.emit(started('a'), started('b'), started('c'), ended('a'), ended('b'), turn('Started.'), fx.init('s1'), empty('a'));
   handleCancel({ processes: new Map([[lead.convo, lead.entry]]), pendingPermissions: new Map(), broadcast() {} }, null, { conversationId: lead.convo });
   const [line] = lead.entry.process.said;
