@@ -229,7 +229,8 @@ function cancelProcessing() {
   if (!activeConversation || !ws || ws.readyState !== WebSocket.OPEN) return;
   const state = getConvoState(activeConversation.id);
   if (!state.isProcessing) return;
-  ws.send(JSON.stringify({ type: 'cancel', conversationId: activeConversation.id }));
+  const all = typeof RundockRoomPanel !== 'undefined' && RundockRoomPanel.stopsAll(activeConversation.id);
+  ws.send(JSON.stringify({ type: 'cancel', conversationId: activeConversation.id, ...(all ? { all: true } : {}) }));
   // Immediate visual feedback while waiting for server confirmation
   const statusEl = document.getElementById('thinking-status');
   if (statusEl) statusEl.textContent = 'Cancelling...';
@@ -1149,6 +1150,7 @@ function renderPermissionCard(d, convoId, host, settled) {
     const done = document.createElement('div');
     done.className = 'msg msg-permission';
     done.id = 'perm-' + requestId;
+    if (d._helper) done.dataset.helper = '';
     m0.appendChild(done);
     resolvePermissionCard(requestId, copy.allowed, copy.label, false,
       typeof ended.text === 'string' ? ended.text : [summary, copy.why].filter(Boolean).join('. '));
@@ -1394,6 +1396,7 @@ function renderPermissionCard(d, convoId, host, settled) {
   const card = document.createElement('div');
   card.className = 'msg msg-permission';
   card.id = 'perm-' + requestId;
+  if (d._helper) card.dataset.helper = '';
   if (advisoryOnly) {
     const list = advisoryPaths.join(', ');
     context = context
@@ -1661,6 +1664,7 @@ function renderPutBackCard(d, convoId, host) {
   const card = document.createElement('div');
   card.className = 'msg msg-permission';
   card.id = 'perm-' + requestId;
+  if (d._helper) card.dataset.helper = '';
   card.innerHTML = `
     <div class="permission-card risk-medium">
       <div class="permission-origin${copy.unattributed ? ' unattributed' : ''}"><span>${esc(copy.origin)}</span></div>

@@ -225,8 +225,10 @@
         // Withdraw any open permission card for this conversation: the request
         // is denied server-side on stop, so a lingering card must not stay
         // interactive (clicking "Always allow" on it would create a standing
-        // grant off a cancelled action).
-        { type: 'remove-permission-cards' },
+        // grant off a cancelled action). Where only the lead's reply stopped, its
+        // helpers carry on and their requests are still pending, so their cards
+        // stay.
+        { type: 'remove-permission-cards', ...(message.replyOnly === true ? { keepHelpers: true } : {}) },
         {
           type: 'add-cancelled-badge',
           toolCalls: message._toolCalls || [],
