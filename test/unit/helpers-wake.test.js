@@ -248,6 +248,61 @@ test('a result that answers nothing, in a conversation with nothing held, is sti
   assert.deepStrictEqual([lead.seen(), lead.parked()], [['result Hello.', 'done'], OVER]);
 });
 
+// What the server does as it writes the person's message to a live lead. A
+// module with no such name is read as it was, so a test of it fails on what
+// the lead does next, never on a call that throws.
+function message(lead) {
+  Object.assign(lead.entry, { responseText: '', resultSent: false, idle: false, idleSince: null, toolCalls: [], turnStartTime: Date.now() });
+  if (helpers.messageWritten) helpers.messageWritten(lead.convo);
+}
+
+test('a message written while a turn is owed is ended by its own result, not by the wake\'s before it', (t) => {
+  const lead = wiredLead(t);
+  const acted = [];
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  helpers.holdWhileHelping(lead.convo, () => acted.push('return'));
+  message(lead);
+  lead.emit(wake('a', 'It is back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked(), acted], [0, HELD, []], 'the wake\'s result ends nothing');
+  assert.strictEqual(helpers.activeRow(lead.convo, { idle: true }, lead.entry).idle, false);
+  lead.emit(fx.init('s1'), words('Here it is.'));
+  assert.deepStrictEqual(lead.parked(), HELD, 'nor while it is answered');
+  lead.emit(fx.result({ text: 'Here it is.' }));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result It is back.', 'helpers_wake', 'init', 'result Here it is.', 'done'], 'the page is told before each turn\'s first line');
+  assert.deepStrictEqual([lead.parked(), acted], [OVER, ['return']]);
+});
+
+test('a message written while a helper runs waits through the wakes before its own result', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), started('b'), turn('Started.'));
+  message(lead);
+  lead.emit(ended('a'), ended('b'), wake('a', 'One is back.'), wake('b', 'Both are back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.emit(turn('Here it is.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+test('a message answered while a helper still runs leaves the request open for the helper', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), turn('Started.'));
+  message(lead);
+  lead.emit(words('Here it'), ended('a'), words(' is.'), fx.result({ text: 'Here it is.' }));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'a turn is owed for the one that ended while it was answered');
+  lead.emit(wake('a', 'It is back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
+});
+
+// By design this passes before a turn could be owed too. Its sibling, "a
+// message written while a helper runs waits through the wakes before its own
+// result", shares its setup and fails there.
+test('a message written with no helper running and no turn owed is ended by the first result', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(turn('Hello.'));
+  message(lead);
+  lead.emit(turn('Here it is.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [2, OVER]);
+});
+
 test('a wake result that comes twice', (t) => {
   const lead = wiredLead(t);
   lead.emit(started('a'), started('b'), ended('a'), ended('b'), turn('Started.'), wake('a', 'One is back.'), wakeResult('a', 'One is back.'));
@@ -271,6 +326,7 @@ test('a lead that closes, and one that another process replaces, owe nothing mor
   assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER], 'what the closed lead owed went with it');
   lead.emit(started('b'), ended('b'), turn('Two.'));
   assert.deepStrictEqual(lead.parked(), HELD);
+  message(lead);
   lead.start();
   lead.emit(foreground('c'), ended('c'), turn('Three.'));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [2, OVER], 'and what the replaced one owed went with its run');

@@ -185,6 +185,75 @@ test('a mix of the two', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// The person's message is ended by its own result
+// ---------------------------------------------------------------------------
+
+const ANSWERED = ['helpers_wake', 'init', 'words', 'result Here it is.'];
+const answer = (text, ...more) => ({ match: { agent: 'wren', promptIncludes: text }, turn: [{ text: 'Here it is.' }, ...more] });
+const spoken = (convo, since, n) => until(() => seen(convo, since).filter((s) => s === 'words').length === n, `${n} turns have begun`);
+// Sent, and written to the lead.
+async function write(convo, text) {
+  say(convo, text);
+  await until(() => entryOf(convo).lastUserMessage === text, 'the message reached the lead');
+}
+const working = (convo, when) => assert.deepStrictEqual(parked(convo), [false, false], `${when}: not idle`);
+
+test('a message sent as the last helper ends', async () => {
+  const convo = open('gap');
+  const c = call();
+  h.writeScenario([
+    rule('one to write after', [c], [{ untilFile: file('gap'), turn: [{ text: 'It is back.' }] }], finishOn(c)),
+    answer('written in the gap', { holdUntil: file('gap-answer') }),
+  ]);
+  const since = say(convo, 'one to write after');
+  await until(() => seen(convo, since).includes('result Started.'), 'the opening turn is over');
+  release(`finish-${c.id}`);
+  await ended(convo, c);
+  await write(convo, 'written in the gap');
+  working(convo, 'once it is written');
+  release('gap');
+  await spoken(convo, since, 3);
+  working(convo, 'after the wake\'s result');
+  release('gap-answer');
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, ...woke('It is back.'), ...ANSWERED, 'done']);
+  assert.deepStrictEqual(parked(convo), [true, true]);
+});
+
+test('a message sent during a wake\'s turn', async () => {
+  const convo = open('during');
+  h.writeScenario([
+    rule('one to write during', [call()], [{ turn: [{ text: 'It is back.' }, { holdUntil: file('during') }] }]),
+    answer('written in the wake', { holdUntil: file('during-answer') }),
+  ]);
+  const since = say(convo, 'one to write during');
+  await spoken(convo, since, 2);
+  await write(convo, 'written in the wake');
+  release('during');
+  await spoken(convo, since, 3);
+  working(convo, 'after the wake\'s result');
+  release('during-answer');
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, ...woke('It is back.'), ...ANSWERED, 'done']);
+  assert.deepStrictEqual(parked(convo), [true, true]);
+});
+
+test('a cancel while a message sent in the gap is answered ends the lead', async () => {
+  const convo = open('gap-cancel');
+  h.writeScenario([
+    rule('one to cancel after', [call()], [{ untilFile: file('gap-cancel'), turn: [{ text: 'It is back.' }] }]),
+    answer('written then cancelled', { holdUntil: file('gap-cancel-never') }),
+  ]);
+  const since = say(convo, 'one to cancel after');
+  await until(() => seen(convo, since).includes('result Started.'), 'the opening turn is over');
+  await write(convo, 'written then cancelled');
+  release('gap-cancel');
+  await spoken(convo, since, 3);
+  const { pid } = entryOf(convo).process;
+  client.send({ type: 'cancel', conversationId: convo });
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, ...woke('It is back.'), ...ANSWERED.slice(0, 3), 'cancelled', 'done']);
+  assert.ok(await h.waitForPidExit(pid, 10000), 'its process is gone');
+});
+
+// ---------------------------------------------------------------------------
 // While a turn is owed, the lead counts as working
 // ---------------------------------------------------------------------------
 

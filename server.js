@@ -1752,6 +1752,8 @@ wss.on('connection', (ws) => {
             // Its stored lines checked against the record, with its own images
             // and PDFs; text alone goes as written.
             const followUpTurn = buildTurn({ workspace: WORKSPACE, conversationId: convoId, runtime: existing.runtime, text: followUp, entryId: msg.attachmentEntry, ...claudeSession(existing) });
+            // HELPERS: written while they work, it is answered by a turn of its own.
+            helpers.messageWritten(convoId);
             existing.process.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: followUpTurn.content } }) + '\n');
             claudeSent(WORKSPACE, convoId, existing, followUpTurn);
             // A Claude Code turn's heartbeat, until its result.
