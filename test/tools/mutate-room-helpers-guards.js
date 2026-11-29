@@ -7,10 +7,10 @@
 // while helpers are on. The hook refuses a call it could not check rather than
 // letting it start, and gives the lead Rundock's own words for a refusal. The
 // server matches each request to the lead's message by its call id, waits for
-// that message to end and for nothing else, and refuses a call that names the
-// lead itself. Each of those can be lost with
-// most tests still green, which is why each is broken on purpose here and a
-// test must go red for it.
+// that message to end and for nothing else, never lets in a call the lead's
+// stream has answered with an error, and refuses a call that names the lead
+// itself. Each of those can be lost with most tests still green, which is why
+// each is broken on purpose here and a test must go red for it.
 //
 // A guard whose mutation turns nothing red is reported as a FAILURE rather
 // than passed over. An experiment that changes nothing has not been run.
@@ -59,6 +59,8 @@ const OFF = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: 't
 const MATCH_SUITE = 'test/unit/helpers-match.test.js';
 const WAIT = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: MATCH_SUITE };
 const WAIT_STREAM = { src: path.join(ROOT, 'lib', 'delegation', 'engine.js'), suite: MATCH_SUITE };
+// The card itself, raised and taken down by the server.
+const CARD = { src: path.join(ROOT, 'server.js'), suite: 'test/integration/helpers-match.test.js' };
 // The lead's heartbeat, driven over a fake process.
 const HEARTBEAT = { src: path.join(ROOT, 'lib', 'delegation', 'engine.js'), suite: 'test/unit/helpers-count.test.js' };
 
@@ -152,6 +154,72 @@ const MUTATIONS = [
     'a call already refused is named on its batch\'s card',
     '  for (const c of placement.calls || []) if (state.answered.has(requestKey(placement.lead, c.id))) c.verdict = refused(NOTICES.unmatched);\n',
     ''],
+
+  // ===== A CALL ITS STREAM HAS ANSWERED WITH AN ERROR IS NEVER LET IN =====
+  [only(WAIT, 'a reply stopped while its message is written has the calls it had finished refused at once, and the one it was writing as it ends'),
+    'a call its stream has answered with an error is let in',
+    '    if (id && !row && b.is_error === true) callCutOff(convoId, entry, id);\n',
+    ''],
+  [only(WAIT, 'a call cut off while it waits for its message is refused at once, is on no card and never starts, and the calls beside it are decided without it'),
+    'a call beside one its stream has answered with an error is refused with it',
+    '  refuseWaiting(state, lead, [id]);\n',
+    '  refuseWaiting(state, lead, message ? [...message.ids] : [id]);\n'],
+  [only(WAIT, 'a call cut off while it waits for its message is refused at once, is on no card and never starts, and the calls beside it are decided without it'),
+    'a request for a call cut off waits on until its message ends',
+    '  refuseWaiting(state, lead, [id]);\n',
+    ''],
+  [only(WAIT, 'a call cut off before it is asked for is refused at once when it is, while its message is open and after it has ended'),
+    'a call cut off before it is asked for is let in when it is',
+    '  state.answered.add(key);\n  state.cutOff.add(key);\n',
+    '  state.cutOff.add(key);\n'],
+  [only(WAIT, 'a call cut off after its message ended and before any of its calls is asked for is on no card'),
+    'a call cut off is named on its batch\'s card',
+    '  if (call) call.verdict = refused(NOTICES.unmatched);\n',
+    ''],
+  [only(WAIT, 'a lone teammate call cut off is refused and never handed over, and the error for one Rundock had refused leaves its placement as it was'),
+    'a lone call cut off is handed over',
+    'busy: cut || helpersBusy(convoId)',
+    'busy: helpersBusy(convoId)'],
+  [only(WAIT, 'a lone teammate call cut off is refused and never handed over, and the error for one Rundock had refused leaves its placement as it was'),
+    'the error that brings back Rundock\'s own refusal cuts the call off',
+    '  if (state.answered.has(key) && !onCard) return;\n',
+    ''],
+  [only(WAIT, 'only an error, and only in the lead\'s own stream, cuts a call off'),
+    'an error in another lead\'s stream cuts a call off',
+    'state.open.find((m) => m.proc === proc && m.ids.has(id))',
+    'state.open.find((m) => m.ids.has(id))'],
+  [only(WAIT, 'only an error, and only in the lead\'s own stream, cuts a call off'),
+    'an error in another lead\'s stream cuts off a call its message has placed',
+    '(p) => p && p.leadProcess === proc && p.ids.includes(id)',
+    '(p) => p && p.ids.includes(id)'],
+  [only(WAIT, 'only an error, and only in the lead\'s own stream, cuts a call off'),
+    'a result that is not an error cuts a call off',
+    'if (id && !row && b.is_error === true) callCutOff',
+    'if (id && !row) callCutOff'],
+  [only(WAIT, 'it is refused at once, and the card is taken down and raised again without it for the calls left'),
+    'a card is left as it was when a call on it is cut off',
+    '  if (onCard) placement.askAgain();\n',
+    ''],
+  [only(WAIT, 'with every call on it cut off together, the card is taken down and none is raised in its place'),
+    'a second call cut off with the first is left on the card raised again',
+    '      done({ again: true });\n',
+    '      resolve({ again: true });\n'],
+  [only(WAIT, 'the error for a call Rundock refused leaves the card and the calls on it as they were'),
+    'the error for a call Rundock refused takes down the card beside it',
+    "state.asking.has(placement) && call.verdict.kind !== 'refused'",
+    'state.asking.has(placement)'],
+  [only(WAIT, 'it is cut off though another lead of the conversation has placed a message since'),
+    'a call waiting on its card is cut off only while its message is the latest',
+    '[state.latest, ...state.asking].find(',
+    '[state.latest].find('],
+  [only(WAIT, 'a card raised again and allowed past the hook\'s limit starts nothing, and one allowed inside it does'),
+    'a card raised again and allowed past the hook\'s limit lets its calls in',
+    '  if (again && Date.now() - came >= module.exports.HOOK_LIMIT_MS) return { allow: false, notice: NOTICES.unmatched };\n',
+    ''],
+  [only(CARD, 'a call cut off while it waits on its batch\'s card: its request is refused at once, and the window\'s card is ended and raised again for the calls left'),
+    'a card taken down can still be answered',
+    "    pendingPermissionRequests.delete(requestId);\n    safeSend(JSON.stringify({ type: 'permission_ended', requestId, reason: 'ended', _conversationId: convoId }));\n  };\n",
+    "    safeSend(JSON.stringify({ type: 'permission_ended', requestId, reason: 'ended', _conversationId: convoId }));\n  };\n"],
 
   // ===== A HELD CALL IS ANSWERED INSIDE THE HOOK'S LIMIT =====
   [only(WAIT, 'one whose message and card took longer is refused as its request reaches the limit, as a held call past its time is'),
