@@ -27,6 +27,7 @@ const prompt = require('../../lib/agents/prompt.js');
 const helpers = require('../../lib/delegation/helpers.js');
 const control = require('../../lib/protocol/handlers/process-control.js');
 const transcripts = require('../../lib/store/transcripts.js');
+const words = require('../../public/room-words.js');
 const { makeWorkspace, agentFile } = require('../helpers/workspace.js');
 const P = require('../fixtures/codex-appserver-protocol.js');
 
@@ -339,5 +340,141 @@ test('a Codex row\'s Stop answered while Fern\'s turn runs keeps the helper stop
   await reply(THREAD_A, 'turn-1', 'Fern started one.');
   await say(convo, 'SECOND please', { session: THREAD_A, turn: 'turn-2' });
   await worksOn(convo, 'same-hooks');
+  await reply(THREAD_A, 'turn-2', 'Fern carries on.');
+});
+
+// WHOSE STOP A HELPER'S END WAS. A row reads as the person's when their stop of
+// Fern's turn ended it. The turn that counts is the one ending, or the one that
+// gave the helper its work, whichever turn first recorded the helper.
+
+// Stop all, as the page sends it: Fern's turn is the person's to end from now.
+function stopEveryone(convo) {
+  control.handleCancel({ processes: chats, pendingPermissions: new Map(), broadcast: () => {} }, null, { type: 'cancel', conversationId: convo, all: true });
+}
+async function turnEnds(thread, turn, status) {
+  client.feed(P.turnCompleted(thread, turn, status));
+  await settled();
+}
+const keptRows = (convo) => transcripts.loadTranscript(convo).filter((t) => t.type === 'helpers').map((t) => t.rows.map((r) => [r.agent, r.state, r.stoppedBy]).sort());
+// A first turn with one helper, which the person stops with everyone else, and
+// Fern's next turn on the same thread, which gives that helper more work.
+async function stoppedThenMore(convo, id) {
+  await say(convo, 'FIRST please', { thread: THREAD_A, turn: 'turn-1' });
+  startHelper(THREAD_A, 'turn-1', id);
+  stopEveryone(convo);
+  await turnEnds(THREAD_A, 'turn-1', 'interrupted');
+  assert.deepStrictEqual(whose(convo, id), ['killed', 'person'], 'the first turn\'s end was the person\'s');
+  await say(convo, 'SECOND please', { session: THREAD_A, turn: 'turn-2' });
+  await worksOn(convo, id);
+}
+// A first turn whose one helper finishes in it, and Fern's next turn.
+async function endedThenNext(convo, id) {
+  await say(convo, 'FIRST please', { thread: THREAD_A, turn: 'turn-1' });
+  startHelper(THREAD_A, 'turn-1', id);
+  endHelper(id);
+  await reply(THREAD_A, 'turn-1', 'Fern started one.');
+  await say(convo, 'SECOND please', { session: THREAD_A, turn: 'turn-2' });
+}
+
+test('a helper of a turn the person stopped, given more work in Fern\'s next turn, reads "Stopped before finishing" when that turn ends by itself', async () => {
+  const convo = fresh();
+  await stoppedThenMore(convo, 'again-rates');
+  await reply(THREAD_A, 'turn-2', 'Fern carries on.');
+  assert.deepStrictEqual([whose(convo, 'again-rates'), helpers.runningCount(convo)], [['killed', undefined], 0], 'it ended with her turn, as no one\'s stop');
+  const last = shown(convo, 'again-rates');
+  assert.deepStrictEqual(['stoppedBy' in last, words.stateWords(last, 'again-rates')], [false, 'Stopped before finishing'], 'and the page reads it so');
+});
+
+test('a helper of a turn the person stopped, given more work in Fern\'s next turn, is kept as no one\'s stop when its batch is kept only after that', async () => {
+  const convo = fresh();
+  await say(convo, 'FIRST please', { thread: THREAD_A, turn: 'turn-1' });
+  for (const id of ['kept-rates', 'kept-deck']) startHelper(THREAD_A, 'turn-1', id);
+  endHelper('kept-rates');
+  // Deck ends with its Stop not answered, which keeps the batch open.
+  const answerDeck = stopRow(convo, 'kept-deck');
+  await turnEnds('kept-deck', 'turn-kept-deck', 'interrupted');
+  stopEveryone(convo);
+  await turnEnds(THREAD_A, 'turn-1', 'interrupted');
+  await say(convo, 'SECOND please', { session: THREAD_A, turn: 'turn-2' });
+  await worksOn(convo, 'kept-rates');
+  await reply(THREAD_A, 'turn-2', 'Fern carries on.');
+  assert.deepStrictEqual(keptRows(convo), [], 'nothing is kept while deck\'s Stop is unanswered');
+  await answerDeck();
+  assert.deepStrictEqual(keptRows(convo), [[['kept-deck', 'killed', 'person'], ['kept-rates', 'killed', undefined]]]);
+});
+
+// Both ways Fern's own interrupt of a helper is reported.
+const INTERRUPTIONS = [
+  ['on her own thread', (id) => {
+    const item = { id: `act-stop-${id}`, agentPath: `root/${id}`, agentThreadId: id, kind: 'interrupted' };
+    client.feed(P.subAgentActivityItem(THREAD_A, 'turn-2', item, 'started'), P.subAgentActivityItem(THREAD_A, 'turn-2', item, 'completed'));
+  }],
+  ['by the end of its turn', (id) => client.feed(P.turnCompleted(id, `again-${id}`, 'interrupted'))],
+];
+for (const [how, interrupt] of INTERRUPTIONS) {
+  test(`a helper of a turn the person stopped, given more work in Fern's next turn and interrupted there by Fern, is no one's stop: reported ${how}`, async () => {
+    const convo = fresh();
+    const id = `hers-${INTERRUPTIONS.findIndex(([name]) => name === how)}`;
+    await stoppedThenMore(convo, id);
+    interrupt(id);
+    assert.deepStrictEqual([whose(convo, id), 'stoppedBy' in shown(convo, id), helpers.runningCount(convo)], [['killed', undefined], false, 0]);
+    await reply(THREAD_A, 'turn-2', 'Fern carries on.');
+    assert.deepStrictEqual(whose(convo, id), ['killed', undefined], 'and stays so when her turn ends');
+  });
+}
+
+test('every helper running when a turn the person stopped ends is theirs, one Fern started after their stop among them', async () => {
+  const convo = fresh();
+  await say(convo, 'FIRST please', { thread: THREAD_A, turn: 'turn-1' });
+  startHelper(THREAD_A, 'turn-1', 'swept-rates');
+  stopEveryone(convo);
+  // Her interrupt has not landed, so her turn can still start one.
+  startHelper(THREAD_A, 'turn-1', 'swept-deck');
+  assert.deepStrictEqual([whose(convo, 'swept-rates'), whose(convo, 'swept-deck')], [['killed', 'person'], ['running', undefined]]);
+  await turnEnds(THREAD_A, 'turn-1', 'interrupted');
+  assert.deepStrictEqual([whose(convo, 'swept-rates'), whose(convo, 'swept-deck')], [['killed', 'person'], ['killed', 'person']]);
+  assert.strictEqual(words.stateWords(shown(convo, 'swept-deck'), 'swept-deck'), 'Stopped by you');
+  assert.deepStrictEqual(keptRows(convo), [[['swept-deck', 'killed', 'person'], ['swept-rates', 'killed', 'person']]], 'and is kept so');
+});
+
+test('a helper of an earlier turn, given more work after the person stopped Fern\'s next, is theirs when that turn ends', async () => {
+  const convo = fresh();
+  await endedThenNext(convo, 'earlier-rates');
+  stopEveryone(convo);
+  client.feed(P.turnStarted('earlier-rates', 'again-earlier-rates'));
+  assert.deepStrictEqual(whose(convo, 'earlier-rates'), ['running', undefined], 'her turn has not ended yet');
+  await turnEnds(THREAD_A, 'turn-2', 'interrupted');
+  assert.deepStrictEqual(whose(convo, 'earlier-rates'), ['killed', 'person']);
+});
+
+// WHAT ELSE A LATER TURN'S WORK GOES THROUGH: the row's own Stop and the cap,
+// each naming the turn that is running.
+const steers = () => client.sent.filter((r) => r.method === 'turn/steer').map((r) => [r.params.threadId, r.params.expectedTurnId, r.params.input[0].text]);
+
+test('a helper given more work in a later turn is stopped from its row in that turn, and Fern reads it there', async () => {
+  const convo = fresh();
+  await endedThenNext(convo, 'row-rates');
+  await worksOn(convo, 'row-rates');
+  await stopRow(convo, 'row-rates')();
+  assert.deepStrictEqual([whose(convo, 'row-rates'), stopsOf('row-rates').at(-1)], [['killed', 'person'], 'again-row-rates'], 'its new turn is the one interrupted');
+  assert.deepStrictEqual(steers().map(([thread, turn, text]) => [thread, turn, text.startsWith('The person stopped the helper row-rates.')]), [[THREAD_A, 'turn-2', true]]);
+  await reply(THREAD_A, 'turn-2', 'Fern carries on.');
+  assert.deepStrictEqual(whose(convo, 'row-rates'), ['killed', 'person'], 'and it stays theirs when her turn ends');
+});
+
+// By design this passes before a Codex helper could be stopped. "a helper given
+// more work in a later turn is stopped from its row in that turn, and Fern reads
+// it there" shares its setup and fails there.
+test('while five run, a helper given more work in a later turn is stopped by the cap in that turn, and Fern reads why there', async () => {
+  const convo = fresh();
+  await endedThenNext(convo, 'cap-rates');
+  for (const n of [1, 2, 3, 4, 5]) startHelper(THREAD_A, 'turn-2', `cap-five-${n}`);
+  client.feed(P.turnStarted('cap-rates', 'again-cap-rates'));
+  await settled();
+  const row = rowOf(convo, 'cap-rates');
+  assert.deepStrictEqual([row.state, row.capped, row.stoppedBy, row.batch], ['killed', true, undefined, 'turn-1'], 'stopped by the cap, and no one else');
+  assert.deepStrictEqual(stopsOf('cap-rates'), ['again-cap-rates'], 'its new turn is the one interrupted');
+  assert.deepStrictEqual(steers().map(([thread, turn, text]) => [thread, turn, text.startsWith('Rundock stopped the helper cap-rates: ')]), [[THREAD_A, 'turn-2', true]]);
+  assert.strictEqual(helpers.runningCount(convo), 5);
   await reply(THREAD_A, 'turn-2', 'Fern carries on.');
 });

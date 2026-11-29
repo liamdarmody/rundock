@@ -1032,6 +1032,9 @@ class CodexAppServer extends EventEmitter {
         else this.interruptTurn(rec.threadId, turnId).catch(() => {});
         return true;
       }
+      // The lead turn that gave it this work is told of it and of its end, not
+      // the one that first recorded the helper, which may be over.
+      rec.notify = this._activeTurns.get(rec.leadThreadId).helpers || rec.notify;
       if (rec.state !== 'running') { rec.state = 'running'; this._tellHelper(rec, 'start'); }
       this._tellHelper(rec, 'turn');
     } else if ((method === 'item/started' || method === 'item/completed') && params.item) {
