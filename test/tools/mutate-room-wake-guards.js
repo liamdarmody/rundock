@@ -106,6 +106,7 @@ const MUTATIONS = [
     '          if (helpers.heldRequestOver(convoId)) endRequest(entry, convoId);\n          else ',
     '          '],
 
+  // ===== WHAT CLAUDE CODE SAYS OF A MESSAGE REACHES NO PAGE =====
   [LINES, 'a command_lifecycle line is forwarded',
     "        if (helpers.HELPERS_ENABLED && parsed.type === 'command_lifecycle') continue;\n",
     ''],
@@ -188,6 +189,9 @@ const MUTATIONS = [
   [OWED, 'the wait outlives its run',
     '  if (runs.has(convoId)) clearTimeout(runs.get(convoId).wait);\n',
     ''],
+  [OWED, 'the wait outlives the process that leads',
+    '    clearTimeout(run.wait);\n    Object.assign(run, owing());\n',
+    '    Object.assign(run, owing());\n'],
   [OWED, 'what is owed is kept when another process leads',
     '    Object.assign(run, owing());\n',
     ''],

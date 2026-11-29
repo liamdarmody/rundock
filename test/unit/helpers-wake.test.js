@@ -444,11 +444,11 @@ for (const [name, fields] of [
 ]) {
   test(`a message is answered by a result that names it ${name}`, (t) => {
     const lead = wiredLead(t);
-    lead.emit(started('a'), ended('a'), turn('Started.'));
+    lead.emit(started('a'), started('b'), ended('a'), ended('b'), turn('Started.'));
     const id = message(lead);
-    lead.emit(wake('a', 'It is back.'));
+    lead.emit(wake('a', 'One is back.'));
     assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
-    lead.emit(words('Here it is.'), fx.result({ text: 'Here it is.', extra: fields(id, 'another') }));
+    lead.emit(words('Here it is.'), fx.result({ text: 'Here it is.', extra: { ...fx.wakeFields('run_b'), ...fields(id, 'another') } }));
     assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER]);
   });
 }
@@ -590,7 +590,8 @@ test('a lead that closes, and one that another process replaces, owe nothing mor
   assert.deepStrictEqual(lead.parked(), HELD);
   message(lead);
   lead.start();
-  lead.emit(foreground('c'), ended('c'), turn('Three.'));
+  const id = message(lead);
+  lead.emit(foreground('c'), ended('c'), answer('Three.', id));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [2, OVER], 'and what the replaced one owed went with its run');
 });
 
@@ -759,17 +760,24 @@ test('the wait for a message begins when the last helper ends, and not while one
 
 test('the wait goes with the lead that closes, and with the run another process ends', (t) => {
   const lead = wiredLead(t);
+  const ends = [];
   lead.emit(started('a'), ended('a'), turn('Started.'));
   assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  helpers.waitForWake(lead.convo, () => ends.push('the closed lead\'s'));
+  t.mock.timers.tick(1);
   lead.entry.process.emit('close', 0);
-  t.mock.timers.tick(WAIT * 2);
-  assert.deepStrictEqual(lead.dones(), 0, 'it ends nothing once the lead is gone');
   lead.start();
   lead.emit(started('b'), ended('b'), turn('Two.'));
+  t.mock.timers.tick(WAIT - 1);
+  assert.deepStrictEqual([ends, lead.dones(), lead.parked()], [[], 0, HELD], 'the closed lead\'s ends nothing');
   lead.start();
-  lead.emit(started('c'));
-  t.mock.timers.tick(WAIT * 2);
-  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'nor a request another process leads');
+  const id = message(lead);
+  t.mock.timers.tick(1);
+  lead.emit(started('c'), ended('c'), answer('Three.', id));
+  t.mock.timers.tick(WAIT - 1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'nor does the replaced one\'s');
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER], 'and the new one has its own');
 });
 
 test('the wait keeps no process alive', (t) => {
