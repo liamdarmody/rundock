@@ -343,6 +343,77 @@ test('with helpers off, the helpers scenario\'s task lines change nothing: its r
   if (fs.existsSync(HELPERS)) assert.strictEqual(require(HELPERS).stateOf(convo), undefined, 'no helper state for the conversation');
 });
 
+// A lead whose background helpers' reports are queued and answered in later
+// turns, with the switch off: each of its results, the empty one included, is
+// one more result, as it always was.
+//
+// By design this passes before a turn could be owed too. Its sibling in
+// helpers-wake.test.js, "two that end together, answered in one turn", runs
+// the same scenario with the switch on and fails there.
+const entryOf = (convo) => h.internal.chatProcesses.get(convo);
+const tomorrow = () => Date.now() + 24 * 60 * 60 * 1000;
+function queuedRule(tag, calls, wake) {
+  for (const c of calls) c.input.run_in_background = true;
+  return {
+    match: { agent: 'wren', promptIncludes: `off queued ${tag}` }, helpers: true, turn: [{ text: 'Both started.' }, ...calls.map((c) => ({ agentTool: c.input, id: c.id }))],
+    wakes: [{ answers: 2, untilFile: wake, turn: [{ text: 'Both are back.' }] }],
+  };
+}
+
+test('with helpers off, the result of a turn that answers queued reports, an empty one included, reaches the page as it came with a done of its own', async () => {
+  const convo = open('off-queued');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const wake = path.join(h.workspaceDir, `off-queued-${process.pid}`);
+  h.writeScenario([queuedRule('lines', calls, wake)]);
+  const since = say(convo, 'off queued lines');
+  await turnDone(convo, since);
+  assert.deepStrictEqual([entryOf(convo).idle, entryOf(convo).resultSent], [true, true], 'the first result ended the request, with its turns still to come');
+  fs.writeFileSync(wake, '');
+  assert.ok(await h.waitUntil(() => doneCount(convo, since) === 3, { timeout: 15000 }), 'one done for each result');
+  const page = client.messages.slice(since).filter((m) => m._conversationId === convo);
+  const ids = (p) => ({ task_id: p.task_id, tool_use_id: p.tool_use_id });
+  const [first, second] = calls.map((c) => ({ task: `task_${c.id}`, run: `run_${c.id}`, call: c.id }));
+  assert.deepStrictEqual(page.filter((m) => m.subtype === 'task_started').map((m) => [ids(m), m.run_id, m.is_backgrounded, m.spawn_depth, m.task_type]), [
+    [{ task_id: first.task, tool_use_id: first.call }, first.run, true, 1, 'local_agent'],
+    [{ task_id: second.task, tool_use_id: second.call }, second.run, true, 1, 'local_agent'],
+  ], 'each helper names its run, as Claude Code names it');
+  assert.deepStrictEqual(page.filter((m) => m.subtype === 'task_updated').map((m) => [m.task_id, m.patch]), [[first.task, { status: 'completed' }], [second.task, { status: 'completed' }]]);
+  const origin = (run) => ({ kind: 'task-notification', producer: 'session-task', runId: run });
+  assert.deepStrictEqual(page.filter((m) => m.type === 'result').map((m) => [m.result, m.num_turns, m.origin]), [
+    ['Both started.', undefined, undefined], ['', 0, origin(first.run)], ['Both are back.', 1, origin(second.run)],
+  ], 'each result as it came');
+  const order = page.filter((m) => m.type === 'result' || ['done', 'init', 'helpers_wake'].includes(m.subtype)).map((m) => m.subtype === 'success' ? 'result' : m.subtype);
+  assert.deepStrictEqual(order, ['init', 'result', 'done', 'init', 'result', 'done', 'result', 'done']);
+  assert.deepStrictEqual([entryOf(convo).idle, entryOf(convo).resultSent], [true, true]);
+  h.internal.reapIdleAgents(tomorrow());
+  assert.strictEqual(entryOf(convo), undefined, 'and the lead is reaped once idle');
+
+  const waiting = open('off-queued-wait');
+  h.writeScenario([queuedRule('waiting', [agentCall('Explore'), agentCall('Plan')], path.join(h.workspaceDir, `off-queued-never-${process.pid}`))]);
+  await turnDone(waiting, say(waiting, 'off queued waiting'));
+  h.internal.reapIdleAgents(tomorrow());
+  assert.strictEqual(entryOf(waiting), undefined, 'and reaped while its turns are still to come, as it always was');
+});
+
+// By design this passes before a message was given an id too. Its sibling in
+// helpers-wake.test.js, "each message the person sends carries an id of its
+// own, the first and a follow-up", sends the same two with the switch on and
+// fails there.
+test('with helpers off, no line written for the person carries an id, and no result names one', async () => {
+  const convo = open('off-ids');
+  const texts = ['off ids the first message', 'off ids a follow-up'];
+  h.writeScenario([{ match: { agent: 'wren', promptIncludes: 'off ids' }, turn: [{ text: 'Hello.' }] }], { namesMessages: true });
+  const since = client.messages.length;
+  for (const [i, text] of texts.entries()) {
+    say(convo, text);
+    assert.ok(await h.waitUntil(() => doneCount(convo, since) === i + 1, { timeout: 15000 }), `message ${i + 1} was answered`);
+  }
+  assert.deepStrictEqual(h.readPrompts().filter((p) => p.prompt.includes('off ids')).map((p) => p.line),
+    texts.map((content) => JSON.stringify({ type: 'user', message: { role: 'user', content } })), 'each line is as it always was');
+  const page = client.messages.slice(since).filter((m) => m._conversationId === convo);
+  assert.deepStrictEqual(page.filter((m) => m.type === 'command_lifecycle' || 'user_message_uuid' in m || 'user_message_uuids' in m), []);
+});
+
 // By design this passes before helpers existed too. Its sibling in
 // helpers-stream.test.js, "with helpers on, every conversation spawn carries
 // the depth limit and refuses SendMessage", fails without helpers.
@@ -364,6 +435,52 @@ test('with helpers off, no spawn sets a helper depth or refuses SendMessage', as
     const list = at >= 0 ? inv.argv[at + 1] : '';
     assert.ok(!/\bSendMessage\b/.test(list), `${inv.agent}: SendMessage is not refused: ${list}`);
   }
+});
+
+// WHAT EACH PROCESS IS STARTED WITH AND READS, WITH HELPERS OFF: a lead, the
+// teammate it hands over to, the lead started again, a resumed lead and one
+// started for a single message. The arguments are the ones each always had, and
+// nothing but the messages reaches its stdin.
+//
+// By design this passes before a process was told anything. Its siblings in
+// helpers-reply-stop.test.js, "a lead, the teammate it hands over to and the
+// lead started again are each declared to once, before their first message" and
+// "a resumed lead, and one started for a single message, are declared to once,
+// before that message", share its setup and fail there.
+const STREAMED = ['--output-format', '--input-format', '--verbose', '--include-partial-messages', '--permission-mode', '--allowed-tools', '--disallowed-tools', '--append-system-prompt'];
+const STARTED = [
+  ['Wren', ['--add-dir', '--settings', ...STREAMED, '--agent']],
+  ['Ash', ['--add-dir', '--settings', ...STREAMED, '--agent']],
+  ['Wren again', ['--add-dir', '--settings', ...STREAMED, '--agent', '--resume']],
+  ['a resumed lead', ['--add-dir', '--settings', ...STREAMED, '--resume']],
+  ['a lead for one message', ['--add-dir', '--settings', '--print', ...STREAMED, '--agent']],
+];
+test('with helpers off, each process of a conversation is started with the arguments it always was, and reads only the messages it is sent', async () => {
+  assert.strictEqual(helpers().HELPERS_ENABLED, false);
+  const chain = open('off-stdin-chain');
+  const back = `handed back ${++seq}`;
+  h.writeScenario([
+    { match: { agent: 'wren', promptIncludes: 'off stdin chain' }, turn: [{ agentTool: { subagent_type: 'ash', description: 'Draft it', prompt: 'ash brief with helpers off' }, id: `toolu_off_chain_${++seq}` }] },
+    { match: { agent: 'ash', promptIncludes: 'ash brief with helpers off' }, turn: [{ text: `${back}. ${MARKERS.COMPLETE}` }] },
+    { match: { agent: 'wren', promptIncludes: ['[SYSTEM: pipeline-complete]', back] }, turn: [{ text: '<silent>' }] },
+    { match: { promptIncludes: 'off stdin carry on' }, turn: [{ text: 'Carrying on.' }] },
+  ], { logStdin: true });
+  const started = (convo) => h.readInvocations().filter((i) => i.env && i.env.RUNDOCK_CONVO_ID === convo);
+  const flags = (i) => i.argv.filter((a) => a.startsWith('--'));
+  const read = (i) => h.readStdinLines().filter((l) => l.pid === i.pid).map((l) => { const line = JSON.parse(l.line); return [Object.keys(line), line.type]; });
+  const MESSAGE = [['type', 'message'], 'user'];
+  say(chain, 'off stdin chain');
+  assert.ok(await h.waitUntil(() => started(chain).length === 3 && started(chain).every((i) => read(i).length > 0), { timeout: 20000 }), 'Wren, Ash and Wren again each read a message');
+  const resumed = open('off-stdin-resumed');
+  const since = client.messages.length;
+  client.send({ type: 'chat', conversationId: resumed, agent: 'wren', content: 'off stdin carry on', sessionId: 'stub-prior-session' });
+  await turnDone(resumed, since);
+  const single = open('off-stdin-single');
+  process.env.RUNDOCK_LEGACY_SPAWN = '1';
+  try { await turnDone(single, say(single, 'off stdin carry on')); } finally { delete process.env.RUNDOCK_LEGACY_SPAWN; }
+  const all = [...started(chain), ...started(resumed), ...started(single)];
+  assert.deepStrictEqual(all.map(read), Array(5).fill([MESSAGE]), 'each reads its one message');
+  assert.deepStrictEqual(all.map((i, n) => [(STARTED[n] || [])[0], flags(i)]), STARTED);
 });
 
 // EACH READER OF THE SWITCH IN THE STREAM, THE HOLDS AND THE SPAWNS reads it
@@ -853,8 +970,8 @@ test('with helpers off, a row\'s Stop is ignored and writes nothing anywhere, wh
 // "the reply stops, the batch goes on".
 test('with helpers off, cancel with or without all sends the messages it always has and ends the lead\'s process', async () => {
   const seen = [];
-  for (const extra of [{}, { all: true }]) {
-    const { convo } = await offReplying(extra.all ? 'cancel-all' : 'cancel');
+  for (const extra of [{}, { all: true }, { reply: true }]) {
+    const { convo } = await offReplying(`cancel${Object.keys(extra).map((k) => `-${k}`).join('')}`);
     const pid = livePid(convo);
     const at = client.messages.length;
     client.send({ type: 'cancel', conversationId: convo, ...extra });
@@ -870,6 +987,7 @@ test('with helpers off, cancel with or without all sends the messages it always 
     ['system', 'done', 'wren', ['_agent', '_conversationId', '_processId', 'code', 'subtype', 'type']],
   ]);
   assert.deepStrictEqual(seen[1], seen[0], 'the same for everyone as for the reply');
+  assert.deepStrictEqual(seen[2], seen[0], 'and for a click on the reply\'s Stop');
 });
 
 // Its sibling in helpers-stop.test.js is "a second Stop between replies".

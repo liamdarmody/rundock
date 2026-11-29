@@ -19,6 +19,7 @@ const path = require('node:path');
 const h = require('../helpers/harness.js');
 const { agentFile } = require('../helpers/workspace.js');
 const fx = require('../fixtures/stream-json.js');
+const { declaredScenario } = require('../helpers/declared-lead.js');
 const { ask, bash } = require('../helpers/permission-route.js');
 const words = require('../../public/room-words.js');
 const helpers = require('../../lib/delegation/helpers.js');
@@ -81,10 +82,10 @@ const file = (name) => path.join(h.workspaceDir, `stop-${name}`);
 const release = (name) => fs.writeFileSync(file(name), '');
 const finishHelper = (c) => release(`finish-${c.id}`);
 // The rule for one message of Wren's whose Agent calls are put to the hook.
-// Each allowed helper runs until its own file exists.
+// Each allowed helper runs in the background until its own file exists.
 function rule(text, calls, extra = {}) {
   return {
-    match: { agent: 'wren', promptIncludes: text }, helpers: true, running: true,
+    match: { agent: 'wren', promptIncludes: text }, helpers: true, running: true, backgrounded: true,
     finishOn: Object.fromEntries(calls.map((c) => [c.id, file(`finish-${c.id}`)])),
     turn: [{ text: 'Starting these.' }, ...calls.map((c) => ({ agentTool: c.input, id: c.id }))],
     ...extra,
@@ -144,7 +145,7 @@ async function allow(convo, since) {
 }
 // Wren's message with these calls, every one running and Wren's result in.
 async function working(convo, calls, { text = `work in ${convo}`, card = false, extra = {}, control } = {}) {
-  h.writeScenario([rule(text, calls, extra), ...(extra.more || [])], control ? { control } : {});
+  h.writeScenario([rule(text, calls, extra), ...(extra.more || [])], declaredScenario({ control }));
   const since = say(convo, text);
   if (card) await allow(convo, since);
   await rowsWhen(convo, since, (rows) => rows.length === calls.length && rows.every((r) => r.state === 'running'), 'every helper runs');
@@ -462,7 +463,7 @@ const stopReply = (convo) => client.send({ type: 'cancel', conversationId: convo
 // until her reply is stopped or `held` is released.
 async function replying(convo, calls, { name, extra = {}, control, more = [] }) {
   const text = `reply in ${convo}`;
-  h.writeScenario([rule(text, calls, { reply: [{ text: 'While they work, ' }, { holdUntil: file(`held-${name}`) }, { text: 'and that is all.' }], ...extra }), ...more], control ? { control } : {});
+  h.writeScenario([rule(text, calls, { reply: [{ text: 'While they work, ' }, { holdUntil: file(`held-${name}`) }, { text: 'and that is all.' }], ...extra }), ...more], declaredScenario({ control }));
   const since = say(convo, text);
   await rowsWhen(convo, since, (rows) => rows.length === calls.length && rows.every((r) => r.state === 'running'), 'every helper runs');
   await until(() => calls.every((c) => of(convo, since, (m) => m.type === 'system' && m.subtype === 'task_started' && m.tool_use_id === c.id).length), 'each has started');
@@ -615,7 +616,7 @@ test('helpers_changed and active_processes say whether the reply can be stopped 
   const convo = open('reply-says');
   const calls = [agentCall('Explore')];
   const since = await working(convo, calls);
-  assert.ok(changes(convo, since).length > 0 && changes(convo, since).every((m) => m.replyStop === true), 'every helpers_changed says so');
+  await until(() => changes(convo, since).pop().replyStop === true, 'helpers_changed says so, once the helper is known to run in the background');
   assert.strictEqual((await activeRow(convo)).replyStop, true);
   helpers.REPLY_STOP_WORKS = false;
   const at = client.messages.length;

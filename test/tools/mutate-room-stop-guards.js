@@ -6,7 +6,9 @@
 // A row's Stop ends that helper and no other, and only a row of the
 // conversation's own run. The conversation's Stop, where it can, ends only the
 // lead's reply: the process, its helpers and their cards carry on, and where it
-// can't it stops everyone. Stop all ends every helper as the person's, keeps
+// can't it stops everyone. It can only where Claude Code was told each helper
+// has a stop, said yes and is one that then spares every helper there is; a
+// click made on it ends no more than the reply. Stop all ends every helper as the person's, keeps
 // every row it ends and answers every call it held. A teammate the person
 // stopped stays stopped for the request and no longer. A Codex helper the
 // person stopped stays stopped, its lead is told by Rundock and never in the
@@ -53,6 +55,15 @@ const WIRING = { src: path.join(ROOT, 'lib', 'runtime', 'codex-glue.js'), suite:
 const STOP_SUITE = 'test/integration/helpers-stop.test.js';
 const CODEX_SUITE = 'test/integration/codex-helpers.test.js';
 const REPLY = { src: CONTROL, suite: STOP_SUITE };
+// Where the conversation's Stop is the reply's: what Claude Code is told as it
+// starts, the rule, the click and the page.
+const RULE = { src: HELPERS, suite: 'test/unit/helpers-reply-stop.test.js' };
+const CLICK = { src: CONTROL, suite: RULE.suite };
+const TOLD = { src: path.join(ROOT, 'lib', 'runtime', 'claude.js'), suite: 'test/unit/reply-stop-declaration.test.js' };
+const REPLY_SUITE = 'test/integration/helpers-reply-stop.test.js';
+const OFFERED = { src: HELPERS, suite: REPLY_SUITE };
+const ANSWER = { src: path.join(ROOT, 'lib', 'delegation', 'engine.js'), suite: REPLY_SUITE };
+const BUTTON = { src: path.join(ROOT, 'public', 'room-panel.js'), suite: CARDS.suite };
 const CLAUDE = { src: HELPERS, suite: STOP_SUITE };
 const CODEX = { src: HELPERS, suite: CODEX_SUITE };
 const SWEEP = { src: path.join(ROOT, 'codex-appserver.js'), suite: CODEX_SUITE };
@@ -110,11 +121,76 @@ const MUTATIONS = [
     "        { type: 'remove-permission-cards', ...(message.replyOnly === true ? { keepHelpers: true } : {}) },",
     "        { type: 'remove-permission-cards' },"],
   [only(CLAUDE, 'reply stop falls back to Stop all: the interrupt is known not to work'), 'REPLY_STOP_WORKS is copied to a local',
-    'function replyStop(convoId, entry) {\n  if (!module.exports.HELPERS_ENABLED || !(helping(convoId) || (entry.interrupt && codexRunning(convoId)))) return null;\n  if (entry.interrupt || !entry.process || !module.exports.REPLY_STOP_WORKS) ',
-    'const replyStopWorks = true;\nfunction replyStop(convoId, entry) {\n  if (!module.exports.HELPERS_ENABLED || !(helping(convoId) || (entry.interrupt && codexRunning(convoId)))) return null;\n  if (entry.interrupt || !entry.process || !replyStopWorks) '],
+    'function spares(convoId, proc) {\n  const told = module.exports.REPLY_STOP_WORKS ? ',
+    'const replyStopWorks = true;\nfunction spares(convoId, proc) {\n  const told = replyStopWorks ? '],
   [only(REPLY, 'reply stop falls back to Stop all: the interrupt errors'), 'the interrupt\'s error does not fall back to Stop all',
     "    if (how !== 'success') { handleCancel(ctx, ws, { ...msg, all: true }); return; }\n",
     "    if (how !== 'success') return;\n"],
+
+  // ===== THE REPLY'S STOP IS OFFERED ONLY WHERE IT SPARES EVERY HELPER =====
+  [TOLD, 'the declaration is never written',
+    '    try { proc.stdin.write(helpers.declaration(proc)); }',
+    '    try { helpers.declaration(proc); }'],
+  [TOLD, 'the declaration is written twice',
+    '    try { proc.stdin.write(helpers.declaration(proc)); }',
+    '    try { const line = helpers.declaration(proc); proc.stdin.write(line); proc.stdin.write(line); }'],
+  [TOLD, 'the declaration is written after the first message',
+    '    try { proc.stdin.write(helpers.declaration(proc)); }',
+    '    try { setImmediate(() => proc.stdin.write(helpers.declaration(proc))); }'],
+  [TOLD, 'the declaration is written to a routine',
+    '  if (convoId && helpers.HELPERS_ENABLED) {\n    try',
+    '  if (helpers.HELPERS_ENABLED) {\n    try'],
+  [TOLD, 'the declaration is written with helpers off',
+    '  if (convoId && helpers.HELPERS_ENABLED) {\n    try',
+    '  if (convoId) {\n    try'],
+  [only(ANSWER, 'a declaration\'s answer never reaches the page: cut short, as its process ends'), 'an answer a process ends on is sent to the page',
+    "entry.buffer.startsWith('{\"type\":\"control_response\"')) entry.buffer = '';",
+    "entry.buffer.startsWith('{\"type\":\"control_response\"')) entry.buffer += '';"],
+  [RULE, 'the reply\'s Stop is offered with no answer to the declaration',
+    '  if (!told || told.accepted !== true || ',
+    '  if (!told || told.accepted === false || '],
+  [RULE, 'the reply\'s Stop is offered though the declaration was refused',
+    '  if (!told || told.accepted !== true || ',
+    '  if (!told || told.accepted === null || '],
+  [RULE, 'the reply\'s Stop is offered on an older Claude Code',
+    '|| !told.version || compareVersions(told.version, SPARES_SINCE) < 0) return false;',
+    '|| !told.version) return false;'],
+  [RULE, 'the reply\'s Stop is offered on a Claude Code that names no version',
+    '|| !told.version || compareVersions(told.version, SPARES_SINCE) < 0) return false;',
+    '|| (told.version && compareVersions(told.version, SPARES_SINCE) < 0)) return false;'],
+  [RULE, 'the reply\'s Stop is offered beside a foreground helper',
+    'ENDED.has(row.state) || keptOf(row).backgrounded === true);',
+    'true);'],
+  [RULE, 'a helper that says nothing is taken to be in the background',
+    'ENDED.has(row.state) || keptOf(row).backgrounded === true);',
+    'ENDED.has(row.state) || keptOf(row).backgrounded !== false);'],
+  [RULE, 'the page is told the reply can be stopped regardless',
+    '...(run.told ? { replyStop: true } : {}) }));',
+    '...(run.lead ? { replyStop: true } : {}) }));'],
+  [only(OFFERED, 'one foreground helper'), 'a page that reloads is told the reply can be stopped regardless',
+    '  const replyStop = spares(convoId, entry && !entry.interrupt && entry.process) ? ',
+    '  const replyStop = entry && !entry.interrupt && entry.process ? '],
+  [RULE, 'the page is not told again as a helper moves to the background',
+    '    tellAgain(convoId);\n  }\n  return true;\n',
+    '  }\n  return true;\n'],
+  [RULE, 'the page is not told as the declaration is answered',
+    "    told.accepted = said.subtype === 'success';\n    tellRunsOf(proc);\n",
+    "    told.accepted = said.subtype === 'success';\n"],
+  [CLICK, 'a click on the reply\'s Stop is not checked again',
+    "    if (ends === 'all' && msg.reply === true && msg.all !== true) { helpers.tellRows(convoId, entry); return; }\n",
+    ''],
+  [CLICK, 'a click on the reply\'s Stop that stops nobody is not answered',
+    '{ helpers.tellRows(convoId, entry); return; }',
+    'return;'],
+  [CLICK, 'a click whose interrupt errors is checked again as one for the reply',
+    ' && msg.reply === true && msg.all !== true) {',
+    ' && msg.reply === true) {'],
+  [BUTTON, 'a click on the reply\'s Stop is not marked',
+    ' : stopsAll(convoId) ? { all: true } : { reply: true });',
+    ' : stopsAll(convoId) ? { all: true } : {});'],
+  [BUTTON, 'a click that stopped nobody leaves nothing to click',
+    '      stop.disabled = false;\n',
+    ''],
 
   // ===== STOP ALL =====
   [ROW, 'Stop all deletes waiting rows',

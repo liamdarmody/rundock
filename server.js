@@ -1752,7 +1752,8 @@ wss.on('connection', (ws) => {
             // Its stored lines checked against the record, with its own images
             // and PDFs; text alone goes as written.
             const followUpTurn = buildTurn({ workspace: WORKSPACE, conversationId: convoId, runtime: existing.runtime, text: followUp, entryId: msg.attachmentEntry, ...claudeSession(existing) });
-            existing.process.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: followUpTurn.content } }) + '\n');
+            // HELPERS: with an id, which the result that answers it names.
+            existing.process.stdin.write(JSON.stringify({ type: 'user', ...helpers.messageWritten(convoId, existing.process), message: { role: 'user', content: followUpTurn.content } }) + '\n');
             claudeSent(WORKSPACE, convoId, existing, followUpTurn);
             // A Claude Code turn's heartbeat, until its result.
             if (existing.startTurnKeepalive) existing.startTurnKeepalive();
@@ -1831,7 +1832,8 @@ wss.on('connection', (ws) => {
             // or the server restarted): given here, once.
             const heldCatchUp = takeStoredCatchUp(convoId, entry.agentId);
             const firstTurn = buildTurn({ workspace: WORKSPACE, conversationId: convoId, runtime: entry.runtime, text: heldCatchUp + msg.content, entryId: msg.attachmentEntry, ...claudeSession(entry) });
-            proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: firstTurn.content } }) + '\n');
+            // HELPERS: with an id, as a follow-up has.
+            proc.stdin.write(JSON.stringify({ type: 'user', ...helpers.messageWritten(convoId, proc), message: { role: 'user', content: firstTurn.content } }) + '\n');
             claudeSent(WORKSPACE, convoId, entry, firstTurn);
 
             const stderrRef = wireProcessHandlers(entry, convoId, ws, {
@@ -1937,7 +1939,8 @@ wss.on('connection', (ws) => {
                   parsed._agent = entry.agentId;
                   parsed._conversationId = convoId;
                   parsed._processId = processId;
-                  safeSend(JSON.stringify(parsed));
+                  // HELPERS: what Claude Code says of a message is for no page.
+                  if (!helpers.HELPERS_ENABLED || parsed.type !== 'command_lifecycle') safeSend(JSON.stringify(parsed));
                 } catch (e) {
                   safeSend(JSON.stringify({ type: 'raw', content: entry.buffer, _conversationId: convoId, _processId: processId }));
                 }

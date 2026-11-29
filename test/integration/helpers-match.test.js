@@ -22,6 +22,7 @@ const h = require('../helpers/harness.js');
 const { agentFile } = require('../helpers/workspace.js');
 const { ask } = require('../helpers/permission-route.js');
 const fx = require('../fixtures/stream-json.js');
+const { declaredScenario } = require('../helpers/declared-lead.js');
 const { readConversations } = require('../../lib/store/persistence.js');
 const helpers = require('../../lib/delegation/helpers.js');
 
@@ -308,9 +309,9 @@ test('the person\'s Stop on the reply while two calls of a batch wait and a thir
   const rule = slowly(convo, 'more, slowly', calls, { cutOff: true, then: [{ untilFile: file(`${convo}-wake`), turn: [{ text: 'It is back.' }] }] });
   rule.turn.splice(-1, 1, { raw: fx.toolUseStart('Agent', 9, third.id) }, { raw: fx.inputJsonDelta('{"subagent_type": "Pl', 9) }, { holdUntil: file(`${convo}-never`) });
   h.writeScenario([
-    { match: { agent: 'wren', promptIncludes: 'one first' }, helpers: true, running: true, finishOn: { [first.id]: file(`finish-${first.id}`) }, turn: [{ text: 'On it.' }, { agentTool: first.input, id: first.id }] },
+    { match: { agent: 'wren', promptIncludes: 'one first' }, helpers: true, running: true, backgrounded: true, finishOn: { [first.id]: file(`finish-${first.id}`) }, turn: [{ text: 'On it.' }, { agentTool: first.input, id: first.id }] },
     rule,
-  ]);
+  ], declaredScenario());
   const since = say(convo, 'one first');
   const results = () => of(convo, since, (m) => m.type === 'result').length;
   const dones = () => of(convo, since, (m) => m.type === 'system' && m.subtype === 'done').length;
