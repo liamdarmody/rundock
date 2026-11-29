@@ -373,6 +373,80 @@ describe('a waiting row\'s Stop', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// Stop all
+// ---------------------------------------------------------------------------
+
+// The page's cancel, through the handler, for a conversation whose live entry
+// is `entry`. A stopped process is never signaled here.
+function cancel(convo, entry, more = {}) {
+  const ctx = { processes: new Map([[convo, entry]]), pendingPermissions: new Map(), broadcast: (s) => sent.push(JSON.parse(s)) };
+  entry.interrupt = () => {};
+  control.handleCancel(ctx, null, { type: 'cancel', conversationId: convo, ...more });
+  return ctx;
+}
+
+describe('Stop all', () => {
+  test('ends every running and waiting row as the person\'s, before the page is told the reply was cancelled, and empties the stopped set', async () => {
+    const { convo, entry } = open();
+    const calls = [call('va1', 'ash'), ...Array.from({ length: 5 }, (_, i) => call(`va${i + 2}`, 'Explore'))];
+    const answers = ask(convo, entry, calls);
+    await Promise.all(answers.slice(0, 5));
+    for (const c of calls.slice(0, 5)) started(convo, entry, c);
+    stop({ [convo]: entry }, convo, 'va1');
+    assert.deepStrictEqual(stopped(convo), ['ash']);
+    cancel(convo, entry, { all: true });
+    assert.deepStrictEqual(await answers[5], { allow: false });
+    assert.deepStrictEqual(changes(convo).pop().helpers.map((r) => [r.state, r.stoppedBy]), Array(6).fill(['killed', 'person']));
+    const kinds = sent.map((m) => m.subtype || m.type);
+    assert.ok(kinds.lastIndexOf('helpers_changed') < kinds.indexOf('cancelled') && kinds.includes('cancelled'), `the rows first: ${kinds}`);
+    assert.deepStrictEqual(stopped(convo), [], 'a new request starts with none');
+    assert.strictEqual(helpers.runningCount(convo), 0);
+  });
+
+  test('a row whose stop failed loses the mark', async () => {
+    const { convo, entry } = open();
+    const calls = [call('vb1', 'Explore'), call('vb2', 'Explore')];
+    await running(convo, entry, calls);
+    stop({ [convo]: entry }, convo, 'vb1');
+    answer(entry, 0, 'error');
+    assert.strictEqual(row(convo, 'vb1').stopFailed, true);
+    cancel(convo, entry, { all: true });
+    assert.deepStrictEqual(changes(convo).pop().helpers.map((r) => [r.state, r.stoppedBy, r.stopFailed]), Array(2).fill(['killed', 'person', undefined]));
+  });
+
+  test('a call of the lead\'s message that reaches the hook after it is refused, and adds no row', async () => {
+    const { convo, entry } = open();
+    const calls = [call('vc1', 'Explore'), call('vc2', 'Explore')];
+    helpers.placeMessage(convo, entry, calls);
+    const put = (c) => helpers.answerAgentRequest({ convoId: convo, askedBy: 'wren', data: { tool_use_id: c.id, tool_input: c.input } });
+    assert.deepStrictEqual(await put(calls[0]), { allow: true });
+    cancel(convo, entry, { all: true });
+    assert.deepStrictEqual(await put(calls[1]), { allow: false, notice: helpers.NOTICES.unmatched });
+    assert.deepStrictEqual(helpers.helperRows(convo), []);
+    assert.deepStrictEqual(changes(convo).pop().helpers.map((r) => [r.toolUseId, r.stoppedBy]), [['vc1', 'person']], 'only the one that ran');
+  });
+
+  test('a lead\'s close ends its rows as no one\'s stop, and Stop all as the person\'s', async () => {
+    const one = open();
+    await running(one.convo, one.entry, [call('vd1', 'Explore')]);
+    helpers.leadClosed(one.convo, one.entry.process);
+    assert.deepStrictEqual(changes(one.convo).pop().helpers.map((r) => [r.state, r.stoppedBy]), [['killed', undefined]]);
+    const two = open();
+    await running(two.convo, two.entry, [call('vd2', 'Explore')]);
+    cancel(two.convo, two.entry, { all: true });
+    assert.deepStrictEqual(changes(two.convo).pop().helpers.map((r) => [r.state, r.stoppedBy]), [['killed', 'person']]);
+  });
+
+  test('it ends the helpers of a lead that has been replaced too', async () => {
+    const { convo, entry } = open();
+    await running(convo, entry, [call('ve1', 'Explore')]);
+    cancel(convo, lead(), { all: true });
+    assert.deepStrictEqual(changes(convo).pop().helpers.map((r) => [r.state, r.stoppedBy]), [['killed', 'person']]);
+    assert.strictEqual(helpers.runningCount(convo), 0);
+  });
+});
+
 // Each message names a row the conversation's own run doesn't hold running,
 // so nothing is written. Each test also stops a row that may be, which is.
 describe('stop_helper outside its run is ignored', () => {

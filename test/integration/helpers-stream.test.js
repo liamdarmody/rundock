@@ -1053,7 +1053,9 @@ async function withAnswers(fn) {
   };
   try { return await fn(answers); } finally { m.answerAgentRequest = original; }
 }
-async function closeWhileHeld(prefix, close) {
+// `kept` is how each of the six ends: a crash drops the held call's row, and
+// the person's Stop all keeps it, every row theirs.
+async function closeWhileHeld(prefix, close, kept) {
   const convo = open(prefix);
   const calls = Array.from({ length: 6 }, () => agentCall('Explore'));
   h.writeScenario([helpersRule(`six explorers then ${prefix}`, calls)]);
@@ -1073,20 +1075,20 @@ async function closeWhileHeld(prefix, close) {
     await requestDone(convo, since);
     // Stop sends its own done before the lead's process closes, and the rows
     // its close ends follow, so the last rows are waited for.
-    const lastStates = () => { const all = helpersChanged(convo, since); return all.length ? all[all.length - 1].helpers.map((r) => r.state) : []; };
-    await h.waitUntil(() => lastStates().length === 5 && lastStates().every((s) => s === 'killed'), { timeout: 5000 });
-    assert.deepStrictEqual(lastStates(), Array(5).fill('killed'), 'its helpers ended and the held one is gone');
+    const lastStates = () => { const all = helpersChanged(convo, since); return all.length ? all[all.length - 1].helpers.map((r) => [r.state, r.stoppedBy]) : []; };
+    await h.waitUntil(() => lastStates().length === kept.length && lastStates().every(([s]) => s === 'killed'), { timeout: 5000 });
+    assert.deepStrictEqual(lastStates(), kept, 'its helpers ended and the held one as it should');
   });
 }
 
-test('with helpers on, stopping the conversation refuses the lead\'s held calls, ends its helpers and ends the request', async () => {
+test('with helpers on, stopping everyone refuses the lead\'s held calls, ends its helpers and ends the request', async () => {
   names('runningCount', 'helperRows', 'helping');
-  await closeWhileHeld('a stop', (convo) => client.send({ type: 'cancel', conversationId: convo }));
+  await closeWhileHeld('a stop', (convo) => client.send({ type: 'cancel', conversationId: convo, all: true }), Array(6).fill(['killed', 'person']));
 });
 
 test('with helpers on, a lead that crashes refuses its held calls, ends its helpers and ends the request', async () => {
   names('runningCount', 'helperRows', 'helping');
-  await closeWhileHeld('a crash', (convo) => entryOf(convo).process.kill('SIGKILL'));
+  await closeWhileHeld('a crash', (convo) => entryOf(convo).process.kill('SIGKILL'), Array(5).fill(['killed', undefined]));
 });
 
 test('with helpers on, the reaper keeps a lead whose helpers run, and reaps it once the request ends', async () => {

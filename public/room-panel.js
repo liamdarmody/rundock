@@ -290,7 +290,7 @@
     const head = panel.querySelector('.room-head');
     setText(head.querySelector('.room-title'), W.title(lead, rows.filter((r) => r.kind === 'teammate').map((r) => nameOf(r.agent)), rows.filter((r) => r.kind !== 'teammate').length));
     const stopAll = head.querySelector('.room-stop-all');
-    if (rows.some(unfinished) && !stopAll) head.append(button('room-stop-all', 'Stop all', () => send({ type: 'cancel', conversationId: convoId })));
+    if (rows.some(unfinished) && !stopAll) head.append(button('room-stop-all', 'Stop all', () => send({ type: 'cancel', conversationId: convoId, all: true })));
     if (!rows.some(unfinished) && stopAll) stopAll.remove();
     const others = W.names(lead, [...batch.others.values()]);
     setText(panel.querySelector('.room-rate'), W.rateLine(lead, rows.filter((r) => !r.capped).map((r) => member(r, batch.lead)), batch.most + 1, others));

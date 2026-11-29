@@ -420,7 +420,7 @@ test('a row that hasn\'t finished has Stop, a button named for the row, which se
   assert.deepStrictEqual(sent.filter((m) => m.type === 'stop_helper'), [{ type: 'stop_helper', conversationId: convo, toolUseId: 't2' }]);
 });
 
-test('while any row runs or waits the title line has "Stop all", which sends cancel, and it is gone once none does', () => {
+test('while any row runs or waits the title line has "Stop all", which sends cancel for everyone, and it is gone once none does', () => {
   const convo = fresh();
   lead(convo, 'Two.');
   changed(convo, [helper('t1', 'Explore'), helper('t2', 'Plan', { state: 'waiting' })]);
@@ -428,7 +428,7 @@ test('while any row runs or waits the title line has "Stop all", which sends can
   const stopAll = one(head, 'button.room-stop-all', 'Stop all');
   assert.deepStrictEqual([stopAll.textContent, stopAll.getAttribute('type')], ['Stop all', 'button']);
   stopAll.click();
-  assert.deepStrictEqual(sent.filter((m) => m.type === 'cancel'), [{ type: 'cancel', conversationId: convo }]);
+  assert.deepStrictEqual(sent.filter((m) => m.type === 'cancel'), [{ type: 'cancel', conversationId: convo, all: true }]);
   changed(convo, [helper('t1', 'Explore', { state: 'completed' }), helper('t2', 'Plan', { state: 'running' })]);
   assert.ok(head.querySelector('.room-stop-all'), 'still there while one runs');
   changed(convo, [helper('t1', 'Explore', { state: 'completed' }), helper('t2', 'Plan', { state: 'failed' })]);

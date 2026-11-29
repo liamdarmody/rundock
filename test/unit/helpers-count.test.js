@@ -522,6 +522,25 @@ describe('the cap of five helpers at once', () => {
     assert.deepStrictEqual(outcomes(await capEventsAt(convo, 1)), ['held'], 'no refusal is recorded');
   });
 
+  test('a held call at the person\'s Stop all is answered { allow: false } and kept, stopped by the person, as its helpers are', async () => {
+    const m = names('runningCount', 'helperRows', 'leadClosed');
+    const convo = freshConvo();
+    const proc = { pid: 4242 };
+    const answers = ask(convo, explores(7), { agentId: 'wren', process: proc });
+    await Promise.all(answers.slice(0, 5));
+    finishTask(convo, 'c1');
+    assert.deepStrictEqual(await answers[5], { allow: true });
+    assert.deepStrictEqual(states(convo), ['completed', 'running', 'running', 'running', 'running', 'running', 'waiting']);
+    m.leadClosed(convo, proc, { byPerson: true });
+    assert.deepStrictEqual(await answers[6], { allow: false });
+    assert.strictEqual(m.runningCount(convo), 0);
+    assert.deepStrictEqual(lastRows(convo).map((r) => [r.state, r.stoppedBy]), [['completed', undefined], ...Array(6).fill(['killed', 'person'])],
+      'the finished row keeps its state, and every other is kept');
+    const never = lastRows(convo)[6];
+    assert.deepStrictEqual([never.report, never.durationMs, never.tokens], [null, null, null], 'the held call never ran');
+    assert.deepStrictEqual(outcomes(await capEventsAt(convo, 3)), ['held', 'held', 'started'], 'no refusal is recorded');
+  });
+
   test('when another process leads, the last one\'s held calls are refused and its helpers ended, and the new call counts alone', async () => {
     const m = names('runningCount', 'helperRows');
     const convo = freshConvo();

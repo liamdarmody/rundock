@@ -19,6 +19,7 @@ const path = require('node:path');
 const h = require('../helpers/harness.js');
 const { agentFile } = require('../helpers/workspace.js');
 const fx = require('../fixtures/stream-json.js');
+const { ask, bash } = require('../helpers/permission-route.js');
 const words = require('../../public/room-words.js');
 const helpers = require('../../lib/delegation/helpers.js');
 
@@ -118,6 +119,22 @@ async function handled() {
   await client.waitFor((m) => m.type === 'conversations', { since, timeout: 10000, label: 'the conversation list' });
 }
 const stop = (convo, c) => client.send({ type: 'stop_helper', conversationId: convo, toolUseId: c.id });
+const stopAll = (convo) => client.send({ type: 'cancel', conversationId: convo, all: true });
+const cancels = (convo, since = 0) => of(convo, since, (m) => m.type === 'system' && m.subtype === 'cancelled');
+const switches = (convo, since = 0) => of(convo, since, (m) => m.type === 'system' && m.subtype === 'agent_switch' && !m.returning);
+// A card asked by the lead, or by a helper of the lead's: its request as the
+// hook makes it, and the card the page was sent.
+async function asking(convo, helper) {
+  const since = client.messages.length;
+  const command = `node tools/build.js --step ${++seq}`;
+  const request = ask(bash(command, convo, helper ? { agent_id: helper, agent_type: 'Explore' } : {}), { headers: h.hookHeaders(convo, 'wren') });
+  const { msg: card } = await client.waitFor((m) => m.type === 'control_request' && m._conversationId === convo && m.request.input.command === command, { since, label: 'the card' });
+  assert.strictEqual(card._helper ? card._helper.agentId : null, helper || null, 'the card says who asked');
+  return { card, request };
+}
+const permissionEnds = (convo, since = 0) => of(convo, since, (m) => m.type === 'permission_ended');
+// No line says a stopped helper failed.
+const noLine = (convo, since) => assert.deepStrictEqual(of(convo, since, (m) => m.type === 'error' || (m.type === 'system' && m.subtype === 'notice')), [], 'no line was sent for it');
 // The answer to the batch's card: Allow.
 async function allow(convo, since) {
   await until(() => cards(convo, since).some((m) => m.request && m.request.tool_name === 'Agent'), 'the batch asked');
@@ -298,4 +315,89 @@ test('a stop asked for before its helper has started is sent as it starts', asyn
   assert.deepStrictEqual(lines[1].request, { subtype: 'stop_task', task_id: `task_${calls[0].id}` });
   const rows = await rowsWhen(convo, since, (r) => r.every((x) => x.state === 'killed'), 'both ended');
   assert.deepStrictEqual(rows.map((r) => r.stoppedBy), ['person', 'person']);
+});
+
+// ---------------------------------------------------------------------------
+// Stop all
+// ---------------------------------------------------------------------------
+
+test('Stop all leaves finished rows', async () => {
+  const convo = open('all-finished');
+  const calls = [agentCall('Explore'), agentCall('Plan'), agentCall('Explore')];
+  const since = await working(convo, calls);
+  const entry = entryOf(convo);
+  const pid = entry.process.pid;
+  finishHelper(calls[0]);
+  await rowsWhen(convo, since, (r) => rowIn(r, calls[0]).state === 'completed', 'the first finished');
+  assert.strictEqual(entry.idle, false, 'only helpers work, so Wren is not idle');
+  stopAll(convo);
+  const rows = await rowsWhen(convo, since, (r) => r.every((x) => x.state !== 'running'), 'every row ended');
+  assert.deepStrictEqual(calls.map((c) => [rowIn(rows, c).state, rowIn(rows, c).stoppedBy]), [['completed', undefined], ['killed', 'person'], ['killed', 'person']]);
+  await until(() => dones(convo, since).length === 1, 'the page was unblocked');
+  await until(() => !h.pidAlive(pid), 'Wren\'s process ended');
+  assert.strictEqual(cancels(convo, since).length, 1);
+  assert.strictEqual('replyOnly' in cancels(convo, since)[0], false, 'not the reply alone');
+  assert.strictEqual(helpers.runningCount(convo), 0);
+  assert.deepStrictEqual(controlLines(convo), [], 'the process ends, so no helper is stopped by itself');
+  noLine(convo, since);
+});
+
+test('Stop all folds and is stored', async () => {
+  const convo = open('all-stored');
+  const calls = [agentCall('ash'), agentCall('example-research-lead')];
+  const since = await working(convo, calls, { card: true });
+  stopAll(convo);
+  await until(() => stored(convo).length === 1, 'the batch is kept');
+  const [kept] = stored(convo);
+  assert.deepStrictEqual(kept.rows.map((r) => [r.agent, r.state, r.stoppedBy]), [['ash', 'killed', 'person'], ['example-research-lead', 'killed', 'person']]);
+  assert.strictEqual(words.foldLine(words.title('Wren', ['Ash', 'Rowan'], 0), said(kept.rows)), 'Wren started 2 teammates. Both stopped.');
+  noLine(convo, since);
+});
+
+test('Stop all twice', async () => {
+  const convo = open('all-twice');
+  const since = await working(convo, [agentCall('Explore'), agentCall('Plan')]);
+  stopAll(convo);
+  await until(() => dones(convo, since).length === 1, 'the first ended everyone');
+  await handled();
+  const at = client.messages.length;
+  stopAll(convo);
+  await handled();
+  assert.deepStrictEqual(of(convo, at, () => true), [], 'the second sends nothing');
+  assert.deepStrictEqual([cancels(convo, since).length, dones(convo, since).length], [1, 1]);
+  assert.ok(changes(convo, since).pop().helpers.every((r) => r.stoppedBy === 'person'), 'and the first said whose stop it was');
+});
+
+test('Stop all refuses held calls', async () => {
+  const convo = open('all-held');
+  const { since, calls, held, ran } = await sixCalls(convo, 'six, then stop all');
+  const own = await asking(convo);
+  const theirs = await asking(convo, 'agent-all-held');
+  stopAll(convo);
+  const rows = await rowsWhen(convo, since, (r) => r.every((x) => x.state === 'killed'), 'every row ended');
+  assert.deepStrictEqual(calls.map((c) => rowIn(rows, c) && rowIn(rows, c).stoppedBy), Array(6).fill('person'), 'the held call\'s row is kept beside the five');
+  assert.strictEqual(ran.length, 5);
+  assert.deepStrictEqual([rowIn(rows, held).report, rowIn(rows, held).durationMs, rowIn(rows, held).tokens], [null, null, null], 'it never ran');
+  for (const { card, request } of [own, theirs]) {
+    assert.strictEqual((await request.reply).body.allow, false, 'refused');
+    assert.deepStrictEqual(permissionEnds(convo, since).filter((m) => m.requestId === card.request_id).map((m) => m.reason), ['cancelled']);
+  }
+  await until(() => dones(convo, since).length === 1, 'the page was unblocked');
+});
+
+test('after Stop all, a lone call hands off', async () => {
+  const convo = open('all-handoff');
+  const calls = [agentCall('ash'), agentCall('Explore')];
+  const since = await working(convo, calls, { card: true });
+  stopAll(convo);
+  await until(() => dones(convo, since).length === 1, 'everyone ended');
+  assert.ok(changes(convo, since).pop().helpers.every((r) => r.stoppedBy === 'person'), 'as the person\'s');
+  h.writeScenario([
+    { match: { agent: 'wren', promptIncludes: 'over to Ash then' }, turn: [{ agentTool: { subagent_type: 'ash', description: 'Over to Ash', prompt: 'ash brief after stop all' }, id: `toolu_stop_over_${++seq}` }] },
+    { match: { agent: 'ash', promptIncludes: 'ash brief after stop all' }, turn: [{ text: 'Ash is here.' }] },
+  ]);
+  const at = say(convo, 'over to Ash then');
+  await until(() => switches(convo, at).some((m) => m.toAgent === 'ash'), 'Ash was handed the conversation');
+  await until(() => results(convo, at).some((m) => m._agent === 'ash'), 'and answered');
+  assert.deepStrictEqual(helpers.helperRows(convo), [], 'not as a helper');
 });
