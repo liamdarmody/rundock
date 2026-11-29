@@ -1,0 +1,258 @@
+'use strict';
+// A REQUEST WAITS FOR EVERY REPORT, THROUGH THE SERVER AND A LEAD'S PROCESS.
+//
+// A background helper's report is never read in the turn that is open when it
+// arrives: the lead answers it in a turn of its own, a wake. The stub queues
+// reports and answers them as Claude Code does (stub-claude, QUEUED REPORTS),
+// and these read, in order, the lines the page is sent.
+//
+// The switch is a module attribute, turned on here after boot, and the
+// workspace's hook settings are written again so every agent started
+// afterwards puts its Agent calls to the hook.
+//
+// The team: Wren leads; Ash reports to Wren.
+const { test, before, after, afterEach } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const h = require('../helpers/harness.js');
+const { agentFile } = require('../helpers/workspace.js');
+const helpers = require('../../lib/delegation/helpers.js');
+
+let client;
+before(async () => {
+  await h.boot({
+    agents: {
+      wren: agentFile({ name: 'wren', displayName: 'Wren', role: 'Lead', order: 1 }),
+      ash: agentFile({ name: 'ash', displayName: 'Ash', order: 2, reportsTo: 'wren' }),
+    },
+  });
+  h.internal.stopScheduler();
+  helpers.HELPERS_ENABLED = true;
+  require('../../lib/workspace/scaffold.js').scaffoldWorkspace(h.workspaceDir);
+  client = await h.connect();
+});
+const opened = new Set();
+afterEach(() => {
+  for (const convo of opened) h.reapConvo(convo);
+  opened.clear();
+});
+after(async () => {
+  helpers.HELPERS_ENABLED = false;
+  await h.delay(200);
+  for (const { pid } of h.readInvocations()) {
+    try { process.kill(pid, 'SIGKILL'); } catch (e) { /* already ended */ }
+  }
+  await h.shutdown();
+});
+
+// ---------------------------------------------------------------------------
+// Scenario helpers
+// ---------------------------------------------------------------------------
+
+function open(prefix) {
+  const convo = h.freshConvoId(prefix);
+  opened.add(convo);
+  return convo;
+}
+let seq = 0;
+const call = (background = true) => {
+  const n = ++seq;
+  return { id: `toolu_wake_${n}`, input: { subagent_type: 'Explore', description: `Part ${n}`, prompt: `Brief number ${n}.`, ...(background ? { run_in_background: true } : {}) } };
+};
+const say = (convo, text) => {
+  const since = client.messages.length;
+  client.send({ type: 'chat', conversationId: convo, agent: 'wren', content: text });
+  return since;
+};
+const file = (name) => path.join(h.workspaceDir, `wake-${name}`);
+const release = (name) => fs.writeFileSync(file(name), '');
+// The rule for one message of Wren's that starts these helpers, and the turns
+// its reports are answered in.
+function rule(text, calls, wakes, extra = {}) {
+  return {
+    match: { agent: 'wren', promptIncludes: text }, helpers: true, wakes,
+    turn: [{ text: 'Started.' }, ...calls.map((c) => ({ agentTool: c.input, id: c.id }))],
+    ...extra,
+  };
+}
+const finishOn = (...calls) => ({ running: true, finishOn: Object.fromEntries(calls.map((c) => [c.id, file(`finish-${c.id}`)])) });
+const of = (convo, since, want) => client.messages.slice(since).filter((m) => m._conversationId === convo && want(m));
+// What the page is told of the lead's turns, in order: each turn's beginning
+// (a wake's line from Rundock, then Claude Code's own), its first words, its
+// result and the request's end.
+const LIFE = ['init', 'done', 'helpers_wake', 'cancelled'];
+const seen = (convo, since = 0) => of(convo, since, (m) => m.type === 'result' || (m.type === 'system' && LIFE.includes(m.subtype))
+  || (m.type === 'stream_event' && m.event.type === 'content_block_start' && m.event.content_block.type === 'text'))
+  .map((m) => (m.type === 'result' ? `result ${m.result}` : m.type === 'stream_event' ? 'words' : m.subtype));
+const dones = (convo, since = 0) => seen(convo, since).filter((s) => s === 'done').length;
+const entryOf = (convo) => h.internal.chatProcesses.get(convo);
+const parked = (convo) => [entryOf(convo).idle, entryOf(convo).resultSent];
+const stored = (convo) => (h.internal.loadTranscript(convo) || []).filter((t) => t.agent === 'wren' && !t.type).map((t) => t.text);
+async function until(check, label) {
+  assert.ok(await h.waitUntil(check, { timeout: 20000 }), label);
+}
+const rowState = (convo, c) => {
+  const changes = of(convo, 0, (m) => m.type === 'helpers_changed');
+  const row = changes.length ? changes[changes.length - 1].helpers.find((r) => r.toolUseId === c.id) : null;
+  return row ? row.state : null;
+};
+const ended = (convo, c, state = 'completed') => until(() => rowState(convo, c) === state, `${c.id} is ${state}`);
+// The request's end, and what the page was told up to it.
+async function over(convo, since) {
+  await until(() => dones(convo, since) > 0, `the request ended: ${seen(convo, since).join(', ')}`);
+  return seen(convo, since);
+}
+// A whole request, from its message to its one end: the page's lines, and the
+// entry parked once.
+async function request(convo, text) {
+  const since = say(convo, text);
+  const lines = await over(convo, since);
+  assert.deepStrictEqual(parked(convo), [true, true], 'the lead is idle once it has ended');
+  return lines;
+}
+const OPENED = ['init', 'words', 'result Started.'];
+const woke = (text) => ['helpers_wake', 'init', 'words', `result ${text}`];
+
+// ---------------------------------------------------------------------------
+// A turn is owed for each background helper's report
+// ---------------------------------------------------------------------------
+
+test('one background helper that ends inside the opening turn', async () => {
+  const convo = open('one');
+  h.writeScenario([rule('one explorer', [call()], [{ turn: [{ text: 'It is back.' }] }])]);
+  assert.deepStrictEqual(await request(convo, 'one explorer'), [...OPENED, ...woke('It is back.'), 'done']);
+  assert.deepStrictEqual(stored(convo).map((s) => s.split('\n').pop()), ['Started.', 'It is back.']);
+});
+
+test('two that end together, answered in one turn', async () => {
+  const convo = open('together');
+  h.writeScenario([rule('two explorers', [call(), call()], [{ answers: 2, turn: [{ text: 'Both are back.' }] }])]);
+  assert.deepStrictEqual(await request(convo, 'two explorers'), [...OPENED, ...woke('Both are back.'), 'done'], 'the first report\'s empty result is not shown');
+  assert.deepStrictEqual(stored(convo).map((s) => s.split('\n').pop()), ['Started.', 'Both are back.'], 'nor stored');
+});
+
+test('one that ends inside the wake for another', async () => {
+  const convo = open('inside');
+  const first = call();
+  const second = call();
+  h.writeScenario([rule('one after the other', [first, second], [
+    { turn: [{ text: 'One is back.' }, { holdUntil: file('inside') }] },
+    { turn: [{ text: 'The other is too.' }] },
+  ], { finishOn: finishOn(second).finishOn })]);
+  const since = say(convo, 'one after the other');
+  await until(() => seen(convo, since).includes('helpers_wake') && seen(convo, since).filter((s) => s === 'words').length === 2, 'the first wake is under way');
+  release(`finish-${second.id}`);
+  await ended(convo, second);
+  release('inside');
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, ...woke('One is back.'), ...woke('The other is too.'), 'done']);
+  assert.deepStrictEqual(parked(convo), [true, true]);
+});
+
+test('one stopped by the person', async () => {
+  const convo = open('stopped');
+  const c = call();
+  h.writeScenario([rule('one to stop', [c], [{ turn: [{ text: 'You stopped it.' }] }], { running: true, reply: [{ text: 'Working.' }, { holdUntil: file('stopped') }] })]);
+  const since = say(convo, 'one to stop');
+  await until(() => seen(convo, since).filter((s) => s === 'words').length === 2, 'the lead is replying');
+  client.send({ type: 'stop_helper', conversationId: convo, toolUseId: c.id });
+  await ended(convo, c, 'killed');
+  release('stopped');
+  assert.deepStrictEqual(await over(convo, since), ['init', 'words', 'words', 'result Working.', ...woke('You stopped it.'), 'done']);
+});
+
+test('one that failed', async () => {
+  const convo = open('failed');
+  const c = call();
+  h.writeScenario([rule('one that fails', [c], [{ turn: [{ text: 'It failed.' }] }], { endAs: { [c.id]: 'failed' } })]);
+  assert.deepStrictEqual(await request(convo, 'one that fails'), [...OPENED, ...woke('It failed.'), 'done']);
+  assert.strictEqual(rowState(convo, c), 'failed');
+});
+
+// By design this passes before a turn could be owed too: a foreground helper's
+// report is its call's result, so none is. Its sibling, "a mix of the two",
+// shares its setup and fails there.
+test('two foreground helpers', async () => {
+  const convo = open('foreground');
+  h.writeScenario([rule('two in the foreground', [call(false), call(false)], [])]);
+  assert.deepStrictEqual(await request(convo, 'two in the foreground'), [...OPENED, 'done']);
+});
+
+test('a mix of the two', async () => {
+  const convo = open('mix');
+  h.writeScenario([rule('one of each', [call(false), call()], [{ turn: [{ text: 'The last is back.' }] }])]);
+  assert.deepStrictEqual(await request(convo, 'one of each'), [...OPENED, ...woke('The last is back.'), 'done']);
+});
+
+// ---------------------------------------------------------------------------
+// While a turn is owed, the lead counts as working
+// ---------------------------------------------------------------------------
+
+const tomorrow = () => Date.now() + 24 * 60 * 60 * 1000;
+async function activeRowOf(convo) {
+  const other = await h.connect();
+  try {
+    const { msg } = await other.waitFor((m) => m.type === 'active_processes', { label: 'active_processes' });
+    return msg.processes.find((p) => p.conversationId === convo);
+  } finally {
+    other.close();
+  }
+}
+
+test('while a turn is owed the lead is neither idle, listed as idle nor reaped, and the page is told once when it comes', async () => {
+  const convo = open('owed');
+  h.writeScenario([rule('owed a while', [call()], [{ untilFile: file('owed'), turn: [{ text: 'It is back.' }, { holdUntil: file('owed-end') }] }])]);
+  const since = say(convo, 'owed a while');
+  await until(() => seen(convo, since).includes('result Started.'), 'the opening turn is over');
+  const entry = entryOf(convo);
+  const working = async (when) => {
+    assert.deepStrictEqual(parked(convo), [false, false], `${when}: not idle`);
+    assert.strictEqual((await activeRowOf(convo)).idle, false, `${when}: not listed as idle`);
+    h.internal.reapIdleAgents(tomorrow());
+    assert.strictEqual(entryOf(convo), entry, `${when}: not reaped`);
+  };
+  await working('before its wake');
+  assert.deepStrictEqual(seen(convo, since), OPENED, 'and nothing more is said until then');
+  release('owed');
+  await until(() => seen(convo, since).filter((s) => s === 'words').length === 2, 'its wake is under way');
+  await working('in its wake');
+  release('owed-end');
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, ...woke('It is back.'), 'done'], 'told once, before its first line');
+  h.internal.reapIdleAgents(tomorrow());
+  assert.strictEqual(entryOf(convo), undefined, 'reaped once the request is over');
+});
+
+test('a cancel while a turn is owed ends the lead', async () => {
+  const convo = open('cancel');
+  h.writeScenario([rule('owed and cancelled', [call()], [{ untilFile: file('cancel-never'), turn: [{ text: 'It is back.' }] }])]);
+  const since = say(convo, 'owed and cancelled');
+  await until(() => seen(convo, since).includes('result Started.'), 'the opening turn is over');
+  const { pid } = entryOf(convo).process;
+  client.send({ type: 'cancel', conversationId: convo });
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, 'cancelled', 'done']);
+  assert.ok(await h.waitForPidExit(pid, 10000), 'its process is gone');
+});
+
+test('a cancel during a wake, with no helper running, ends the lead', async () => {
+  const convo = open('cancel-wake');
+  h.writeScenario([rule('woken and cancelled', [call()], [{ turn: [{ text: 'It is back.' }, { holdUntil: file('cancel-wake-never') }] }])]);
+  const since = say(convo, 'woken and cancelled');
+  await until(() => seen(convo, since).filter((s) => s === 'words').length === 2, 'its wake is under way');
+  const { pid } = entryOf(convo).process;
+  client.send({ type: 'cancel', conversationId: convo });
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, 'helpers_wake', 'init', 'words', 'cancelled', 'done']);
+  assert.ok(await h.waitForPidExit(pid, 10000), 'its process is gone');
+});
+
+test('a lone teammate call in a wake\'s turn is the handoff it always was', async () => {
+  const convo = open('handoff');
+  h.writeScenario([
+    rule('a wake that hands over', [call()], [{ turn: [{ text: 'Over to Ash.' }, { agentTool: { subagent_type: 'ash', description: 'Draft it', prompt: 'ash brief in a wake' } }] }]),
+    { match: { agent: 'ash', promptIncludes: 'ash brief in a wake' }, turn: [{ text: 'I have it.' }] },
+  ]);
+  const since = say(convo, 'a wake that hands over');
+  await client.waitFor((m) => m._conversationId === convo && m.type === 'system' && m.subtype === 'agent_switch', { since, timeout: 20000, label: 'the handoff' });
+  assert.deepStrictEqual(seen(convo, since).slice(0, 4), [...OPENED, 'helpers_wake'], 'in the wake, which came before the request ended');
+  await until(() => of(convo, since, (m) => m.type === 'result' && m._agent === 'ash').length === 1, 'Ash replied');
+  assert.deepStrictEqual(entryOf(convo).agentId, 'ash');
+});

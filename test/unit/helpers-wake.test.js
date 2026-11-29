@@ -1,0 +1,291 @@
+'use strict';
+// A REQUEST STAYS OPEN UNTIL THE LEAD HAS HAD ITS TURN FOR EVERY REPORT.
+//
+// Claude Code never reads a background helper's report in a turn that is open
+// when it arrives: it queues it and answers it in a further turn of the
+// lead's, a wake, whose result names the helper's run. So the lead owes a turn
+// for each, and while it does its results end turns, not the request. These
+// drive the engine over a fake process, with no server: what it sends the
+// page, what it stores, and what it leaves on the lead's entry.
+//
+// Wren leads, and Ash reports to Wren. Each helper is a call `a`, `b` or `c`, its run `run_<call>`.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+
+const ROOT = path.join(__dirname, '..', '..');
+const engineLib = require(path.join(ROOT, 'lib', 'delegation', 'engine.js'));
+const helpers = require(path.join(ROOT, 'lib', 'delegation', 'helpers.js'));
+const config = require(path.join(ROOT, 'lib', 'config.js'));
+const transcripts = require(path.join(ROOT, 'lib', 'store', 'transcripts.js'));
+const fx = require('../fixtures/stream-json.js');
+const { makeWorkspace, agentFile, cleanup } = require('../helpers/workspace.js');
+
+const wasOpen = config.getWorkspace();
+before(() => {
+  config.setWorkspace(makeWorkspace({
+    agents: {
+      wren: agentFile({ name: 'wren', displayName: 'Wren', role: 'Lead', order: 1 }),
+      ash: agentFile({ name: 'ash', displayName: 'Ash', order: 2, reportsTo: 'wren' }),
+    },
+  }));
+  helpers.HELPERS_ENABLED = true;
+});
+after(() => {
+  helpers.HELPERS_ENABLED = false;
+  config.setWorkspace(wasOpen);
+  cleanup();
+});
+
+function fakeProcess() {
+  const p = new EventEmitter();
+  p.stdout = new EventEmitter();
+  p.stderr = new EventEmitter();
+  p.stdin = { writable: true, write() {}, end() {} };
+  p.pid = 4242;
+  p.kill = () => {};
+  return p;
+}
+
+let n = 0;
+// A lead wired as its spawn wires it, and what reached the page and the store.
+// Its onResult stores the turn's words and parks the entry, as the chat's does.
+function wiredLead(t) {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const convo = String(1765000000000 + (++n));
+  const sent = [];
+  const deps = {};
+  for (const name of engineLib.DEP_NAMES) deps[name] = () => {};
+  deps.processes = new Map();
+  deps.safeSend = (raw) => sent.push(JSON.parse(raw));
+  deps.discoverAgents = () => [];
+  const engine = engineLib.createDelegationEngine(deps);
+  const lead = {
+    convo, sent, engine, entry: {
+      agentId: 'wren', processId: `p-${convo}`, runtime: 'claude', idle: false,
+      buffer: '', responseText: '', toolCalls: [], exited: false, pendingAgentTools: null, deliveredTurns: [],
+    },
+  };
+  deps.processes.set(convo, lead.entry);
+  lead.start = () => {
+    lead.entry.process = fakeProcess();
+    const wire = () => engine.wireProcessHandlers(lead.entry, convo, null, {
+      onResult: (e) => {
+        if (e.responseText) {
+          transcripts.loadTranscript(convo).push({ role: 'agent', agent: 'wren', text: e.responseText, steps: e.toolCalls.length });
+        }
+        e.responseText = '';
+        e.idle = true;
+        e.idleSince = 1;
+      },
+    });
+    wire();
+  };
+  lead.start();
+  t.after(() => lead.entry.process.emit('close', 0));
+  lead.emit = (...lines) => { for (const l of lines.flat()) lead.entry.process.stdout.emit('data', Buffer.from(`${JSON.stringify(l)}\n`)); };
+  lead.seen = () => sent.map((m) => {
+    if (m.type === 'result') return `result ${m.result}`;
+    return m.type === 'system' && ['init', 'done', 'helpers_wake'].includes(m.subtype) ? m.subtype : null;
+  }).filter(Boolean);
+  lead.dones = () => lead.seen().filter((s) => s === 'done').length;
+  lead.beats = () => sent.filter((m) => m.subtype === 'keepalive').length;
+  lead.stored = () => transcripts.loadTranscript(convo).filter((e) => e.agent === 'wren' && !e.type).map((e) => e.text);
+  lead.parked = () => [lead.entry.idle, lead.entry.resultSent];
+  return lead;
+}
+
+const started = (id, as = { background: true, runId: `run_${id}` }) => fx.taskStarted({ taskId: `task_${id}`, toolUseId: id, description: 'Look around', subagentType: 'Explore', ...as });
+const foreground = (id) => started(id, { background: false, runId: `run_${id}` });
+const ended = (id, status = 'completed') => [fx.taskPatched(`task_${id}`, { status }), fx.taskNotification({ taskId: `task_${id}`, toolUseId: id, status: status === 'killed' ? 'stopped' : status, summary: 'Found it.' })];
+const words = (text) => [fx.contentBlockStartText(), fx.textDelta(text), fx.contentBlockStop(), fx.messageDelta(), fx.messageStop()];
+const turn = (text) => [...words(text), fx.result({ text })];
+const wakeResult = (id, text) => fx.result({ text, extra: fx.wakeFields(`run_${id}`) });
+const wake = (id, text) => [fx.init('s1'), ...words(text), wakeResult(id, text)];
+const empty = (id) => fx.result({ text: '', extra: fx.wakeFields(`run_${id}`, 0) });
+
+const INTERVAL = 25000;
+const HELD = [false, false];
+const OVER = [true, true];
+const AFTER_HELD = ['result Started.', 'helpers_wake', 'init'];
+
+test('no turn owed, the result ends the request', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'a turn is owed, so its result ends nothing');
+  lead.emit(wake('a', 'It is back.'));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result It is back.', 'done'], 'nothing is owed once its wake has answered');
+  assert.deepStrictEqual(lead.parked(), OVER);
+  lead.emit(turn('And another thing.'));
+  assert.deepStrictEqual(lead.seen().slice(-2), ['result And another thing.', 'done'], 'and the next request is its own');
+});
+
+test('a result held for a turn that is owed is held as one held for a helper: the heartbeat, the entry, the held steps and the rows', (t) => {
+  const lead = wiredLead(t);
+  const acted = [];
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  assert.strictEqual(helpers.holdWhileHelping(lead.convo, () => acted.push('return')), true, 'a step is held');
+  assert.deepStrictEqual(lead.parked(), HELD);
+  assert.strictEqual(lead.entry.idleSince, null);
+  assert.strictEqual(helpers.activeRow(lead.convo, { idle: true }, lead.entry).idle, false, 'the active row is not idle');
+  t.mock.timers.tick(INTERVAL);
+  assert.strictEqual(lead.beats(), 1, 'the heartbeat goes on');
+  assert.strictEqual(helpers.helperRows(lead.convo).length, 1, 'its rows are kept');
+  assert.strictEqual(helpers.replyStop(lead.convo, lead.entry), null, 'a cancel ends the lead, as with no helper running');
+  const ash = { id: 't1', input: { subagent_type: 'ash', description: 'Draft it', prompt: 'Draft the note.' } };
+  assert.strictEqual(helpers.placeMessage(lead.convo, lead.entry, [ash]).kind, 'handoff', 'and a lone teammate call is the handoff it is with no helper running');
+  lead.emit(wake('a', 'It is back.'));
+  assert.deepStrictEqual([acted, lead.dones()], [['return'], 1], 'the held step acts once the request ends');
+  t.mock.timers.tick(INTERVAL * 3);
+  assert.strictEqual(lead.beats(), 1, 'and the heartbeat stops');
+});
+
+test('a wake clears the turn it answers and every one owed before it, in the order the reports came', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), started('b'), started('c'), ended('b'), ended('a'), ended('c'), turn('Started.'));
+  lead.emit(wake('a', 'Two are back.'));
+  assert.deepStrictEqual(lead.parked(), HELD, 'c came last and is still owed');
+  lead.emit(wake('c', 'All are back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER], 'and b, which came first, is not');
+});
+
+test('a wake for a run that no row has clears nothing', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'), wake('nobody', 'A shell is done.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.emit(wake('a', 'It is back.'));
+  assert.strictEqual(lead.dones(), 1);
+});
+
+test('a helper moved to the background while it runs owes a turn', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(foreground('a'), fx.taskPatched('task_a', { is_backgrounded: true }), ended('a'), turn('Started.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD]);
+  lead.emit(wake('a', 'It is back.'));
+  assert.strictEqual(lead.dones(), 1);
+});
+
+// By design this passes before a turn could be owed too. Its sibling, "a
+// helper moved to the background while it runs owes a turn", shares its setup
+// and fails there.
+for (const [name, lines] of [
+  ['a foreground helper', foreground('a')],
+  ['a helper that named no run', started('a', { background: true })],
+  ['a helper not said to be in the background', started('a', { runId: 'run_a' })],
+]) {
+  test(`${name} owes no turn: the result after its end ends the request`, (t) => {
+    const lead = wiredLead(t);
+    lead.emit(lines, ended('a'), turn('Started.'));
+    assert.deepStrictEqual([lead.seen(), lead.parked()], [['result Started.', 'done'], OVER]);
+  });
+}
+
+// A Claude Code that names no run and whose wakes carry no origin: the stream
+// this suite's own stub has always written. By design this passes before a
+// turn could be owed too. Its sibling, "a wake clears the turn it answers and
+// every one owed before it, in the order the reports came", shares its setup
+// and fails there.
+test('a Claude Code that names no run is read as it always was, line for line', (t) => {
+  const lead = wiredLead(t);
+  const over = (id) => fx.taskNotification({ taskId: `task_${id}`, toolUseId: id, status: 'completed' });
+  lead.emit(started('a', {}), started('b', {}), turn('Started.'));
+  assert.deepStrictEqual(lead.parked(), HELD);
+  lead.emit(over('a'), turn('One is back.'));
+  assert.deepStrictEqual(lead.parked(), HELD);
+  lead.emit(over('b'));
+  assert.strictEqual(lead.dones(), 0, 'its wake is still to come');
+  lead.emit(turn('Both are back.'));
+  assert.deepStrictEqual(lead.seen(), ['result Started.', 'helpers_wake', 'result One is back.', 'helpers_wake', 'result Both are back.', 'done']);
+  assert.deepStrictEqual(lead.parked(), OVER);
+});
+
+test('a wake with no origin ends the request as it always did, whatever is owed', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), started('b'), ended('a'), ended('b'), turn('Started.'));
+  assert.deepStrictEqual(lead.parked(), HELD, 'two turns are owed');
+  lead.emit(turn('Both are back.'));
+  assert.deepStrictEqual([lead.seen(), lead.parked()], [['result Started.', 'helpers_wake', 'result Both are back.', 'done'], OVER]);
+});
+
+test('a result that answers nothing reaches no page and no record, and changes no reply\'s steps or time', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), started('b'), ended('a'), ended('b'), turn('Started.'));
+  lead.emit(fx.init('s1'), fx.toolUseFlow('Read', { file_path: 'notes.md' }), words('Both'));
+  const steps = lead.entry.toolCalls;
+  const since = lead.entry.turnStartTime;
+  const said = lead.sent.length;
+  t.mock.timers.tick(5);
+  lead.emit(empty('a'));
+  assert.strictEqual(lead.sent.length, said, 'nothing reaches the page');
+  assert.deepStrictEqual(lead.stored(), ['Started.'], 'nothing is stored');
+  assert.strictEqual(lead.entry.toolCalls, steps, 'the reply keeps its steps');
+  assert.deepStrictEqual([steps.length, lead.entry.turnStartTime, lead.entry.responseText], [1, since, 'Both'], 'its time and its words');
+  lead.emit(words(' are back.'), wakeResult('b', 'Both are back.'));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result Both are back.', 'done']);
+  const last = lead.sent.filter((m) => m.type === 'result').pop();
+  assert.deepStrictEqual([last._toolCalls.length, last._turnStartTime], [1, since]);
+  assert.deepStrictEqual(lead.stored(), ['Started.', 'Both\n\n are back.'], 'one entry, with the words of both messages');
+});
+
+test('a result that answers nothing still clears its turn, and ends the request when it was the last one owed', (t) => {
+  const lead = wiredLead(t);
+  const acted = [];
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  helpers.holdWhileHelping(lead.convo, () => acted.push('return'));
+  lead.emit(empty('a'));
+  assert.deepStrictEqual([lead.seen(), lead.parked()], [['result Started.', 'done'], OVER]);
+  assert.deepStrictEqual([acted, lead.stored()], [['return'], ['Started.']]);
+  t.mock.timers.tick(INTERVAL * 3);
+  assert.strictEqual(lead.beats(), 0, 'the heartbeat stopped with it');
+  lead.emit(turn('And another thing.'));
+  assert.deepStrictEqual(lead.seen().slice(2), ['result And another thing.', 'done'], 'and the next turn is nobody\'s wake');
+});
+
+test('a result that answers nothing, in a conversation with nothing held, is still never shown', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(turn('Hello.'), empty('nobody'));
+  assert.deepStrictEqual([lead.seen(), lead.parked()], [['result Hello.', 'done'], OVER]);
+});
+
+test('a wake result that comes twice', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), started('b'), ended('a'), ended('b'), turn('Started.'), wake('a', 'One is back.'), wakeResult('a', 'One is back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [0, HELD], 'the second clears nothing more');
+  lead.emit(wake('b', 'Both are back.'), wakeResult('b', 'Both are back.'));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result One is back.', 'helpers_wake', 'init', 'result Both are back.', 'done'], 'and ends nothing twice');
+  assert.deepStrictEqual(lead.parked(), OVER);
+  Object.assign(lead.entry, { idle: false, resultSent: false, toolCalls: [] });
+  lead.emit(wakeResult('b', 'Both are back.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, HELD], 'nor the person\'s next request');
+  assert.deepStrictEqual(lead.stored(), ['Started.', 'One is back.', 'Both are back.']);
+});
+
+test('a lead that closes, and one that another process replaces, owe nothing more', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  assert.deepStrictEqual(lead.parked(), HELD);
+  lead.entry.process.emit('close', 0);
+  lead.start();
+  lead.emit(turn('Started again.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [1, OVER], 'what the closed lead owed went with it');
+  lead.emit(started('b'), ended('b'), turn('Two.'));
+  assert.deepStrictEqual(lead.parked(), HELD);
+  lead.start();
+  lead.emit(foreground('c'), ended('c'), turn('Three.'));
+  assert.deepStrictEqual([lead.dones(), lead.parked()], [2, OVER], 'and what the replaced one owed went with its run');
+});
+
+// By design this passes before a turn could be owed too. Its sibling, "a wake
+// result that comes twice", shares its setup and fails there.
+test('with helpers off, a wake\'s results are read and sent as they came', (t) => {
+  const lead = wiredLead(t);
+  helpers.HELPERS_ENABLED = false;
+  try {
+    lead.emit(started('a'), started('b'), ended('a'), ended('b'), turn('Started.'), fx.init('s1'), empty('a'), words('Both.'), wakeResult('b', 'Both.'), wakeResult('b', 'Both.'));
+    assert.deepStrictEqual(lead.seen(), ['result Started.', 'done', 'init', 'result ', 'done', 'result Both.', 'done', 'result Both.', 'done']);
+    assert.deepStrictEqual(lead.parked(), OVER);
+  } finally {
+    helpers.HELPERS_ENABLED = true;
+  }
+});
