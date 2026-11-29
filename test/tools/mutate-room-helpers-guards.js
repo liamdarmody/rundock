@@ -61,6 +61,20 @@ const WAIT = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: M
 const WAIT_STREAM = { src: path.join(ROOT, 'lib', 'delegation', 'engine.js'), suite: MATCH_SUITE };
 // The card itself, raised and taken down by the server.
 const CARD = { src: path.join(ROOT, 'server.js'), suite: 'test/integration/helpers-match.test.js' };
+// A lone teammate call beside helpers, placed over the real server.
+const PLACED = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: 'test/integration/helpers-match.test.js' };
+const LONE_RUNNING = 'one teammate call while an earlier helper runs is a helper, the lead\'s process kept, whether its request came after the message ended or before';
+const LONE_CAPPED = 'one teammate call after a cap refusal in the open request is a helper, the lead\'s process kept, whether its request came after the message ended or before';
+const LONE_RUNNING_EARLY = 'while an earlier helper runs it is a helper, decided at the message\'s end and never handed over';
+const LONE_CAPPED_EARLY = 'after a cap refusal in the open request it is a helper, decided at the message\'s end and never handed over';
+// A request for a call in an open message, let in as it comes.
+const LET_IN_EARLY = [
+  '      timeRequest(state, waiter);\n    });\n',
+  '      const open = state.open.find((m) => m.ids.has(id));\n'
+    + '      if (!open) timeRequest(state, waiter);\n'
+    + "      else waiter.found({ kind: 'helpers', lead: askedBy, leadProcess: open.proc, ids: [id], calls: [{ id, input: data.tool_input, verdict: classifyCall(askedBy, data.tool_input) }], answer: Promise.resolve({ allow: true }) });\n"
+    + '    });\n',
+];
 // The lead's heartbeat, driven over a fake process.
 const HEARTBEAT = { src: path.join(ROOT, 'lib', 'delegation', 'engine.js'), suite: 'test/unit/helpers-count.test.js' };
 
@@ -220,6 +234,36 @@ const MUTATIONS = [
     'a card taken down can still be answered',
     "    pendingPermissionRequests.delete(requestId);\n    safeSend(JSON.stringify({ type: 'permission_ended', requestId, reason: 'ended', _conversationId: convoId }));\n  };\n",
     "    safeSend(JSON.stringify({ type: 'permission_ended', requestId, reason: 'ended', _conversationId: convoId }));\n  };\n"],
+
+  // ===== BESIDE HELPERS, A LONE TEAMMATE CALL IS A HELPER, HOWEVER EARLY IT ASKS =====
+  [only(PLACED, LONE_RUNNING),
+    'a lone teammate call while a helper runs is handed over',
+    'busy: cut || helpersBusy(convoId)',
+    'busy: cut || !!(runs.get(convoId) && runs.get(convoId).capRefused)'],
+  [only(WAIT, LONE_RUNNING_EARLY),
+    'a lone teammate call asked for early while a helper runs is handed over',
+    'busy: cut || helpersBusy(convoId)',
+    'busy: cut || !!(runs.get(convoId) && runs.get(convoId).capRefused)'],
+  [only(PLACED, LONE_CAPPED),
+    'a lone teammate call after a cap refusal is handed over',
+    'busy: cut || helpersBusy(convoId)',
+    'busy: cut || runningCount(convoId) > 0'],
+  [only(WAIT, LONE_CAPPED_EARLY),
+    'a lone teammate call asked for early after a cap refusal is handed over',
+    'busy: cut || helpersBusy(convoId)',
+    'busy: cut || runningCount(convoId) > 0'],
+  [only(PLACED, LONE_RUNNING),
+    'a lone call while a helper runs is let in before its message has ended, over the real server',
+    ...LET_IN_EARLY],
+  [only(WAIT, LONE_RUNNING_EARLY),
+    'a lone call while a helper runs is let in before its message has ended',
+    ...LET_IN_EARLY],
+  [only(PLACED, LONE_CAPPED),
+    'a lone call after a cap refusal is let in before its message has ended, over the real server',
+    ...LET_IN_EARLY],
+  [only(WAIT, LONE_CAPPED_EARLY),
+    'a lone call after a cap refusal is let in before its message has ended',
+    ...LET_IN_EARLY],
 
   // ===== A HELD CALL IS ANSWERED INSIDE THE HOOK'S LIMIT =====
   [only(WAIT, 'one whose message and card took longer is refused as its request reaches the limit, as a held call past its time is'),
