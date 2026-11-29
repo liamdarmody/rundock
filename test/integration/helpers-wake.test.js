@@ -81,7 +81,8 @@ const finishOn = (...calls) => ({ running: true, finishOn: Object.fromEntries(ca
 const of = (convo, since, want) => client.messages.slice(since).filter((m) => m._conversationId === convo && want(m));
 // What the page is told of the lead's turns, in order: each turn's beginning
 // (a wake's line from Rundock, then Claude Code's own), its first words, its
-// result and the request's end.
+// result and the request's end. With no helper running, Rundock's line comes
+// straight after the result before it.
 const LIFE = ['init', 'done', 'helpers_wake', 'cancelled'];
 const seen = (convo, since = 0) => of(convo, since, (m) => m.type === 'result' || (m.type === 'system' && LIFE.includes(m.subtype))
   || (m.type === 'stream_event' && m.event.type === 'content_block_start' && m.event.content_block.type === 'text'))
@@ -416,7 +417,14 @@ async function activeRowOf(convo) {
   }
 }
 
-test('while a turn is owed the lead is neither idle, listed as idle nor reaped, and the page is told once when it comes', async () => {
+// Everything the server sent this window before it read this has arrived.
+async function handled() {
+  const since = client.messages.length;
+  client.send({ type: 'get_conversations' });
+  await client.waitFor((m) => m.type === 'conversations', { since, timeout: 10000, label: 'the conversation list' });
+}
+
+test('while a turn is owed the lead is neither idle, listed as idle nor reaped, and the page is told once, at the held result', async () => {
   const convo = open('owed');
   h.writeScenario([rule('owed a while', [call()], [{ untilFile: file('owed'), turn: [{ text: 'It is back.' }, { holdUntil: file('owed-end') }] }])]);
   const since = say(convo, 'owed a while');
@@ -424,17 +432,21 @@ test('while a turn is owed the lead is neither idle, listed as idle nor reaped, 
   const entry = entryOf(convo);
   const working = async (when) => {
     assert.deepStrictEqual(parked(convo), [false, false], `${when}: not idle`);
-    assert.strictEqual((await activeRowOf(convo)).idle, false, `${when}: not listed as idle`);
+    const row = await activeRowOf(convo);
+    assert.deepStrictEqual([row.idle, row.replying], [false, true], `${when}: not listed as idle`);
     h.internal.reapIdleAgents(tomorrow());
     assert.strictEqual(entryOf(convo), entry, `${when}: not reaped`);
   };
+  await handled();
+  assert.deepStrictEqual(seen(convo, since), [...OPENED, 'helpers_wake'], 'the page is told at once, and nothing more until it comes');
+  const lines = of(convo, since, () => true);
+  assert.strictEqual(lines[lines.findIndex((m) => m.type === 'result') + 1].subtype, 'helpers_wake', 'straight after the result');
   await working('before its wake');
-  assert.deepStrictEqual(seen(convo, since), OPENED, 'and nothing more is said until then');
   release('owed');
   await until(() => seen(convo, since).filter((s) => s === 'words').length === 2, 'its wake is under way');
   await working('in its wake');
   release('owed-end');
-  assert.deepStrictEqual(await over(convo, since), [...OPENED, ...woke('It is back.'), 'done'], 'told once, before its first line');
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, ...woke('It is back.'), 'done'], 'told once, and not again at its first line');
   h.internal.reapIdleAgents(tomorrow());
   assert.strictEqual(entryOf(convo), undefined, 'reaped once the request is over');
 });
@@ -446,7 +458,7 @@ test('a cancel while a turn is owed ends the lead', async () => {
   await until(() => seen(convo, since).includes('result Started.'), 'the opening turn is over');
   const { pid } = entryOf(convo).process;
   client.send({ type: 'cancel', conversationId: convo });
-  assert.deepStrictEqual(await over(convo, since), [...OPENED, 'cancelled', 'done']);
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, 'helpers_wake', 'cancelled', 'done']);
   assert.ok(await h.waitForPidExit(pid, 10000), 'its process is gone');
 });
 
@@ -462,14 +474,14 @@ test('Stop all drops what is owed', async () => {
   await until(() => seen(convo, since).includes('result Started.'), 'the opening turn is over');
   const { process: lead } = entryOf(convo);
   client.send({ type: 'cancel', conversationId: convo, all: true });
-  assert.deepStrictEqual(await over(convo, since), [...OPENED, 'cancelled', 'done'], 'it is over at once');
+  assert.deepStrictEqual(await over(convo, since), [...OPENED, 'helpers_wake', 'cancelled', 'done'], 'it is over at once');
   lead.stdout.emit('data', Buffer.from(`${JSON.stringify(fx.result({ text: 'It is back.', extra: fx.wakeFields(`run_${c.id}`) }))}\n`));
   assert.ok(await h.waitForPidExit(lead.pid, 10000), 'its process is gone');
   const again = say(convo, 'a fresh start');
   await until(() => seen(convo, again).includes('result Fresh.'), 'the next message is answered');
   assert.deepStrictEqual(parked(convo), [true, true], 'and nothing is owed in its request');
   await over(convo, again);
-  assert.deepStrictEqual(seen(convo, since), [...OPENED, 'cancelled', 'done', 'init', 'words', 'result Fresh.', 'done'], 'the late result changed nothing');
+  assert.deepStrictEqual(seen(convo, since), [...OPENED, 'helpers_wake', 'cancelled', 'done', 'init', 'words', 'result Fresh.', 'done'], 'the late result changed nothing');
 });
 
 test('a cancel during a wake, with no helper running, ends the lead', async () => {

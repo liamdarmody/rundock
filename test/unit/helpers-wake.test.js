@@ -20,6 +20,7 @@ const helpers = require(path.join(ROOT, 'lib', 'delegation', 'helpers.js'));
 const config = require(path.join(ROOT, 'lib', 'config.js'));
 const transcripts = require(path.join(ROOT, 'lib', 'store', 'transcripts.js'));
 const { handleCancel } = require(path.join(ROOT, 'lib', 'protocol', 'handlers', 'process-control.js'));
+const page = require(path.join(ROOT, 'public', 'conversation-state.js'));
 const fx = require('../fixtures/stream-json.js');
 const { makeWorkspace, agentFile, cleanup } = require('../helpers/workspace.js');
 
@@ -251,18 +252,108 @@ test('a result that answers nothing still clears its turn, and ends the request 
   lead.emit(started('a'), ended('a'), turn('Started.'));
   helpers.holdWhileHelping(lead.convo, () => acted.push('return'));
   lead.emit(empty('a'));
-  assert.deepStrictEqual([lead.seen(), lead.parked()], [['result Started.', 'done'], OVER]);
+  assert.deepStrictEqual([lead.seen(), lead.parked()], [['result Started.', 'helpers_wake', 'done'], OVER]);
   assert.deepStrictEqual([acted, lead.stored()], [['return'], ['Started.']]);
   t.mock.timers.tick(INTERVAL * 3);
   assert.strictEqual(lead.beats(), 0, 'the heartbeat stopped with it');
   lead.emit(turn('And another thing.'));
-  assert.deepStrictEqual(lead.seen().slice(2), ['result And another thing.', 'done'], 'and the next turn is nobody\'s wake');
+  assert.deepStrictEqual(lead.seen().slice(3), ['result And another thing.', 'done'], 'and the next turn is nobody\'s wake');
 });
 
 test('a result that answers nothing, in a conversation with nothing held, is still never shown', (t) => {
   const lead = wiredLead(t);
   lead.emit(turn('Hello.'), empty('nobody'));
   assert.deepStrictEqual([lead.seen(), lead.parked()], [['result Hello.', 'done'], OVER]);
+});
+
+// ---------------------------------------------------------------------------
+// The page is told of each turn that follows a held result
+// ---------------------------------------------------------------------------
+
+test('with no helper running the page is told straight after a held result, and not again at the turn\'s first line', (t) => {
+  const lead = wiredLead(t);
+  const { convo, entry } = lead;
+  const told = { type: 'system', subtype: 'helpers_wake', _processId: entry.processId, _conversationId: convo, _agent: 'wren' };
+  lead.emit(started('a'), started('b'), ended('a'), ended('b'), turn('Started.'));
+  assert.deepStrictEqual([lead.sent.slice(-2)[0].result, lead.sent.slice(-1)[0]], ['Started.', told], 'for a turn that is owed');
+  lead.emit(wake('a', 'One is back.'));
+  assert.deepStrictEqual([lead.sent.slice(-2)[0].result, lead.sent.slice(-1)[0]], ['One is back.', told], 'and for the next');
+  message(lead);
+  lead.emit(wake('b', 'Both are back.'));
+  assert.deepStrictEqual([lead.sent.slice(-2)[0].result, lead.sent.slice(-1)[0]], ['Both are back.', told], 'and for a message that waits');
+  lead.emit(turn('Here it is.'));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result One is back.', 'helpers_wake', 'init', 'result Both are back.', 'helpers_wake', 'result Here it is.', 'done'], 'once for each');
+});
+
+// By design this passes before a turn could be owed too. Its sibling, "with no
+// helper running the page is told straight after a held result, and not again
+// at the turn's first line", shares its setup and fails there.
+test('with a helper still running the page is told before the turn\'s first line, and not at the held result', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), started('b'), ended('a'), turn('Started.'));
+  assert.deepStrictEqual(lead.seen(), ['result Started.']);
+  lead.emit(wake('a', 'One is back.'));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result One is back.']);
+  lead.emit(ended('b'));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result One is back.'], 'nor as the last one ends');
+  lead.emit(wake('b', 'Both are back.'));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result One is back.', 'helpers_wake', 'init', 'result Both are back.', 'done']);
+});
+
+test('the page is told of the wake that comes before a message written while a helper ran', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), turn('Started.'));
+  const id = message(lead);
+  lead.emit(ended('a'), wake('a', 'It is back.'));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result It is back.', 'helpers_wake']);
+  lead.emit(answer('Here it is.', id));
+  assert.deepStrictEqual(lead.seen(), [...AFTER_HELD, 'result It is back.', 'helpers_wake', 'result Here it is.', 'done']);
+});
+
+// What the page makes of the lines it was sent: whether it shows the lead as
+// working after them all.
+function showsWorking(lead) {
+  let state = { ...page.createState(), isProcessing: true, activeProcessId: lead.entry.processId };
+  for (const line of lead.sent) state = page.reduce(state, line, { convoExists: true, convoAgentId: 'wren', isActive: true, knownSessionIds: [] }).state;
+  return state.isProcessing;
+}
+
+test('the page never shows the lead as done between a held result and the turn that follows it', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), ended('a'), turn('Started.'));
+  assert.strictEqual(showsWorking(lead), true, 'while a turn is owed');
+  const id = message(lead);
+  lead.emit(wake('a', 'It is back.'));
+  assert.strictEqual(showsWorking(lead), true, 'while a message waits');
+  lead.emit(answer('Here it is.', id));
+  assert.strictEqual(showsWorking(lead), false, 'and as done once the request is over');
+});
+
+test('a window that opens between a held result and the turn that follows it is told the lead works', (t) => {
+  const lead = wiredLead(t);
+  const row = () => { const { idle, replying } = helpers.activeRow(lead.convo, { idle: lead.entry.idle }, lead.entry); return [idle, replying]; };
+  lead.emit(started('a'), started('b'), ended('a'), turn('Started.'));
+  assert.deepStrictEqual(row(), [false, false], 'a helper runs, and the lead is not replying');
+  lead.emit(ended('b'), wake('a', 'One is back.'));
+  assert.deepStrictEqual(row(), [false, true], 'none runs, and its next turn is coming');
+  lead.emit(wake('b', 'Both are back.'));
+  assert.deepStrictEqual(row(), [true, true]);
+});
+
+test('a turn the page was told of ahead begins with its own steps and time, unless a message already began it', (t) => {
+  const lead = wiredLead(t);
+  lead.emit(started('a'), started('b'), ended('a'), ended('b'), fx.toolUseFlow('Read', { file_path: 'notes.md' }), turn('Started.'));
+  const { toolCalls, turnStartTime } = lead.entry;
+  assert.deepStrictEqual([toolCalls.length, lead.dones()], [1, 0]);
+  assert.strictEqual(lead.seen().pop(), 'helpers_wake');
+  lead.entry.turnStartTime = 1;
+  lead.emit(fx.init('s1'));
+  assert.deepStrictEqual([lead.entry.toolCalls, lead.entry.turnStartTime !== 1 && lead.entry.turnStartTime >= (turnStartTime || 0)], [[], true]);
+  lead.emit(words('One is back.'), wakeResult('a', 'One is back.'));
+  message(lead);
+  Object.assign(lead.entry, { toolCalls: [{ tool: 'Grep' }], turnStartTime: 2 });
+  lead.emit(fx.init('s1'));
+  assert.deepStrictEqual([lead.entry.toolCalls.length, lead.entry.turnStartTime], [1, 2], 'one it began keeps its own');
 });
 
 // ---------------------------------------------------------------------------
@@ -515,7 +606,7 @@ test('a wake that never comes', (t) => {
   t.mock.timers.tick(WAIT - 1);
   assert.deepStrictEqual([lead.dones(), lead.parked(), acted], [0, HELD, []], 'held for the whole wait');
   t.mock.timers.tick(1);
-  assert.deepStrictEqual([lead.seen(), lead.parked(), acted], [['result Started.', 'done'], OVER, ['return']], 'and then over, once');
+  assert.deepStrictEqual([lead.seen(), lead.parked(), acted], [['result Started.', 'helpers_wake', 'done'], OVER, ['return']], 'and then over, once');
   assert.strictEqual(helpers.activeRow(lead.convo, { idle: true }, lead.entry).idle, true);
   const beats = lead.beats();
   lead.emit(wakeResult('a', 'It is back.'));
