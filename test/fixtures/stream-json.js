@@ -155,6 +155,12 @@ function leadToolResult(toolUseId, content, isError = false) {
   return { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content, ...(isError ? { is_error: true } : {}) }] }, parent_tool_use_id: null };
 }
 
+// The lead's own user line with plain words, which Claude Code writes when the
+// lead's turn is interrupted.
+function leadUserText(text) {
+  return { type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null };
+}
+
 // A helper's own assistant line with one tool call, as Claude Code writes a
 // subagent's: the message's tool_use block, marked with the call that
 // started the helper.
@@ -208,5 +214,5 @@ module.exports = {
   toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop, messageStart, assistantToolUse,
   assistantMessage, result, textTurn, toLines, MARKERS, sandboxOverrideDenied, toolResult,
   helperLine, taskStarted, taskProgress, taskUpdated, taskNotification,
-  helperToolUse, leadToolResult,
+  helperToolUse, leadToolResult, leadUserText,
 };

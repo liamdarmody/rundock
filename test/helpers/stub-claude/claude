@@ -104,7 +104,12 @@
 // start, its input, an `assistant` line with that one block, its stop), the
 // call put to the hook as its own block ends, while the message's later blocks
 // are still to be written. A "holdUntil" between two blocks is the gap between
-// them, and one after the last is the wait before the message ends.
+// them, and one after the last is the wait before the message ends. It may
+// also give "cutOff": true to have an interrupt at one of those holds cut the
+// message off as Claude Code does: an error tool result for each call whose
+// block has ended, their hooks ended, a line saying the turn was interrupted,
+// and an error result, with no message_stop. No call of it starts afterwards,
+// and its "then" follows. A call that had already started is not modeled.
 // Each call it allows starts as Claude Code starts it: a task_started line
 // with the call's id as its answer arrives, and, unless the rule gives
 // "running": true, a task_notification (completed) at once, so the helper is
@@ -582,21 +587,22 @@ const ASKS = new WeakSet();
 
 // Write a turn's envelopes in order, waiting at each hold for its file. A turn
 // waiting there is the reply an interrupt ends: see CONTROL LINES below.
-// `ask(id)` puts a call to the hook where its block ends.
+// `ask(id)` puts a call to the hook where its block ends, and `cutOff` is what
+// an interrupt there writes in place of the turn's end.
 let heldTurn = null;
-function writeEvents(events, then, ask) {
+function writeEvents(events, then, ask, cutOff) {
   const at = events.findIndex((e) => HOLDS.has(e));
   for (const e of at < 0 ? events : events.slice(0, at)) {
     if (ASKS.has(e)) ask(e.ask);
     else writeOut(JSON.stringify(e) + '\n');
   }
   if (at < 0) { then(); return; }
-  const turn = { then, over: false };
+  const turn = { then, cutOff, over: false };
   heldTurn = turn;
   whenFileExists(events[at].holdUntil, () => {
     if (turn.over) return;
     heldTurn = null;
-    writeEvents(events.slice(at + 1), then, ask);
+    writeEvents(events.slice(at + 1), then, ask, cutOff);
   });
 }
 
@@ -788,9 +794,26 @@ function emitTurn(rule, prompt) {
       // The rest of the turn waits for the message's end and every answer.
       let left = calls.length + 1;
       const refused = [];
-      const one = (more) => { refused.push(...more); if (--left === 0) answered(refused); };
-      writeEvents(events.slice(0, at), () => one([]),
-        (id) => askAgentHooks(calls.filter((c) => c.id === id), one, (call) => startHelper(rule, call)));
+      let cut = false;
+      const one = (more) => { refused.push(...more); if (--left === 0 && !cut) answered(refused); };
+      // Each call whose block has ended, with its hook once that has started.
+      const ended = new Map();
+      const ask = (id) => {
+        ended.set(id, null);
+        askAgentHooks(calls.filter((c) => c.id === id), one, (call) => { if (!cut) startHelper(rule, call); }, (hook) => {
+          hook.stdin.on('error', () => {});
+          ended.set(id, hook);
+        });
+      };
+      const cutOff = rule.cutOff === true ? () => {
+        cut = true;
+        for (const id of ended.keys()) writeOut(JSON.stringify(fx.leadToolResult(id, 'The call was cut off.', true)) + '\n');
+        for (const hook of ended.values()) if (hook) hook.kill('SIGKILL');
+        writeOut(JSON.stringify(fx.leadUserText('The turn was interrupted.')) + '\n');
+        writeOut(JSON.stringify(fx.result({ isError: true, sessionId: SESSION_ID })) + '\n');
+        writeSteps(rule.then || [], () => {});
+      } : null;
+      writeEvents(events.slice(0, at), () => one([]), ask, cutOff);
       return;
     }
     for (const e of events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
@@ -1024,6 +1047,7 @@ function askPermissionHook(call, done, options = {}) {
   child.on('error', () => {});
   child.on('close', () => { let answer = null; try { answer = JSON.parse(out); } catch (e) { /* raw kept */ } log(answer); });
   child.stdin.end(JSON.stringify(input));
+  if (options.started) options.started(child);
 }
 
 // A MESSAGE'S AGENT CALLS, PUT TO THE HOOK AS THE RUNTIME PUTS THEM: once the
@@ -1032,7 +1056,7 @@ function askPermissionHook(call, done, options = {}) {
 // subagent's agent_id and agent_type for a call one of them made), and only
 // when the --settings file names a hook for Agent. Each call the hook refuses
 // is named, with what the runtime says back for it, in `then(refused)`, once
-// every answer is in.
+// every answer is in. `started(hook)` is given each hook as its process starts.
 function agentCallsOf(rule) {
   const calls = [];
   let toolIndex = 1;
@@ -1044,7 +1068,7 @@ function agentCallsOf(rule) {
   }
   return calls;
 }
-function askAgentHooks(calls, then, allowed = () => {}) {
+function askAgentHooks(calls, then, allowed = () => {}, started) {
   const refused = [];
   let left = calls.length;
   if (!left || !preToolUseHooks('Agent').length) { calls.forEach((c) => allowed(c)); then(refused); return; }
@@ -1054,7 +1078,7 @@ function askAgentHooks(calls, then, allowed = () => {}) {
       if (said.permissionDecision === 'deny') refused.push({ id: call.id, parent: call.parent, said: `PreToolUse:Agent hook error: ${said.permissionDecisionReason || ''}` });
       else allowed(call);
       if (--left === 0) then(refused);
-    });
+    }, { started });
   }
 }
 // An allowed call's helper, as Claude Code reports it: started, then finished
@@ -1127,8 +1151,9 @@ function toolError(id, said) {
 // it names with a task_notification (stopped), unless it has already ended,
 // once `control.stopUntilFile` exists when the scenario names one. An
 // `interrupt` that succeeds ends the turn waiting at a hold with its result,
-// none of what it held being written, and its helpers run on. An unknown task
-// is answered with an error.
+// none of what it held being written, and its helpers run on; a message whose
+// rule gives "cutOff" is cut off instead. An unknown task is answered with an
+// error.
 const CONTROL_LOG = path.join(process.cwd(), 'stub-control.jsonl');
 const TASKS = new Map();
 const controlSeen = {};
@@ -1157,6 +1182,7 @@ function answerControl(msg) {
     const turn = heldTurn;
     heldTurn = null;
     turn.over = true;
+    if (turn.cutOff) { turn.cutOff(); return; }
     writeOut(JSON.stringify(fx.result({ text: '', sessionId: SESSION_ID })) + '\n');
     turn.then();
   }
