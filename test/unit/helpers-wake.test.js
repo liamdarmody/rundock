@@ -23,7 +23,7 @@ const { handleCancel } = require(path.join(ROOT, 'lib', 'protocol', 'handlers', 
 const page = require(path.join(ROOT, 'public', 'conversation-state.js'));
 const fx = require('../fixtures/stream-json.js');
 const { makeWorkspace, agentFile, cleanup } = require('../helpers/workspace.js');
-const { declareLead } = require('../helpers/declared-lead.js');
+const { VERSION, declareLead } = require('../helpers/declared-lead.js');
 
 // The wait as the module ships it, read before any test here patches it.
 const SHIPPED = helpers.WAKE_WAIT_MS;
@@ -695,7 +695,7 @@ test('a message written while a turn is open begins no wait, before or after a r
 test('an interrupted turn\'s result ends the turn, so the wait runs for what is owed after it', (t) => {
   const lead = wiredLead(t);
   declareLead(lead.entry.process);
-  lead.emit(started('a'), started('b'), started('c'), ended('a'), ended('b'), turn('Started.'), fx.init('s1'), empty('a'));
+  lead.emit(started('a'), started('b'), started('c'), ended('a'), ended('b'), turn('Started.'), fx.init('s1', VERSION), empty('a'));
   handleCancel({ processes: new Map([[lead.convo, lead.entry]]), pendingPermissions: new Map(), broadcast() {} }, null, { conversationId: lead.convo });
   const [line] = lead.entry.process.said;
   assert.deepStrictEqual(line && line.request, { subtype: 'interrupt' }, 'the reply alone was stopped');
