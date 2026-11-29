@@ -373,7 +373,7 @@ describe('the composer\'s Stop', () => {
     assert.deepStrictEqual(composer(), STOP);
     assert.strictEqual(sendBtn().querySelectorAll('svg').length, 1, 'its icon stays');
     sendBtn().onclick();
-    assert.deepStrictEqual(cancels(), [{ type: 'cancel', conversationId: convo }]);
+    assert.deepStrictEqual(cancels(), [{ type: 'cancel', conversationId: convo, reply: true }]);
   });
 
   const ALL = [
@@ -402,7 +402,63 @@ describe('the composer\'s Stop', () => {
       replying: true, replyStop: true, most: { b1: 1 }, helpers: [mate('t1', 'ash')] }]);
     assert.deepStrictEqual(composer(), STOP);
     sendBtn().onclick();
-    assert.deepStrictEqual(cancels(), [{ type: 'cancel', conversationId: convo }]);
+    assert.deepStrictEqual(cancels(), [{ type: 'cancel', conversationId: convo, reply: true }]);
+  });
+
+  // Each step of a lead's turn as the server tells it, with what the composer
+  // reads and what a click on it then is.
+  function reads(convo, shows, mark) {
+    assert.deepStrictEqual(composer(), shows);
+    sendBtn().onclick();
+    assert.deepStrictEqual(cancels().pop(), { type: 'cancel', conversationId: convo, ...mark });
+  }
+  test('the composer and its click follow the declaration\'s answer, and a foreground helper that starts and ends', () => {
+    const convo = fresh();
+    replying(convo);
+    reads(convo, PLAIN, {});
+    const ash = mate('t1', 'ash');
+    changed(convo, [ash]);
+    reads(convo, STOP_ALL, { all: true });
+    changed(convo, [ash], { replyStop: true });
+    reads(convo, STOP, { reply: true });
+    changed(convo, [ash, helper('t2', 'Explore')]);
+    reads(convo, STOP_ALL, { all: true });
+    changed(convo, [ash, helper('t2', 'Explore', left())], { replyStop: true });
+    reads(convo, STOP, { reply: true });
+    changed(convo, [mate('t1', 'ash', left()), helper('t2', 'Explore', left())], { replyStop: true });
+    reads(convo, PLAIN, {});
+  });
+
+  test('the composer and its click follow a reload the same way, and the lists after it', () => {
+    const convo = fresh();
+    lead(convo, 'Started two.');
+    const rows = [mate('t1', 'ash'), helper('t2', 'Explore')];
+    const reload = (extra) => global.handleActiveProcesses([{ conversationId: convo, processId: PID, agentId: 'wren', idle: false, responseText: '', delegation: null, replying: true, most: { b1: 2 }, helpers: rows, ...extra }]);
+    reload({});
+    reads(convo, STOP_ALL, { all: true });
+    changed(convo, [rows[0], helper('t2', 'Explore', left())], { replyStop: true });
+    reads(convo, STOP, { reply: true });
+    reload({ replyStop: true });
+    reads(convo, STOP, { reply: true });
+    changed(convo, rows);
+    reads(convo, STOP_ALL, { all: true });
+  });
+
+  test('a click on the reply\'s Stop that stopped nobody leaves a Stop all to click', () => {
+    const convo = fresh();
+    replying(convo);
+    global.RundockRoomPanel.note(convo);
+    const status = document.createElement('div');
+    status.id = 'thinking-status';
+    document.getElementById('messages').append(status);
+    changed(convo, [mate('t1', 'ash')], { replyStop: true });
+    reads(convo, STOP, { reply: true });
+    assert.deepStrictEqual([sendBtn().disabled, sendBtn().style.opacity, status.textContent], [true, '0.5', 'Cancelling...'], 'until the server answers');
+    changed(convo, [mate('t1', 'ash'), helper('t2', 'Explore')]);
+    assert.deepStrictEqual([sendBtn().disabled, sendBtn().style.opacity, status.textContent], [false, '', ''], 'with who is working and what its Stop is');
+    reads(convo, STOP_ALL, { all: true });
+    changed(convo, [mate('t1', 'ash'), helper('t2', 'Explore')]);
+    assert.deepStrictEqual([sendBtn().disabled, status.textContent], [true, 'Cancelling...'], 'and a click on that is never undone by a list');
   });
 
   test('each list decides it again, and once no row runs or waits it is the Stop it always was', () => {
