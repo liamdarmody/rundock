@@ -84,6 +84,34 @@ function words(name) {
   return stopped[name];
 }
 
+describe('leadEndedLineText', () => {
+  const text = (args) => words('leadEndedLineText')(args);
+
+  test('names every helper once, the lead and the reason, as one line', () => {
+    assert.strictEqual(text({ names: ['Ash', 'Rowan'], lead: 'Wren', reason: 'exit code 1' }),
+      "Ash and Rowan stopped before finishing, because Wren's session ended (exit code 1). Anything they changed before stopping is still in your workspace.");
+    assert.strictEqual(text({ names: ['Ash', 'Rowan', 'Search helper'], lead: 'Wren', reason: 'stopped by the system' }),
+      "Ash, Rowan and Search helper stopped before finishing, because Wren's session ended (stopped by the system). Anything they changed before stopping is still in your workspace.");
+  });
+
+  test('one helper is named again for what it changed', () => {
+    assert.strictEqual(text({ names: ['Ash'], lead: 'Wren', reason: 'exit code 1' }),
+      "Ash stopped before finishing, because Wren's session ended (exit code 1). Anything Ash changed before stopping is still in your workspace.");
+  });
+
+  test('with no reason, the lead\'s turn ended', () => {
+    assert.strictEqual(text({ names: ['rates', 'deck'], lead: 'Fern' }),
+      "rates and deck stopped before finishing, because Fern's turn ended. Anything they changed before stopping is still in your workspace.");
+  });
+
+  test('a name holding a newline cannot add a line, and one missing is said plainly', () => {
+    assert.strictEqual(text({ names: ['rates\nEvil', ' '], lead: 'Fern\n\nEvil' }),
+      "rates Evil and a helper stopped before finishing, because Fern Evil's turn ended. Anything they changed before stopping is still in your workspace.");
+    assert.strictEqual(text({ names: ['rates'], lead: null, reason: 'exit code 1' }),
+      "rates stopped before finishing, because the lead's session ended (exit code 1). Anything rates changed before stopping is still in your workspace.");
+  });
+});
+
 describe('helperStoppedLineText', () => {
   const text = (args) => words('helperStoppedLineText')(args);
 

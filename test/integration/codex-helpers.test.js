@@ -1581,6 +1581,91 @@ for (const [how, rule, finish] of ENDINGS) {
   });
 }
 
+// The one line for helpers that ended with Fern's turn, named in the rows'
+// order, with how it ended.
+const fernEnded = (names, how) => `${names} stopped before finishing, because Fern's ${how}. Anything ${names.includes(' and ') ? 'they' : names} changed before stopping is still in your workspace.`;
+for (const [how, rule, finish, because] of [
+  ['completed', {}, async ({ lead }) => release(lead), 'turn ended'],
+  ['interrupted', {}, async ({ server }) => { await server.interruptTurn(fernThread()); }, 'session ended (stopped by the system)'],
+  ['failed', { error: { message: 'the turn failed', codexErrorInfo: 'other' } }, async ({ lead }) => release(lead), 'session ended (Codex reported an error)'],
+]) {
+  test(`a Codex lead's turn that ends ${how} names the helpers it ended, in one line after the batch's record`, async () => {
+    const convo = open('cxendline');
+    const gate = hold(`cxendline-${how}`);
+    const { since, lead, server } = await fernHolds(convo, `ENDLINE-${how}`, ['rates', 'deck', 'pipeline'].map((nickname) => ({ nickname, untilFile: gate, ...(nickname === 'pipeline' ? { holdForInterrupt: true } : {}) })), { rule });
+    stopRow(convo, rowNamed(changes(convo, since).pop(), 'pipeline').toolUseId);
+    await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'pipeline' && r.stoppedBy === 'person'), 'the pipeline, stopped by the person and never named');
+    await finish({ lead, server });
+    await turnDone(convo, since);
+    await linesAre(convo, since, [fernEnded('rates and deck', because)], 'one line');
+    assert.deepStrictEqual(Object.keys(sentLines(convo, since)[0]).sort(), ['_conversationId', 'content', 'subtype', 'type'], 'with no process id');
+    assert.deepStrictEqual(storedOrder(convo).slice(1), [...(how === 'completed' ? ['agent:Fern is done.'] : storedOrder(convo).slice(1).filter((t) => t.startsWith('agent:'))), 'record', `delegation:${fernEnded('rates and deck', because)}`]);
+  });
+}
+
+test('the turn end line once', async () => {
+  const convo = open('cxendonce');
+  const gate = hold('cxendonce');
+  const { since, lead, server } = await fernHolds(convo, 'ENDONCE-ONE', [{ nickname: 'rates', untilFile: gate }]);
+  const thread = fernThread();
+  const turnId = h.internal.chatProcesses.get(convo).subscription.turnId;
+  release(lead);
+  await turnDone(convo, since);
+  await linesAre(convo, since, [fernEnded('rates', 'turn ended')], 'one line');
+  server._onNotification('turn/completed', { threadId: thread, turn: { id: turnId, status: 'completed' } });
+  server._onNotification('turn/completed', { threadId: thread, turn: { id: turnId, status: 'failed', error: { message: 'late' } } });
+  release(gate);
+  await h.delay(200);
+  await linesAre(convo, since, [fernEnded('rates', 'turn ended')], 'and nothing more at a second end');
+});
+
+test('app-server close names them once', async () => {
+  const convo = open('cxcloseline');
+  const gate = hold('cxcloseline');
+  h.writeCodexScenario([{
+    match: { promptIncludes: 'CLOSELINE-ONE' }, deltas: ['about to go'], crashMidTurn: true,
+    helpers: [{ nickname: 'rates', untilFile: gate }, { nickname: 'deck', untilFile: gate }],
+  }]);
+  const since = say(convo, 'CLOSELINE-ONE please');
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'failed' && stateOf(rows, 'deck') === 'failed', 'both rows ended with the process');
+  await turnDone(convo, since);
+  await linesAre(convo, since, [fernEnded('rates and deck', 'session ended (Codex reported an error)')], 'one line and none of their own');
+});
+
+test('a Codex lead that Stop all ends gets no line, beside a helper that failed first', async () => {
+  const convo = open('cxstopallline');
+  const gate = hold('cxstopallline');
+  const never = hold('cxstopallline-never');
+  const { since } = await fernHolds(convo, 'STOPALLLINE-ONE', [{ nickname: 'rates', untilFile: gate, status: 'failed', error: 'gave up' }, { nickname: 'deck', untilFile: never }]);
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'failed', 'rates failed');
+  client.send({ type: 'cancel', conversationId: convo, all: true });
+  await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'deck' && r.stoppedBy === 'person'), 'deck is the person\'s');
+  await turnDone(convo, since);
+  await linesAre(convo, since, [codexFailed('rates', 'gave up')], 'the failure\'s line alone');
+});
+
+test('a helper given more work after Fern\'s turn ended it is said on its own when it fails', async () => {
+  const convo = open('cxendagain');
+  const more = hold('cxendagain-more');
+  const gate = hold('cxendagain');
+  const nextLead = hold('cxendagain-lead');
+  const { since, lead } = await fernHolds(convo, 'ENDAGAIN-ONE', [{ nickname: 'rates', holdForInterrupt: true, again: { untilFile: more, status: 'failed', error: 'gave up' } }, { nickname: 'deck', untilFile: gate }],
+    { more: [{ match: { promptIncludes: 'ENDAGAIN-TWO' }, text: 'Fern again.', untilFile: nextLead }] });
+  release(lead);
+  await turnDone(convo, since);
+  const first = fernEnded('rates and deck', 'turn ended');
+  await linesAre(convo, since, [first], 'both ended with her turn');
+  const at = client.messages.length;
+  client.send({ type: 'chat', conversationId: convo, agent: 'fern', content: 'ENDAGAIN-TWO please', sessionId: fernThread() });
+  assert.ok(await h.waitUntil(() => (h.internal.chatProcesses.get(convo) || {})._turnThreadId === fernThread() && appServer('turn/start').length === 2, { timeout: 15000 }), 'her next turn runs');
+  release(more);
+  await rowsWhere(convo, at, (rows) => stateOf(rows, 'rates') === 'failed', 'rates ran again and failed');
+  release(nextLead);
+  await turnDone(convo, at);
+  await linesAre(convo, since, [first, codexFailed('rates', 'gave up')], 'and its own line follows');
+});
+
 // By design this passes before Fern's turn ended her helpers. "turn end ends
 // running helpers" shares its setup and fails there.
 test('turn end with no helpers', async () => {

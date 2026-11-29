@@ -683,6 +683,12 @@ describe('a batch of helpers kept in the transcript, in history', () => {
     assert.deepStrictEqual(order, ['Look into the notes.', 'Starting two.', '1 finished, 1 stopped.', { type: 'delegation', content: text }, 'And the budget?', 'Budget next.']);
   });
 
+  test('a lead\'s end line after reopen', async () => {
+    const text = lineText('leadEndedLineText', { names: ['Rowan', 'Search helper'], lead: 'Wren', reason: 'exit code 1' });
+    const order = await reopened('sh-line-lead', [{ ...ROWS[0], state: 'killed' }, ROWS[1]], { type: 'delegation', text });
+    assert.deepStrictEqual(order, ['Look into the notes.', 'Starting two.', 'Both stopped.', { type: 'delegation', content: text }, 'And the budget?', 'Budget next.']);
+  });
+
   // By design this passes before records existed too: Rundock has always
   // hidden a task notification. Its sibling above, "with helpers on, a record
   // is sent in its place with its own fields only, after the lead's message

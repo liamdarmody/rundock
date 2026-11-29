@@ -3,8 +3,9 @@
 // A CLAUDE CODE LEAD'S PROCESS.
 //
 // A helper that fails gets one line in the conversation, naming it and the
-// error its runtime reported. Each line is read where a person would: in the
-// stored transcript, and among what the page was sent.
+// error its runtime reported. A lead that ends with helpers running gets one
+// line naming them all. Each line is read where a person would: in the stored
+// transcript, and among what the page was sent.
 //
 // The switch is a module attribute, turned on here after boot, and the
 // workspace's hook settings are written again so every agent started
@@ -17,13 +18,13 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('../helpers/harness.js');
-const { agentFile } = require('../helpers/workspace.js');
+const { agentFile, makeWorkspace } = require('../helpers/workspace.js');
 const fx = require('../fixtures/stream-json.js');
 const words = require('../../public/room-words.js');
 const helpers = require('../../lib/delegation/helpers.js');
 const { stripToolSummaryPrefix } = require('../../lib/store/transcripts.js');
 
-const SHIPPED = { on: helpers.HELPERS_ENABLED };
+const SHIPPED = { on: helpers.HELPERS_ENABLED, replyStop: helpers.REPLY_STOP_WORKS };
 
 let client;
 before(async () => {
@@ -41,6 +42,7 @@ before(async () => {
 });
 const opened = new Set();
 afterEach(() => {
+  helpers.REPLY_STOP_WORKS = SHIPPED.replyStop;
   for (const convo of opened) h.reapConvo(convo);
   opened.clear();
 });
@@ -295,6 +297,203 @@ test('a failed teammate can be called again', async () => {
   const rows = await rowsWhen(convo, at, (r) => rowIn(r, again), 'Ash is called again in the request');
   assert.deepStrictEqual([rowIn(rows, again).agent, rowIn(rows, again).state], ['ash', 'running']);
   for (const c of [...calls, again]) finishHelper(c);
+});
+
+// ---------------------------------------------------------------------------
+// A lead that ends with helpers running
+// ---------------------------------------------------------------------------
+
+// The rows' order is the order their calls were answered in, which the runtime
+// does not fix, so a line is expected in the order the page lists them.
+const NAMES = { ash: 'Ash', 'example-research-lead': 'Rowan', Explore: 'Search helper', Plan: 'Planning helper' };
+const runningNames = (convo) => helpers.helperRows(convo).filter((r) => r.state === 'running').map((r) => NAMES[r.agent]);
+const ended = (names, reason) => `${words.list(names)} stopped before finishing, because Wren's session ended (${reason}). Anything ${names.length === 1 ? names[0] : 'they'} changed before stopping is still in your workspace.`;
+// Wren's process exits with code 1 once this is released, after everything
+// else her rule wrote.
+const exits = (name) => ({ exitAfterTurn: 1, then: [{ untilFile: file(`exit-${name}`) }] });
+
+test('the lead\'s end folds and is stored', async () => {
+  const convo = open('end-stored');
+  const calls = [agentCall('ash'), agentCall('example-research-lead')];
+  const since = await working(convo, calls, { card: true, extra: exits('stored') });
+  const names = runningNames(convo);
+  release('exit-stored');
+  const [line] = await lines(convo, since, 1, 'one line');
+  assert.deepStrictEqual(line, { type: 'system', subtype: 'delegate_stopped', _conversationId: convo, content: ended(names, 'exit code 1') });
+  assert.deepStrictEqual([...names].sort(), ['Ash', 'Rowan']);
+  const rows = changes(convo, since).pop().helpers;
+  assert.deepStrictEqual(rows.map((r) => [r.state, 'stoppedBy' in r, words.stateWords(r, 'x')]), Array(2).fill(['killed', false, 'Stopped before finishing']));
+  assert.strictEqual(words.foldLine(words.title('Wren', ['Ash', 'Rowan'], 0), said(records(convo)[0].rows)), 'Wren started 2 teammates. Both stopped.');
+  assert.deepStrictEqual(storedOrder(convo).slice(1), ['agent:Starting these.', 'record', `delegation:${ended(names, 'exit code 1')}`]);
+});
+
+test('one helper running when the lead ends is named alone', async () => {
+  const convo = open('end-one');
+  const calls = [agentCall('ash'), agentCall('Explore')];
+  const since = await working(convo, calls, { card: true, extra: exits('one') });
+  finishHelper(calls[1]);
+  await rowsWhen(convo, since, (r) => rowIn(r, calls[1]).state === 'completed', 'the other is done');
+  release('exit-one');
+  const [line] = await lines(convo, since, 1, 'one line');
+  assert.strictEqual(line.content, "Ash stopped before finishing, because Wren's session ended (exit code 1). Anything Ash changed before stopping is still in your workspace.");
+});
+
+test('the lead\'s end names the rows that ran, never one that waited', async () => {
+  const convo = open('end-waiting');
+  const calls = [agentCall('ash'), agentCall('example-research-lead'), agentCall('Explore'), agentCall('Plan'), agentCall('general-purpose'), agentCall('web-fetch')];
+  h.writeScenario([rule('six then a crash', calls)]);
+  const since = say(convo, 'six then a crash');
+  await allow(convo, since);
+  const rows = await rowsWhen(convo, since, (r) => r.length === 6 && r.filter((x) => x.state === 'waiting').length === 1, 'one waits');
+  const nameOf = (r) => ({ ...NAMES, 'general-purpose': 'Helper', 'web-fetch': 'Web helper' }[r.agent]);
+  entryOf(convo).process.kill('SIGKILL');
+  const [line] = await lines(convo, since, 1, 'one line');
+  assert.strictEqual(line.content, ended(rows.filter((r) => r.state === 'running').map(nameOf), 'stopped by the system'));
+});
+
+test('a close with no code', async () => {
+  const convo = open('end-nocode');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const since = await working(convo, calls);
+  const names = runningNames(convo);
+  entryOf(convo).process.emit('close', null, null);
+  const [line] = await lines(convo, since, 1, 'one line');
+  assert.strictEqual(line.content, ended(names, 'stopped by the system'));
+});
+
+test('a lead that a signal ends is stopped by the system', async () => {
+  const convo = open('end-signal');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const since = await working(convo, calls);
+  const names = runningNames(convo);
+  entryOf(convo).process.kill('SIGKILL');
+  const [line] = await lines(convo, since, 1, 'one line');
+  assert.strictEqual(line.content, ended(names, 'stopped by the system'));
+});
+
+test('the lead\'s end line once', async () => {
+  const convo = open('end-once');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const since = await working(convo, calls, { extra: exits('once') });
+  const proc = entryOf(convo).process;
+  release('exit-once');
+  await lines(convo, since, 1, 'one line');
+  proc.emit('close', 1, null);
+  await handled();
+  await lines(convo, since, 1, 'and nothing more at a second close');
+});
+
+test('a new request after the lead\'s end', async () => {
+  const convo = open('end-next');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const next = [agentCall('Explore'), agentCall('Explore')];
+  const since = await working(convo, calls, { extra: exits('next'), more: [rule('carry on', next, { then: [{ untilFile: file('wake-next'), turn: [{ text: 'Done now.' }] }] })] });
+  release('exit-next');
+  await lines(convo, since, 1, 'one line for the lead that ended');
+  const at = say(convo, 'carry on');
+  const rows = await rowsWhen(convo, at, (r) => r.length === 2 && r.every((x) => x.state === 'running'), 'a new run of her new helpers alone');
+  assert.deepStrictEqual(rows.map((r) => r.toolUseId).sort(), next.map((c) => c.id).sort());
+  for (const c of next) finishHelper(c);
+  await rowsWhen(convo, at, (r) => r.every((x) => x.state === 'completed'), 'both finished');
+  release('wake-next');
+  await until(() => dones(convo, at).length === 1, 'the request ended');
+  await lines(convo, since, 1, 'and the line is not repeated');
+});
+
+// Beside each lead's end with no line of its own, a helper that failed first,
+// whose line shows the conversation was looked at.
+test('no line without helpers', async () => {
+  const convo = open('end-none');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const since = await working(convo, calls, { extra: { ...exits('none'), fails: { [calls[0].id]: 'gave up' } } });
+  for (const c of calls) finishHelper(c);
+  await rowsWhen(convo, since, (r) => r.every((x) => x.state !== 'running'), 'neither runs');
+  const proc = entryOf(convo).process;
+  const closed = new Promise((resolve) => proc.once('close', resolve));
+  release('exit-none');
+  assert.strictEqual(await closed, 1, 'Wren\'s process exited with a code');
+  await handled();
+  const [line] = await lines(convo, since, 1, 'the failure\'s line alone');
+  assert.strictEqual(line.content, failed('Search helper', 'gave up'));
+});
+
+for (const [what, send, works] of [
+  ['no line after Stop all', (convo) => client.send({ type: 'cancel', conversationId: convo, all: true }), true],
+  ['no line after the conversation\'s Stop acting as Stop all', (convo) => client.send({ type: 'cancel', conversationId: convo }), false],
+]) {
+  test(what, async () => {
+    const convo = open('end-stopall');
+    const calls = [agentCall('Explore'), agentCall('Plan'), agentCall('Plan')];
+    const since = await working(convo, calls, { extra: { fails: { [calls[0].id]: 'gave up' } } });
+    finishHelper(calls[0]);
+    await lines(convo, since, 1, 'the failure\'s line');
+    const proc = entryOf(convo).process;
+    const closed = new Promise((resolve) => proc.once('close', resolve));
+    helpers.REPLY_STOP_WORKS = works;
+    send(convo);
+    await closed;
+    await handled();
+    assert.deepStrictEqual(changes(convo, since).pop().helpers.map((r) => [r.state, r.stoppedBy]).sort(), [['failed', undefined], ['killed', 'person'], ['killed', 'person']]);
+    const [line] = await lines(convo, since, 1, 'and no other');
+    assert.strictEqual(line.content, failed('Search helper', 'gave up'));
+  });
+}
+
+test('a failure still waiting for the reply is said first when the lead ends', async () => {
+  const convo = open('end-waits');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const since = await replying(convo, calls, { name: 'never', extra: { fails: { [calls[0].id]: 'gave up' } } });
+  finishHelper(calls[0]);
+  await rowsWhen(convo, since, (r) => rowIn(r, calls[0]).state === 'failed', 'the first failed while Wren replies');
+  entryOf(convo).process.kill('SIGKILL');
+  const sent = await lines(convo, since, 2, 'two lines');
+  assert.deepStrictEqual(sent.map((m) => m.content), [failed('Search helper', 'gave up'), ended(['Planning helper'], 'stopped by the system')]);
+});
+
+// A switch stops the lead and moves the workspace before its close is read.
+test('a workspace opened while helpers run: the lead\'s end is said and kept in the workspace it belongs to', async () => {
+  const convo = open('end-switch');
+  const calls = [agentCall('ash'), agentCall('Explore')];
+  const since = await working(convo, calls, { card: true });
+  const names = runningNames(convo);
+  const other = makeWorkspace({ claudeMd: '# Another fixture\n', agents: { wren: agentFile({ name: 'wren', displayName: 'Other Lead', order: 1 }) } });
+  const switchTo = async (dir) => {
+    const at = client.messages.length;
+    client.send({ type: 'set_workspace', path: dir });
+    await client.waitFor((m) => m.type === 'workspace_set' || m.type === 'workspace_error', { since: at, label: 'the workspace opened' });
+  };
+  const kept = (dir) => path.join(dir, '.rundock', 'transcripts', `${convo}.json`);
+  await switchTo(other);
+  try {
+    const [line] = await lines(convo, since, 1, 'one line');
+    assert.strictEqual(line.content, ended(names, 'stopped by the system'), 'naming the lead of the workspace it ended in');
+    const stored = JSON.parse(fs.readFileSync(kept(h.workspaceDir), 'utf8'));
+    assert.deepStrictEqual(stored.filter((t) => t.type === 'delegation').map((t) => t.text), [line.content], 'on its own workspace\'s disk');
+    assert.strictEqual(fs.existsSync(kept(other)), false, 'and not on the other\'s');
+  } finally {
+    await switchTo(h.workspaceDir);
+  }
+});
+
+test('a conversation deleted while its helpers run is not listed again by a line for it', async () => {
+  const convo = open('end-deleted');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  client.send({ type: 'save_conversation', conversation: { id: convo, agentId: 'wren', title: 'Deleted' } });
+  const since = await working(convo, calls, { extra: { fails: { [calls[0].id]: 'gave up' } } });
+  const listed = async () => {
+    const at = client.messages.length;
+    client.send({ type: 'get_conversations' });
+    const { msg } = await client.waitFor((m) => m.type === 'conversations', { since: at, label: 'the conversation list' });
+    return msg.conversations.some((c) => c.id === convo);
+  };
+  assert.strictEqual(await listed(), true, 'it is listed');
+  client.send({ type: 'delete_conversation', id: convo });
+  await client.waitFor((m) => m.type === 'conversation_deleted' && m.id === convo, { since, label: 'it was deleted' });
+  finishHelper(calls[0]);
+  await lines(convo, since, 1, 'the failure\'s line');
+  entryOf(convo).process.kill('SIGKILL');
+  await lines(convo, since, 2, 'and the lead\'s end line');
+  assert.strictEqual(await listed(), false, 'and it is not listed again');
 });
 
 // ---------------------------------------------------------------------------

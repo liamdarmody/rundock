@@ -1028,7 +1028,10 @@ class CodexAppServer extends EventEmitter {
         else this.interruptTurn(rec.threadId, turnId).catch(() => {});
         return true;
       }
-      if (rec.state !== 'running') { rec.state = 'running'; this._tellHelper(rec, 'start'); }
+      if (rec.state !== 'running') {
+        Object.assign(rec, { state: 'running', withLead: false });
+        this._tellHelper(rec, 'start');
+      }
       this._tellHelper(rec, 'turn');
     } else if ((method === 'item/started' || method === 'item/completed') && params.item) {
       if (method === 'item/completed' && params.item.type === 'agentMessage' && typeof params.item.text === 'string') rec.report = params.item.text;
@@ -1054,25 +1057,27 @@ class CodexAppServer extends EventEmitter {
   }
 
   // A lead's turn has ended, however it did: each of its helpers still running
-  // is interrupted and ends with it, whether or not it ever reports an end,
-  // so none is left counted. One the cap stopped has its own interrupt.
+  // is interrupted and ends with it (rec.withLead), whether or not it ever
+  // reports an end, so none is left counted. One the cap stopped has its own
+  // interrupt.
   _endTurnHelpers(state) {
     if (!state.helpers) return;
     for (const rec of this._helperThreads.values()) {
       if (rec.leadThreadId !== state.threadId) continue;
       rec.stopped = false; // the lead's next turn may give it more work
       if (rec.state !== 'running') continue;
-      rec.state = 'killed';
+      Object.assign(rec, { state: 'killed', withLead: true });
       if (!rec.capped) this.interruptTurn(rec.threadId, rec.turnId).catch(() => {});
       this._tellHelper(rec, 'end');
     }
   }
 
-  // The process has gone: every running helper failed with it.
+  // The process has gone: every running helper failed with it, and so with its
+  // lead.
   _endHelperThreads() {
     for (const [, rec] of this._helperThreads) {
       if (rec.state !== 'running') continue;
-      rec.state = 'failed';
+      Object.assign(rec, { state: 'failed', withLead: true });
       this._tellHelper(rec, 'end');
     }
     this._helperThreads.clear();
