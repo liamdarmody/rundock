@@ -6,8 +6,9 @@
 // A lead's Agent call reaches Rundock through the permission hook, and only
 // while helpers are on. The hook refuses a call it could not check rather than
 // letting it start, and gives the lead Rundock's own words for a refusal. The
-// server matches each request to the lead's message by its call id, and
-// refuses a call that names the lead itself. Each of those can be lost with
+// server matches each request to the lead's message by its call id, waits for
+// that message to end and for nothing else, and refuses a call that names the
+// lead itself. Each of those can be lost with
 // most tests still green, which is why each is broken on purpose here and a
 // test must go red for it.
 //
@@ -53,6 +54,11 @@ const SPAWN_ENV = { src: path.join(ROOT, 'lib', 'runtime', 'claude.js'), suite: 
 const STREAM_COUNT = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: STREAM_SUITE };
 // The server loaded with helpers off, then turned on.
 const OFF = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: 'test/integration/helpers-off.test.js' };
+// A request waiting for the message its call is in, over a fake process, with
+// mock timers: the waits themselves, and the stream they read.
+const MATCH_SUITE = 'test/unit/helpers-match.test.js';
+const WAIT = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: MATCH_SUITE };
+const WAIT_STREAM = { src: path.join(ROOT, 'lib', 'delegation', 'engine.js'), suite: MATCH_SUITE };
 // The lead's heartbeat, driven over a fake process.
 const HEARTBEAT = { src: path.join(ROOT, 'lib', 'delegation', 'engine.js'), suite: 'test/unit/helpers-count.test.js' };
 
@@ -82,6 +88,80 @@ const MUTATIONS = [
     'a request is answered by the lead\'s latest message whatever its call id',
     'latest && latest.lead === askedBy && latest.ids.includes(id)',
     'latest'],
+
+  // ===== A REQUEST WAITS FOR ITS OWN MESSAGE TO END, AND FOR NOTHING ELSE =====
+  [only(WAIT, 'a request that comes once its block has started waits for the message to end, however far past the match wait, and is answered by its placement'),
+    'a request for a call in an open message is timed by the match wait',
+    'const wait = open ? module.exports.MESSAGE_WAIT_MS : module.exports.MATCH_WAIT_MS;',
+    'const wait = module.exports.MATCH_WAIT_MS;'],
+  [only(WAIT, 'a request that comes before its block has started waits for the message to end too, once the start is read'),
+    'a request that came before its block is still timed by the match wait once the block is read',
+    '  for (const w of state.waiting) if (w.askedBy === entry.agentId && w.id === id) timeRequest(state, w);\n',
+    ''],
+  [only(WAIT, 'a message ended by its result, with no message_stop, answers the calls it finished'),
+    'a request for a call in an open message is answered before the message ends',
+    '      timeRequest(state, waiter);\n    });\n',
+    '      if (!state.open.some((m) => m.ids.has(id))) timeRequest(state, waiter);\n'
+      + "      else waiter.found({ kind: 'helpers', lead: askedBy, leadProcess: null, ids: [id], calls: [{ id, input: data.tool_input, verdict: classifyCall(askedBy, data.tool_input) }] });\n"
+      + '    });\n'],
+  [only(WAIT, 'an id in another lead\'s message is refused after the match wait, and that lead\'s own request is answered by the message'),
+    'a block in another lead\'s message makes a request wait for that message',
+    '(m) => m.lead === waiter.askedBy && m.ids.has(waiter.id)',
+    '(m) => m.ids.has(waiter.id)'],
+  [only(WAIT_STREAM, 'an id in a helper\'s own message is refused after the match wait, and the helper\'s message ends nothing of the lead\'s'),
+    'a block in a helper\'s own message is read as the lead\'s',
+    "  return helpers.HELPERS_ENABLED && typeof parsed.parent_tool_use_id === 'string' && parsed.parent_tool_use_id !== '';",
+    '  return false;'],
+  [only(WAIT_STREAM, 'a block that never closed is refused as its message ends, and the message\'s other call starts'),
+    'a request for a call its message never placed waits on once the message has ended',
+    '          if (helpers.HELPERS_ENABLED) helpers.messageEnded(convoId, entry);\n',
+    ''],
+  [only(WAIT, 'a call waiting for its message is refused at once when the lead\'s process closes, and another process closing leaves it'),
+    'a request waiting for its message is kept once the lead has closed',
+    '  messageOver(convoId, (m) => byPerson || !proc || m.proc === proc);\n',
+    ''],
+  [only(WAIT, 'a call waiting for its message is refused at once when the lead\'s process closes, and another process closing leaves it'),
+    'another process closing refuses a request waiting for this lead\'s message',
+    '(m) => byPerson || !proc || m.proc === proc',
+    '() => true'],
+  [only(WAIT, 'a call waiting for its message is refused at once when the person stops everyone'),
+    'a request waiting for its message is kept when the person stops everyone',
+    '(m) => byPerson || !proc || m.proc === proc',
+    '(m) => !byPerson && (!proc || m.proc === proc)'],
+  [only(WAIT, 'a call waiting for its message is refused at once when the lead\'s next message begins, and is no part of that one\'s batch'),
+    'a request waiting for its message is kept once the lead\'s next message begins',
+    '  messageOver(convoId, (m) => m.lead === leadId);\n',
+    ''],
+  [only(WAIT_STREAM, 'a call waiting for its message is refused at once when the lead\'s next message begins, and is no part of that one\'s batch'),
+    'the calls of a message cut off before its end are placed with the next one\'s',
+    '              entry.pendingAgentTools = null;\n            }\n',
+    '            }\n'],
+  [only(WAIT, 'a message that never ends'),
+    'a request waits for an open message without a limit',
+    '  const wait = open ?',
+    '  if (open) return;\n  const wait = open ?'],
+  [only(WAIT, 'the same call asked twice before its message ends'),
+    'two requests waiting for one call are both answered by its message',
+    '  if (state.answered.has(key)) return unmatched;\n  state.answered.add(key);\n',
+    '  state.answered.add(key);\n'],
+  [only(WAIT, 'an id refused after the match wait is refused when it is asked again, though a message then starts it'),
+    'a request refused for matching nothing may be asked again',
+    '  state.answered.add(key);\n  if (!placement) return unmatched;\n',
+    '  if (!placement) return unmatched;\n  state.answered.add(key);\n'],
+  [only(WAIT, 'a call refused while its message was open is refused when it is asked again, and when the message ends it is on no card and starts nothing'),
+    'a call already refused is named on its batch\'s card',
+    '  for (const c of placement.calls || []) if (state.answered.has(requestKey(placement.lead, c.id))) c.verdict = refused(NOTICES.unmatched);\n',
+    ''],
+
+  // ===== A HELD CALL IS ANSWERED INSIDE THE HOOK'S LIMIT =====
+  [only(WAIT, 'one whose message and card took longer is refused as its request reaches the limit, as a held call past its time is'),
+    'a hold at the cap is not cut to the hook\'s limit',
+    'Math.min(module.exports.HELPER_HOLD_MS, came + module.exports.HOOK_LIMIT_MS - Date.now())',
+    'module.exports.HELPER_HOLD_MS'],
+  [only(WAIT, 'one with nothing left is refused at once, as a held call past its time is, and a slot that frees then starts nothing'),
+    'a call with nothing left of the hook\'s limit is held all the same',
+    '    if (left > 0) hold.timer = setTimeout(late, left);\n    else late();\n',
+    '    hold.timer = setTimeout(late, Math.max(1, left));\n'],
 
   // ===== A LEAD IS NEVER ITS OWN HELPER =====
   [RULE, 'a call naming the lead itself is no longer refused',
