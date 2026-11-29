@@ -190,6 +190,17 @@ function wakeFields(runId, numTurns = 1) {
   return { num_turns: numTurns, origin: { kind: 'task-notification', producer: 'session-task', runId } };
 }
 
+// A Claude Code given an id with a message says what becomes of it, in lines of
+// their own: queued as it is read, started as a turn begins for it or takes it
+// in, and completed at that turn's result, which carries the fields below: the
+// id of every message the turn answered, and the first of them by itself.
+function commandLifecycle(uuid, state) {
+  return { type: 'command_lifecycle', command_uuid: uuid, state };
+}
+function answeredFields(uuids) {
+  return uuids.length ? { user_message_uuid: uuids[0], user_message_uuids: [...uuids] } : {};
+}
+
 // status: completed, failed or stopped (a stopped helper is a killed one).
 // `usage` is what Claude Code counted for the helper: { total_tokens,
 // tool_uses, duration_ms }.
@@ -215,5 +226,5 @@ module.exports = {
   toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop,
   assistantMessage, result, textTurn, toLines, MARKERS, sandboxOverrideDenied, toolResult,
   helperLine, taskStarted, taskProgress, taskUpdated, taskNotification,
-  helperToolUse, leadToolResult, taskPatched, wakeFields,
+  helperToolUse, leadToolResult, taskPatched, wakeFields, commandLifecycle, answeredFields,
 };

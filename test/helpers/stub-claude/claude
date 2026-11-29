@@ -122,6 +122,8 @@
 // "holdUntil" in it keeps the lead replying while its helpers run.
 // Such a rule may give "wakes": [...] to report its helpers as a Claude Code
 // that queues their reports does: see QUEUED REPORTS below.
+// A top-level "namesMessages": true has each message sent with an id answered
+// by name, as a Claude Code that reads the id does: see NAMED MESSAGES below.
 //
 // First matching rule wins; rules are re-read from disk on every message so
 // tests can rewrite the script mid-scenario. The stub also appends every
@@ -574,20 +576,52 @@ function matches(rule, prompt) {
 // so no envelope a scenario writes can be taken for one.
 const HOLDS = new WeakSet();
 
-// Write a turn's envelopes in order, waiting at each hold for its file. A turn
-// waiting there is the reply an interrupt ends: see CONTROL LINES below.
+// Write a turn's envelopes in order, waiting at each hold for its file or for
+// its messages. A turn waiting there is the reply an interrupt ends: see
+// CONTROL LINES below.
 let heldTurn = null;
 function writeEvents(events, then) {
   const at = events.findIndex((e) => HOLDS.has(e));
   for (const e of at < 0 ? events : events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
   if (at < 0) { then(); return; }
+  const hold = events[at];
   const turn = { then, over: false };
   heldTurn = turn;
-  whenFileExists(events[at].holdUntil, () => {
+  whenFileExists(hold.holdUntil, () => whenQueued(hold.queued, () => {
     if (turn.over) return;
     heldTurn = null;
-    writeEvents(events.slice(at + 1), then);
-  });
+    const rest = events.slice(at + 1);
+    writeEvents(hold.fold ? folded(rest) : rest, then);
+  }));
+}
+
+// NAMED MESSAGES. A message sent with an id, once the scenario says
+// "namesMessages": true, is followed as Claude Code follows it: a
+// command_lifecycle line as it is read (queued), one as its turn begins or
+// takes it in (started) and one by that turn's result (completed), which names
+// every message the turn answered. A rule with "together": true also answers
+// every message waiting behind its own. In the turn of a wake, or of a rule
+// with "wakes", a block { "untilQueued": n } waits until n messages the person
+// sent wait behind it, and { "fold": n } then takes them all into the turn, as
+// Claude Code does after a tool's result: they are read by it, its result names
+// them, and no turn of their own follows. A wake's own "untilQueued" holds its
+// beginning. An interrupt's result names no message, and one sent while a turn
+// waits for messages before its Agent calls is not modeled.
+const idsOf = (messages) => messages.map(([, sent]) => sent && sent.uuid).filter(Boolean);
+function lifecycle(ids, state) {
+  for (const id of ids) writeOut(JSON.stringify(fx.commandLifecycle(id, state)) + '\n');
+}
+function whenQueued(n, then) {
+  if (queue.messages.length >= (n || 0)) { then(); return; }
+  setTimeout(() => whenQueued(n, then), 20);
+}
+function folded(events) {
+  const messages = queue.messages.splice(0);
+  for (const [content, sent] of messages) logPrompt(content, true, sent && sent.line);
+  const ids = idsOf(messages);
+  lifecycle(ids, 'started');
+  return events.flatMap((e) => (e.type !== 'result' ? [e]
+    : [...ids.map((id) => fx.commandLifecycle(id, 'completed')), { ...e, ...fx.answeredFields([...(e.user_message_uuids || []), ...ids]) }]));
 }
 
 function buildEnvelopes(rule) {
@@ -622,8 +656,8 @@ function buildEnvelopes(rule) {
       events.push(...fx.toolUseFlow(block.tool.name, block.tool.input || {}, toolIndex++));
     } else if (block.raw) {
       events.push(block.raw);
-    } else if (block.holdUntil) {
-      const hold = { holdUntil: String(block.holdUntil) };
+    } else if (block.holdUntil || block.untilQueued || block.fold) {
+      const hold = { holdUntil: block.holdUntil && String(block.holdUntil), queued: block.untilQueued || block.fold, fold: !!block.fold };
       HOLDS.add(hold);
       events.push(hold);
     }
@@ -636,7 +670,9 @@ function buildEnvelopes(rule) {
   events.push(fx.messageDelta(hadTool ? 'tool_use' : 'end_turn'));
   events.push(fx.messageStop());
   if (!rule.realStream) events.push(fx.assistantMessage(fullText));
-  events.push(fx.result({ text: fullText, isError: !!rule.isError, sessionId: SESSION_ID, extra: rule.resultExtra || {} }));
+  const messages = rule.messages || [];
+  events.push(...messages.map((id) => fx.commandLifecycle(id, 'completed')));
+  events.push(fx.result({ text: fullText, isError: !!rule.isError, sessionId: SESSION_ID, extra: { ...fx.answeredFields(messages), ...rule.resultExtra } }));
   return events;
 }
 
@@ -738,6 +774,7 @@ function emitTurn(rule, prompt) {
   // the branch it serves, so no signal can find the process between the two.
   const shellRan = (rule.shell || []).map(runShell);
   if (FIXED_SESSION || rule.keepSession) finishTranscript(rule, prompt, shellRan);
+  lifecycle(rule.messages || [], 'started');
   const events = buildEnvelopes(rule);
   // A REPLY STILL BEING FINISHED. `holdAfterText` writes the turn up to the
   // end of its text and holds the rest, the message's end and the result,
@@ -758,10 +795,9 @@ function emitTurn(rule, prompt) {
   if (rule.helpers) {
     if (rule.wakes) Object.assign(queue, { wakes: [...rule.wakes], open: true });
     const at = events.findIndex((e) => e.type === 'stream_event' && e.event && e.event.type === 'message_stop') + 1;
-    for (const e of events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
-    askAgentHooks(agentCallsOf(rule), (refused) => {
+    writeEvents(events.slice(0, at), () => askAgentHooks(agentCallsOf(rule), (refused) => {
       for (const r of refused) writeOut(JSON.stringify(toolError(r.id, r.said)) + '\n');
-      const rest = rule.reply ? buildEnvelopes({ turn: rule.reply, resultExtra: rule.resultExtra }) : events.slice(at);
+      const rest = rule.reply ? buildEnvelopes({ turn: rule.reply, resultExtra: rule.resultExtra, messages: rule.messages }) : events.slice(at);
       writeEvents(rest, () => {
         if (rule.wakes) turnOver();
         writeSteps(rule.then || [], () => {
@@ -769,7 +805,7 @@ function emitTurn(rule, prompt) {
           else if (PRINT) exitWhenWritten(0);
         });
       });
-    }, (call) => startHelper(rule, call));
+    }, (call) => startHelper(rule, call)));
     return;
   }
   if (rule.holdAfterText) {
@@ -859,6 +895,9 @@ function handleUserMessage(content, sent) {
   const rule = matchedRule || {
     turn: [{ text: `STUB-NO-RULE agent=${AGENT} prompt=${String(content).slice(0, 120)}` }],
   };
+  const behind = rule.together ? queue.messages.splice(0) : [];
+  for (const [text, message] of behind) logPrompt(text, true, message && message.line);
+  rule.messages = idsOf([[content, sent], ...behind]);
   if (rule.spawnChild) spawnGrandchild();
   // Written before the turn is emitted, and before any delay, so a run held
   // open by a delayed rule has a transcript to be read WHILE it is still
@@ -1111,11 +1150,11 @@ function answerQueued() {
   queue.wakes.shift();
   const runs = queue.reports.splice(0, wake.answers || 1);
   const last = runs.pop();
-  whenFileExists(wake.untilFile, () => {
+  whenFileExists(wake.untilFile, () => whenQueued(wake.untilQueued, () => {
     writeOut(JSON.stringify(fx.init(SESSION_ID)) + '\n');
     for (const id of runs) writeOut(JSON.stringify(fx.result({ text: '', sessionId: SESSION_ID, extra: fx.wakeFields(id, 0) })) + '\n');
     writeEvents(buildEnvelopes({ turn: wake.turn, resultExtra: { ...fx.wakeFields(last), ...wake.resultExtra } }), turnOver);
-  });
+  }));
 }
 // The steps after a turn's result: each waits for its file, writes its lines,
 // puts its helpers' own Agent calls to the hook, then writes its turn, if any,
@@ -1331,7 +1370,9 @@ if (rl) rl.on('line', (line) => {
       : Array.isArray(sent)
         ? sent.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n\n')
         : JSON.stringify(sent);
-    handleUserMessage(content, { line, content: sent });
+    const uuid = typeof msg.uuid === 'string' && scenarioTop().namesMessages === true ? msg.uuid : null;
+    lifecycle(uuid ? [uuid] : [], 'queued');
+    handleUserMessage(content, { line, content: sent, uuid });
   }
 });
 
