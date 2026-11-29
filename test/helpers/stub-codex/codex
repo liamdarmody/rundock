@@ -104,6 +104,10 @@
 //                     {"type":"webSearch","query":"q"}],
 //           "approval": {...},               // as the rule's, on the helper's turn
 //           "text": "...", "usage": {...}, "status": "completed",  // or failed
+//                                            // with "error", its turn's error
+//                                            // message (null: none is sent),
+//                                            // after one error notification for
+//                                            // each message in "errors"
 //                                            // "usage": false sends no
 //                                            // thread/tokenUsage/updated
 //           "delayMs": 0, "untilFile": "...", "holdForInterrupt": true,
@@ -337,7 +341,8 @@ function runAppServer() {
     send(asfx.agentMessageDelta(threadId, turnId, itemId, h.text || 'HELPER-TEXT'));
     send(asfx.itemCompletedAgentMessage(threadId, turnId, itemId, h.text || 'HELPER-TEXT'));
     if (h.usage !== false) send(asfx.tokenUsageUpdated(threadId, turnId, h.usage || { inputTokens: 900, outputTokens: 90 }));
-    finishTurn(ht, h.status || 'completed', h.status === 'failed' ? { message: 'helper failed' } : null);
+    for (const message of h.errors || []) send(asfx.errorNotification(threadId, turnId, { message }));
+    finishTurn(ht, h.status || 'completed', h.status === 'failed' && h.error !== null ? { message: h.error || 'helper failed' } : null);
   }
 
   // Drive one scripted turn. Realistic notification order per RESEARCH.md

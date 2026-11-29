@@ -964,7 +964,7 @@ class CodexAppServer extends EventEmitter {
     let info = this._threadInfo.get(threadId);
     if (!info) {
       if (this._threadInfo.size >= 256) this._threadInfo.delete(this._threadInfo.keys().next().value);
-      info = { name: null, role: null, upkeep: false, depth: 1, turnId: null, ended: null };
+      info = { name: null, role: null, upkeep: false, depth: 1, turnId: null, ended: null, error: null };
       this._threadInfo.set(threadId, info);
     }
     return info;
@@ -987,7 +987,7 @@ class CodexAppServer extends EventEmitter {
       threadId: item.agentThreadId, leadThreadId: state.threadId, leadTurnId: state.turnId,
       name: info.name || lastPart(item.agentPath) || item.agentThreadId, role: info.role || null,
       state: info.ended || 'running', turnId: info.turnId || null, step: null, file: null, capped: false, notify: state.helpers,
-      report: null, tokens: null, durationMs: null,
+      report: null, tokens: null, durationMs: null, error: info.error || null,
     };
     this._helperThreads.set(rec.threadId, rec);
     this._tellHelper(rec, 'start');
@@ -996,24 +996,31 @@ class CodexAppServer extends EventEmitter {
 
   // A notification on a thread with no active turn of ours. A recorded
   // helper's turn, items and end are its own, and so are what it leaves: its
-  // last completed agent message (its report), its thread's token total and
-  // its turn's time. Its streamed text and errors go nowhere. True when the
-  // notification was a helper's.
+  // last completed agent message (its report), its thread's token total, its
+  // turn's time and what a turn that failed said went wrong: the turn's own
+  // error, or else the thread's last error notification. Its streamed text
+  // goes nowhere. True when the notification was a helper's.
   _onOtherThread(method, params) {
     const rec = this._helperThreads.get(params.threadId);
     const turnId = params.turn && params.turn.id != null ? params.turn.id : null;
+    const said = (params.error || (params.turn && params.turn.error) || {}).message || null;
     if (!rec) {
       // Kept for the record the lead's activity item may make: the turn's id,
-      // and its end when the helper's turn ended first, until a newer turn.
-      if (method === 'turn/started' && turnId != null) Object.assign(this._infoOf(params.threadId), { turnId, ended: null });
+      // and its end and error when the helper's turn ended first, until a
+      // newer turn.
+      if (method === 'turn/started' && turnId != null) Object.assign(this._infoOf(params.threadId), { turnId, ended: null, error: null });
+      if (method === 'error' && said) this._infoOf(params.threadId).error = said;
       if (method === 'turn/completed' && turnId != null) {
         const info = this._infoOf(params.threadId);
-        if (info.turnId == null || info.turnId === turnId) info.ended = endState(params.turn.status);
+        if (info.turnId == null || info.turnId === turnId) Object.assign(info, { ended: endState(params.turn.status), error: said || info.error });
       }
       return false;
     }
-    if (method === 'turn/started') {
+    if (method === 'error') {
+      rec.error = said || rec.error;
+    } else if (method === 'turn/started') {
       rec.turnId = turnId;
+      rec.error = null;
       // Its lead's turn has ended, so it ends too: interrupted here, or by the
       // cap when that is what stops it, and never shown running.
       if (!this._activeTurns.has(rec.leadThreadId)) {
@@ -1035,6 +1042,7 @@ class CodexAppServer extends EventEmitter {
       if (isTokenCount(total)) rec.tokens = total;
     } else if (method === 'turn/completed' && rec.state === 'running') {
       rec.state = endState((params.turn || {}).status);
+      rec.error = said || rec.error;
       rec.durationMs = (params.turn || {}).durationMs;
       this._tellHelper(rec, 'end');
     }

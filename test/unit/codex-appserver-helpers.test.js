@@ -226,6 +226,48 @@ describe('a lead turn with the helpers option', () => {
     assert.deepStrictEqual(events, [], 'nothing of the helper\'s reached the lead\'s turn');
   });
 
+  // Each helper's record when it ended, or when it was recorded already ended.
+  async function errorsOf(...lines) {
+    const c = newClient();
+    const kept = {};
+    const sub = c.server.startTurn(LEAD, 'start some helpers', { helpers: (kind, rec) => { if (kind === 'end' || rec.state === 'failed') kept[rec.threadId] = [rec.state, rec.error]; } });
+    const events = [];
+    sub.on('event', (e) => events.push(e));
+    await sub.started;
+    feed(c.server, ...lines);
+    assert.deepStrictEqual(events, [], 'nothing of a helper\'s reached the lead\'s turn');
+    return kept;
+  }
+  const error = (id, message, turnId = `turn-${id}`) => P.errorNotification(id, turnId, { message });
+
+  test("a helper's record keeps its failed turn's error, else its thread's last error notification", async () => {
+    const kept = await errorsOf(
+      ...activity('h1'), P.turnStarted('h1', 'turn-h1'), error('h1', 'slow down'), P.turnCompleted('h1', 'turn-h1', 'failed', { message: 'rate limited' }),
+      ...activity('h2'), P.turnStarted('h2', 'turn-h2'), error('h2', 'slow down'), error('h2', 'the stream broke'), P.turnCompleted('h2', 'turn-h2', 'failed', null),
+      ...activity('h3'), P.turnStarted('h3', 'turn-h3'), P.turnCompleted('h3', 'turn-h3', 'failed', null),
+    );
+    assert.deepStrictEqual(kept, { h1: ['failed', 'rate limited'], h2: ['failed', 'the stream broke'], h3: ['failed', null] });
+  });
+
+  test('a helper whose turn failed before the lead recorded it is recorded with its error', async () => {
+    const kept = await errorsOf(
+      P.turnStarted('h1', 'turn-h1'), P.turnCompleted('h1', 'turn-h1', 'failed', { message: 'rate limited' }), ...activity('h1'),
+      P.turnStarted('h2', 'turn-h2'), error('h2', 'the stream broke'), P.turnCompleted('h2', 'turn-h2', 'failed', null), ...activity('h2'),
+    );
+    assert.deepStrictEqual(kept, { h1: ['failed', 'rate limited'], h2: ['failed', 'the stream broke'] });
+  });
+
+  test("a helper's next turn starts with no error of the one before", async () => {
+    const kept = await errorsOf(
+      ...activity('h1'), P.turnStarted('h1', 'turn-1'), P.turnCompleted('h1', 'turn-1', 'failed', { message: 'rate limited' }),
+      ...activity('h1', { id: 'act-again', kind: 'interacted' }), P.turnStarted('h1', 'turn-2'), P.turnCompleted('h1', 'turn-2', 'failed', null),
+      P.turnStarted('h2', 'turn-1'), P.turnCompleted('h2', 'turn-1', 'failed', { message: 'rate limited' }),
+      P.turnStarted('h2', 'turn-2'), P.turnCompleted('h2', 'turn-2', 'failed', null), ...activity('h2'),
+      ...activity('h3'), P.turnStarted('h3', 'turn-1'), P.turnCompleted('h3', 'turn-1', 'failed', { message: 'out of credit' }),
+    );
+    assert.deepStrictEqual(kept, { h1: ['failed', null], h2: ['failed', null], h3: ['failed', 'out of credit'] });
+  });
+
   test('an interrupted activity item on the lead reads as the helper killed, once', async () => {
     const c = newClient();
     const { told } = await leadTurn(c);
