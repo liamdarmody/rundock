@@ -257,6 +257,58 @@ test('with helpers off, the helpers scenario\'s task lines change nothing: its r
   if (fs.existsSync(HELPERS)) assert.strictEqual(require(HELPERS).stateOf(convo), undefined, 'no helper state for the conversation');
 });
 
+// A lead whose background helpers' reports are queued and answered in later
+// turns, with the switch off: each of its results, the empty one included, is
+// one more result, as it always was.
+//
+// By design this passes before a turn could be owed too. Its sibling in
+// helpers-wake.test.js, "two that end together, answered in one turn", runs
+// the same scenario with the switch on and fails there.
+const entryOf = (convo) => h.internal.chatProcesses.get(convo);
+const tomorrow = () => Date.now() + 24 * 60 * 60 * 1000;
+function queuedRule(tag, calls, wake) {
+  for (const c of calls) c.input.run_in_background = true;
+  return {
+    match: { agent: 'wren', promptIncludes: `off queued ${tag}` }, helpers: true, turn: [{ text: 'Both started.' }, ...calls.map((c) => ({ agentTool: c.input, id: c.id }))],
+    wakes: [{ answers: 2, untilFile: wake, turn: [{ text: 'Both are back.' }] }],
+  };
+}
+
+test('with helpers off, the result of a turn that answers queued reports, an empty one included, reaches the page as it came with a done of its own', async () => {
+  const convo = open('off-queued');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const wake = path.join(h.workspaceDir, `off-queued-${process.pid}`);
+  h.writeScenario([queuedRule('lines', calls, wake)]);
+  const since = say(convo, 'off queued lines');
+  await turnDone(convo, since);
+  assert.deepStrictEqual([entryOf(convo).idle, entryOf(convo).resultSent], [true, true], 'the first result ended the request, with its turns still to come');
+  fs.writeFileSync(wake, '');
+  assert.ok(await h.waitUntil(() => doneCount(convo, since) === 3, { timeout: 15000 }), 'one done for each result');
+  const page = client.messages.slice(since).filter((m) => m._conversationId === convo);
+  const ids = (p) => ({ task_id: p.task_id, tool_use_id: p.tool_use_id });
+  const [first, second] = calls.map((c) => ({ task: `task_${c.id}`, run: `run_${c.id}`, call: c.id }));
+  assert.deepStrictEqual(page.filter((m) => m.subtype === 'task_started').map((m) => [ids(m), m.run_id, m.is_backgrounded, m.spawn_depth, m.task_type]), [
+    [{ task_id: first.task, tool_use_id: first.call }, first.run, true, 1, 'local_agent'],
+    [{ task_id: second.task, tool_use_id: second.call }, second.run, true, 1, 'local_agent'],
+  ], 'each helper names its run, as Claude Code names it');
+  assert.deepStrictEqual(page.filter((m) => m.subtype === 'task_updated').map((m) => [m.task_id, m.patch]), [[first.task, { status: 'completed' }], [second.task, { status: 'completed' }]]);
+  const origin = (run) => ({ kind: 'task-notification', producer: 'session-task', runId: run });
+  assert.deepStrictEqual(page.filter((m) => m.type === 'result').map((m) => [m.result, m.num_turns, m.origin]), [
+    ['Both started.', undefined, undefined], ['', 0, origin(first.run)], ['Both are back.', 1, origin(second.run)],
+  ], 'each result as it came');
+  const order = page.filter((m) => m.type === 'result' || ['done', 'init', 'helpers_wake'].includes(m.subtype)).map((m) => m.subtype === 'success' ? 'result' : m.subtype);
+  assert.deepStrictEqual(order, ['init', 'result', 'done', 'init', 'result', 'done', 'result', 'done']);
+  assert.deepStrictEqual([entryOf(convo).idle, entryOf(convo).resultSent], [true, true]);
+  h.internal.reapIdleAgents(tomorrow());
+  assert.strictEqual(entryOf(convo), undefined, 'and the lead is reaped once idle');
+
+  const waiting = open('off-queued-wait');
+  h.writeScenario([queuedRule('waiting', [agentCall('Explore'), agentCall('Plan')], path.join(h.workspaceDir, `off-queued-never-${process.pid}`))]);
+  await turnDone(waiting, say(waiting, 'off queued waiting'));
+  h.internal.reapIdleAgents(tomorrow());
+  assert.strictEqual(entryOf(waiting), undefined, 'and reaped while its turns are still to come, as it always was');
+});
+
 // By design this passes before helpers existed too. Its sibling in
 // helpers-stream.test.js, "with helpers on, every conversation spawn carries
 // the depth limit and refuses SendMessage", fails without helpers.

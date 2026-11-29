@@ -120,6 +120,8 @@
 // counted: see startHelper below. "reply": [...] is the message the lead
 // writes after its calls are answered, in place of the turn's own end, so a
 // "holdUntil" in it keeps the lead replying while its helpers run.
+// Such a rule may give "wakes": [...] to report its helpers as a Claude Code
+// that queues their reports does: see QUEUED REPORTS below.
 //
 // First matching rule wins; rules are re-read from disk on every message so
 // tests can rewrite the script mid-scenario. The stub also appends every
@@ -754,15 +756,19 @@ function emitTurn(rule, prompt) {
   // crashing cannot exercise that at all.
   if (rule.stderr) writeErr(String(rule.stderr));
   if (rule.helpers) {
+    if (rule.wakes) Object.assign(queue, { wakes: [...rule.wakes], open: true });
     const at = events.findIndex((e) => e.type === 'stream_event' && e.event && e.event.type === 'message_stop') + 1;
     for (const e of events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
     askAgentHooks(agentCallsOf(rule), (refused) => {
       for (const r of refused) writeOut(JSON.stringify(toolError(r.id, r.said)) + '\n');
       const rest = rule.reply ? buildEnvelopes({ turn: rule.reply, resultExtra: rule.resultExtra }) : events.slice(at);
-      writeEvents(rest, () => writeSteps(rule.then || [], () => {
-        if (rule.exitAfterTurn != null) exitWhenWritten(Number(rule.exitAfterTurn));
-        else if (PRINT) exitWhenWritten(0);
-      }));
+      writeEvents(rest, () => {
+        if (rule.wakes) turnOver();
+        writeSteps(rule.then || [], () => {
+          if (rule.exitAfterTurn != null) exitWhenWritten(Number(rule.exitAfterTurn));
+          else if (PRINT) exitWhenWritten(0);
+        });
+      });
     }, (call) => startHelper(rule, call));
     return;
   }
@@ -845,6 +851,7 @@ function asSent(prompt) {
 // holds; `sent`, for a message read from stdin, is its line and its content
 // as sent, which the transcript keeps.
 function handleUserMessage(content, sent) {
+  if (queue.wakes && (queue.open || queue.reports.length)) { queue.messages.push([content, sent]); return; }
   const rules = loadRules();
   const matchedRule = rules.find(r => matches(r, content));
   logPrompt(content, !!matchedRule, sent ? sent.line : undefined);
@@ -1046,9 +1053,10 @@ function startedHelper(rule, call) {
   const taskId = `task_${call.id}`;
   const background = input.run_in_background === true;
   const reported = !!rule.reports && Object.prototype.hasOwnProperty.call(rule.reports, call.id);
-  const task = { taskId, toolUseId: call.id, over: false };
+  const run = rule.wakes ? { runId: `run_${call.id}`, background } : {};
+  const task = { taskId, toolUseId: call.id, over: false, run };
   TASKS.set(taskId, task);
-  writeOut(JSON.stringify(fx.taskStarted({ taskId, toolUseId: call.id, description: input.description || '', subagentType: input.subagent_type })) + '\n');
+  writeOut(JSON.stringify(fx.taskStarted({ taskId, toolUseId: call.id, description: input.description || '', subagentType: input.subagent_type, ...run })) + '\n');
   if (background && reported) writeOut(JSON.stringify(fx.leadToolResult(call.id, LAUNCHED)) + '\n');
   ((rule.helperTools && rule.helperTools[call.id]) || []).forEach((tool, i) => {
     writeOut(JSON.stringify(fx.helperToolUse(call.id, tool.name, tool.input || {}, `${call.id}_tool_${i}`)) + '\n');
@@ -1057,12 +1065,57 @@ function startedHelper(rule, call) {
     if (task.over) return;
     task.over = true;
     const summary = background && reported ? rule.reports[call.id] : '';
-    writeOut(JSON.stringify(fx.taskNotification({ taskId, toolUseId: call.id, status: 'completed', summary, usage: rule.usage && rule.usage[call.id] })) + '\n');
+    const status = (rule.endAs && rule.endAs[call.id]) || 'completed';
+    if (run.runId) writeOut(JSON.stringify(fx.taskPatched(taskId, { status })) + '\n');
+    writeOut(JSON.stringify(fx.taskNotification({ taskId, toolUseId: call.id, status, summary, usage: rule.usage && rule.usage[call.id] })) + '\n');
     if (!background && reported) writeOut(JSON.stringify(fx.leadToolResult(call.id, rule.reports[call.id])) + '\n');
+    queueReport(run);
   };
   const finishOn = rule.finishOn && rule.finishOn[call.id];
   if (finishOn) whenFileExists(finishOn, finish);
   else if (!rule.running) finish();
+}
+// QUEUED REPORTS. A rule with "wakes" names each helper's run and whether it is
+// in the background on its task_started, ends it with a task_updated patch and
+// a task_notification ("endAs": { "<tool_use id>": "failed" } for one that
+// didn't complete), and queues a background helper's report, a stopped one's
+// too. The lead answers queued reports once its turn is over, never in it: each
+// entry of "wakes" is one turn, written in order once "answers" reports (1 by
+// default) are queued and its "untilFile" exists, with an init of its own, an
+// empty result for every report but the last, then its "turn" and a result
+// naming the last report's run. A report that comes while a turn is open waits
+// for its end, and so does a message the person sends while any is queued or a
+// turn is open: it is read after them, with an init of its own. A report that
+// comes during that message's turn is not modeled.
+const queue = { wakes: null, open: false, reports: [], messages: [] };
+function queueReport(run) {
+  if (!run.runId || !run.background) return;
+  queue.reports.push(run.runId);
+  answerQueued();
+}
+function turnOver() {
+  queue.open = false;
+  answerQueued();
+}
+function answerQueued() {
+  if (queue.open) return;
+  const wake = queue.wakes[0];
+  if (!wake || queue.reports.length < (wake.answers || 1)) {
+    if (queue.reports.length || !queue.messages.length) return;
+    writeOut(JSON.stringify(fx.init(SESSION_ID)) + '\n');
+    handleUserMessage(...queue.messages.shift());
+    answerQueued();
+    return;
+  }
+  queue.open = true;
+  queue.wakes.shift();
+  const runs = queue.reports.splice(0, wake.answers || 1);
+  const last = runs.pop();
+  whenFileExists(wake.untilFile, () => {
+    writeOut(JSON.stringify(fx.init(SESSION_ID)) + '\n');
+    for (const id of runs) writeOut(JSON.stringify(fx.result({ text: '', sessionId: SESSION_ID, extra: fx.wakeFields(id, 0) })) + '\n');
+    writeEvents(buildEnvelopes({ turn: wake.turn, resultExtra: { ...fx.wakeFields(last), ...wake.resultExtra } }), turnOver);
+  });
 }
 // The steps after a turn's result: each waits for its file, writes its lines,
 // puts its helpers' own Agent calls to the hook, then writes its turn, if any,
@@ -1119,7 +1172,9 @@ function answerControl(msg) {
     whenFileExists(control.stopUntilFile, () => {
       if (task.over) return;
       task.over = true;
+      if (task.run.runId) writeOut(JSON.stringify(fx.taskPatched(task.taskId, { status: 'killed' })) + '\n');
       writeOut(JSON.stringify(fx.taskNotification({ taskId: task.taskId, toolUseId: task.toolUseId, status: 'stopped' })) + '\n');
+      queueReport(task.run);
     });
   } else if (request.subtype === 'interrupt' && heldTurn) {
     const turn = heldTurn;
