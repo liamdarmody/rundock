@@ -1221,12 +1221,13 @@ async function handled() {
   await client.waitFor((m) => m.type === 'conversations', { since, timeout: 10000, label: 'the conversation list' });
 }
 // Fern starts these helpers, each in a turn of its own the client knows, and
-// her own turn stays open until `lead` is released.
-async function fernHolds(convo, tag, specs, { more = [], config, rule = {} } = {}) {
+// her own turn stays open until `lead` is released. The person's message
+// begins it, unless `begin` does.
+async function fernHolds(convo, tag, specs, { more = [], config, rule = {}, begin = () => say(convo, `${tag} please`) } = {}) {
   const lead = hold(`${tag}-lead`);
   h.clearInvocations();
   h.writeCodexScenario([{ match: { promptIncludes: tag }, text: 'Fern is done.', untilFile: lead, ...rule, helpers: specs }, ...more], config);
-  const since = say(convo, `${tag} please`);
+  const since = await begin();
   const { msg } = await rowsWhere(convo, since, (rows) => specs.every((s) => stateOf(rows, s.nickname) === 'running'), 'every helper, running');
   const ids = Object.fromEntries(specs.map((s) => [s.nickname, rowNamed(msg, s.nickname).toolUseId]));
   const server = await glue().getCodexAppServer();
@@ -1639,6 +1640,44 @@ for (const [how, rule, finish, because] of [
     await linesAre(convo, since, [fernEnded('rates and deck', because)], 'one line');
     assert.deepStrictEqual(Object.keys(sentLines(convo, since)[0]).sort(), ['_conversationId', 'content', 'subtype', 'type'], 'with no process id');
     assert.deepStrictEqual(storedOrder(convo).slice(1), [...(how === 'completed' ? ['agent:Fern is done.'] : storedOrder(convo).slice(1).filter((t) => t.startsWith('agent:'))), 'record', `delegation:${fernEnded('rates and deck', because)}`]);
+  });
+}
+
+// The same where a handoff brought Fern in: Ash hands her the task, so her
+// turn is a delegate's, whose end a handler of its own reads. One that fails
+// has a line of its own too, as any delegate's does.
+for (const [how, rule, because] of [
+  ['completed', {}, 'turn ended'],
+  ['failed', { error: { message: 'the turn failed', codexErrorInfo: 'other' } }, 'session ended (Codex reported an error)'],
+]) {
+  test(`a Codex lead brought in by a handoff whose turn ends ${how} names the helpers it ended, in one line after the batch's record`, async () => {
+    const convo = open('cxhandline');
+    const gate = hold(`cxhandline-${how}`);
+    const tag = `HANDLINE-${how}`;
+    const { since, lead } = await fernHolds(convo, tag, ['rates', 'deck'].map((nickname) => ({ nickname, untilFile: gate })), {
+      rule,
+      begin: async () => {
+        h.writeScenario([{ match: { agent: 'ash', promptIncludes: 'hand this on' }, turn: [{ text: 'Handing this to Fern.' }] }]);
+        await turnDone(convo, sayAs('ash', convo, 'hand this on'));
+        const at = client.messages.length;
+        client.send({ type: 'delegate', conversationId: convo, targetAgent: 'fern', context: `${tag} brief` });
+        return at;
+      },
+    });
+    const entry = h.internal.chatProcesses.get(convo);
+    assert.deepStrictEqual([entry.agentId, entry.delegation.originalAgentId], ['fern', 'ash'], 'a handoff brought her in');
+    release(lead);
+    await turnDone(convo, since);
+    assert.ok(await h.waitUntil(() => recordsIn(convo).length === 1, { timeout: 5000 }), 'the batch is kept as her turn ends');
+    await handled();
+    const line = fernEnded('rates and deck', because);
+    const titles = [...(how === 'failed' ? ['Fern stopped before finishing'] : []), line];
+    assert.deepStrictEqual(sentLines(convo, since).map((m) => m.content.split('\n')[0]), titles, 'one line names them');
+    assert.deepStrictEqual(storedLines(convo).map((text) => text.split('\n')[0]), titles, 'each is stored as it was sent');
+    assert.deepStrictEqual(sentLines(convo, since).pop(), { type: 'system', subtype: 'delegate_stopped', _conversationId: convo, content: line }, 'with no process id');
+    assert.deepStrictEqual(storedOrder(convo).slice(-3), [how === 'completed' ? 'agent:Fern is done.' : 'delegation:Fern stopped before finishing', 'record', `delegation:${line}`]);
+    const page = client.messages.slice(since).filter((m) => m._conversationId === convo && ((m.type === 'result' && m._agent === 'fern') || m.content === line)).map((m) => m.type);
+    assert.deepStrictEqual(page, how === 'completed' ? ['result', 'system'] : ['system'], 'the page sees it after her reply');
   });
 }
 
