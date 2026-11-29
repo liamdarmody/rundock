@@ -144,8 +144,12 @@ test('a result held for a turn that is owed is held as one held for a helper: th
   assert.strictEqual(helpers.replyStop(lead.convo, lead.entry), null, 'a cancel ends the lead, as with no helper running');
   const ash = { id: 't1', input: { subagent_type: 'ash', description: 'Draft it', prompt: 'Draft the note.' } };
   assert.strictEqual(helpers.placeMessage(lead.convo, lead.entry, [ash]).kind, 'handoff', 'and a lone teammate call is the handoff it is with no helper running');
-  lead.emit(wake('a', 'It is back.'));
-  assert.deepStrictEqual([acted, lead.dones()], [['return'], 1], 'the held step acts once the request ends');
+  const { stopped } = helpers.stateOf(lead.convo);
+  stopped.add('someone-the-person-stopped');
+  lead.emit(words('It is'));
+  assert.strictEqual(stopped.size, 1, 'the request\'s state is kept');
+  lead.emit(wakeResult('a', 'It is'));
+  assert.deepStrictEqual([acted, lead.dones(), stopped.size, helpers.helperRows(lead.convo).length], [['return'], 1, 0, 0], 'the held step acts and the state goes once the request ends');
   t.mock.timers.tick(INTERVAL * 3);
   assert.strictEqual(lead.beats(), 1, 'and the heartbeat stops');
 });
