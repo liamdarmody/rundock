@@ -262,8 +262,8 @@ const MUTATIONS = [
   // ===== NOTHING A REQUEST OR THE PAGE SENDS CHANGES THE COUNT =====
   [only(STREAM_COUNT, 'with helpers on, nothing in a hook request or a page message changes the count or the rows the page is sent'),
     'a request for a call already answered is answered again, and counted again',
-    '  state.answered.add(key);\n',
-    ''],
+    '  state.answered.add(key);\n  if (!placement) return unmatched;\n',
+    '  if (!placement) return unmatched;\n'],
 
   // ===== EVERY READER READS THE SWITCH WHEN IT IS USED =====
   [only(OFF, 'the switch is read when it is used by the stream, the holds and the spawns: turned on after boot, each acts'),
