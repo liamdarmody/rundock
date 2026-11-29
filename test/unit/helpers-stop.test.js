@@ -448,6 +448,24 @@ describe('Stop all', () => {
 });
 
 // ---------------------------------------------------------------------------
+// A stopped call Claude Code then refuses
+// ---------------------------------------------------------------------------
+
+test('a call the person stopped before it started, that Claude Code then refuses, is kept as theirs, and its teammate stays stopped', async () => {
+  const { convo, entry } = open();
+  await Promise.all(ask(convo, entry, [call('rs1', 'ash'), call('rs2', 'Explore')]));
+  stop({ [convo]: entry }, convo, 'rs1');
+  assert.deepStrictEqual(entry.lines, [], 'its task is not known');
+  names('readLeadResult').readLeadResult(convo, fx.leadToolResult('rs1', 'The call was refused.', true));
+  const r = row(convo, 'rs1');
+  assert.deepStrictEqual(r && [r.state, r.stoppedBy, r.report, r.durationMs, r.tokens], ['killed', 'person', null, null, null]);
+  assert.strictEqual(helpers.runningCount(convo), 1);
+  assert.deepStrictEqual(stopped(convo), ['ash']);
+  started(convo, entry, call('rs1', 'ash'));
+  assert.deepStrictEqual([entry.lines, row(convo, 'rs1').state], [[], 'killed'], 'a late start stops nothing more');
+});
+
+// ---------------------------------------------------------------------------
 // A Codex lead's turn ending
 // ---------------------------------------------------------------------------
 

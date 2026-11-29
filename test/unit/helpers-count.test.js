@@ -560,6 +560,93 @@ describe('the cap of five helpers at once', () => {
 // Placement rows 4 and 5: a lone teammate call while helpers work
 // ---------------------------------------------------------------------------
 
+// The lead's error result for a call whose request was allowed, with no
+// task_started for it: Claude Code refused it, so it never ran.
+describe('a call Claude Code refuses after it was allowed', () => {
+  const refusedBy = (convo, id) => names('readLeadResult').readLeadResult(convo, fx.leadToolResult(id, 'The call was refused.', true));
+  const start = (convo, id) => line(convo, fx.taskStarted({ taskId: `task_${id}`, toolUseId: id, subagentType: 'Explore' }));
+
+  test('its row goes and the count drops by one', async () => {
+    const m = names('runningCount', 'helperRows');
+    const convo = freshConvo();
+    await allowed(convo, [explore('r1'), explore('r2')]);
+    start(convo, 'r1');
+    refusedBy(convo, 'r2');
+    assert.strictEqual(m.runningCount(convo), 1);
+    assert.deepStrictEqual(lastRows(convo).map((r) => [r.toolUseId, r.state]), [['r1', 'running']], 'the page is sent the rows without it');
+    refusedBy(convo, 'r2');
+    assert.strictEqual(m.runningCount(convo), 1, 'once');
+  });
+
+  test('a call held at the cap starts in the slot it frees', async () => {
+    const convo = freshConvo();
+    const answers = ask(convo, explores(6));
+    await Promise.all(answers.slice(0, 5));
+    refusedBy(convo, 'c3');
+    assert.strictEqual(await settled(answers[5]), 'answered');
+    assert.deepStrictEqual(await answers[5], { allow: true });
+    assert.deepStrictEqual(lastRows(convo).map((r) => [r.toolUseId, r.state]), ['c1', 'c2', 'c4', 'c5', 'c6'].map((id) => [id, 'running']));
+  });
+
+  test('a call still held when its error arrives is refused, its row goes, and the next held keeps its place', async () => {
+    const convo = freshConvo();
+    const answers = ask(convo, explores(7));
+    await Promise.all(answers.slice(0, 5));
+    refusedBy(convo, 'c6');
+    assert.strictEqual(await settled(answers[5]), 'answered');
+    assert.deepStrictEqual(await answers[5], { allow: false });
+    assert.strictEqual(await settled(answers[6]), 'open', 'no slot was freed');
+    assert.deepStrictEqual(states(convo), ['running', 'running', 'running', 'running', 'running', 'waiting']);
+    finishTask(convo, 'c1');
+    assert.deepStrictEqual(await answers[6], { allow: true });
+  });
+
+  test('a held turn is released: the count is zero, so the next result is not held', async () => {
+    const m = names('turnHeld', 'helping');
+    const convo = freshConvo();
+    await allowed(convo, [explore('r1')]);
+    assert.strictEqual(m.turnHeld(convo), true, 'the result before it is held');
+    refusedBy(convo, 'r1');
+    assert.deepStrictEqual([m.helping(convo), m.turnHeld(convo)], [false, false]);
+  });
+
+  test('a held kill acts once the count is zero and the next result ends the request', async () => {
+    const m = names('turnHeld', 'holdWhileHelping', 'requestEnded');
+    const convo = freshConvo();
+    await allowed(convo, [explore('r1')]);
+    let killed = 0;
+    m.turnHeld(convo);
+    assert.strictEqual(m.holdWhileHelping(convo, () => { killed += 1; }), true, 'the kill waits');
+    m.requestEnded(convo);
+    assert.strictEqual(killed, 0, 'while it is counted');
+    refusedBy(convo, 'r1');
+    m.requestEnded(convo);
+    assert.strictEqual(killed, 1);
+  });
+
+  test('an error for a call that did start changes nothing', async () => {
+    const m = names('runningCount');
+    const convo = freshConvo();
+    await allowed(convo, [explore('r1'), explore('r2')]);
+    start(convo, 'r1');
+    refusedBy(convo, 'r1');
+    assert.deepStrictEqual([m.runningCount(convo), states(convo)], [2, ['running', 'running']]);
+    refusedBy(convo, 'r2');
+    assert.deepStrictEqual([m.runningCount(convo), states(convo)], [1, ['running']], 'the other never started');
+  });
+
+  test('a result that is not an error releases nothing', async () => {
+    const m = names('runningCount', 'readLeadResult');
+    const convo = freshConvo();
+    await allowed(convo, [explore('r1'), explore('r2')]);
+    m.readLeadResult(convo, fx.leadToolResult('r1', 'Launched.'));
+    m.readLeadResult(convo, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r1', content: 'Launched.', is_error: 'true' }] } });
+    assert.strictEqual(m.runningCount(convo), 2);
+    refusedBy(convo, 'r2');
+    assert.deepStrictEqual([m.runningCount(convo), states(convo)], [1, ['running']], 'and an error does');
+  });
+});
+
 describe('a lone teammate call while helpers work, or after a cap refusal', () => {
   // Its premise, nothing running, is read from the count, so before the count
   // exists it fails on that name.
