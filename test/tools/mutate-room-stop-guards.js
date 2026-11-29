@@ -113,6 +113,9 @@ const MUTATIONS = [
   [only(CODEX, 'interrupt error'), 'an interrupt error is drawn as "Stopped by you"',
     "    if (!worked) {\n      if (row.state === 'running') row.stopFailed = true;",
     "    if (!worked && row.state !== 'running') {\n      if (row.state === 'running') row.stopFailed = true;"],
+  [ROW, 'a Codex batch is kept before its row\'s Stop is answered',
+    "(row.kind === 'codex' ? !keptOf(row).stopping : ",
+    "(row.kind === 'codex' ? true : "],
 
   // ===== A LEAD'S END, AND A CALL THAT NEVER STARTED =====
   [only(SWEEP, 'a silent thread is swept'), 'the Codex sweep leaves a silent thread running',

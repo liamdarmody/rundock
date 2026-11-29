@@ -483,6 +483,33 @@ test('a Codex row that ends with its lead\'s turn is the person\'s when they sto
   assert.deepStrictEqual(seen, [['killed', 'person'], ['killed', undefined]]);
 });
 
+test('a Codex batch whose row\'s Stop is unanswered when its lead\'s turn ends is kept once it is answered, as the row then reads', async () => {
+  const entry = (role, agent, text) => ({ role, agent, text, timestamp: new Date().toISOString() });
+  const settled = () => new Promise((resolve) => { setImmediate(resolve); });
+  // How the helper ended, what its interrupt answered, and what is kept.
+  const cases = [['killed', 'error', undefined], ['killed', 'success', 'person'], ['completed', 'success', undefined]];
+  for (const [i, [state, how, stoppedBy]] of cases.entries()) {
+    const convo = `stop-unit-codex-kept-${i}`;
+    transcripts.convoTranscripts.set(convo, [entry('user', null, 'go')]);
+    const keptRows = () => transcripts.loadTranscript(convo).filter((t) => t.type === 'helpers').map((t) => t.rows.map((r) => [r.state, r.stoppedBy]));
+    let answered;
+    const ctl = { interrupt: () => new Promise((resolve, reject) => { answered = how === 'success' ? resolve : reject; }), steer: async () => {}, queue: () => {}, cancelled: () => false };
+    const rec = { threadId: `kept-${i}`, leadThreadId: 'thread-fern', leadTurnId: `turn-kept-${i}`, name: 'rates', role: null, state: 'running', turnId: 'turn-rates', step: null, file: null, capped: false };
+    const mark = helpers.transcriptMark(convo);
+    helpers.codexHelper(convo, 'fern', rec, 'start', ctl);
+    stop({ [convo]: { agentId: 'fern', exited: false, _turnThreadId: 'thread-fern' } }, convo, rec.threadId);
+    helpers.codexHelper(convo, 'fern', Object.assign(rec, { state }), 'end', ctl);
+    transcripts.loadTranscript(convo).push(entry('agent', 'fern', 'Fern started one.'));
+    helpers.turnStored(convo, 'fern', mark, `turn-kept-${i}`);
+    assert.deepStrictEqual(keptRows(), [], 'not before the stop is answered');
+    answered(how === 'error' ? new Error('no turn') : undefined);
+    await settled();
+    const [live] = helpers.helperRows(convo);
+    assert.deepStrictEqual([live.state, live.stoppedBy], [state, stoppedBy]);
+    assert.deepStrictEqual(keptRows(), [[[state, stoppedBy]]], 'kept once, as the row reads');
+  }
+});
+
 // Each message names a row the conversation's own run doesn't hold running,
 // so nothing is written. Each test also stops a row that may be, which is.
 describe('stop_helper outside its run is ignored', () => {
