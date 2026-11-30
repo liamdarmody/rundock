@@ -149,8 +149,9 @@ for (const [what, extra] of [['finished', done()], ['stopped', done({ state: 'ki
 }
 
 // Passes with the styles as they were, by design: a short state keeps its one
-// line. Its sibling, "a running row reading a file with a 60-character name
-// fits", shares its set-up and fails.
+// line. Its sibling, "a 900px window: a running row reading a file with a
+// 60-character name fits, its Stop inside the panel", shares its set-up, the
+// same open and draw, and fails.
 for (const [words, extra, control] of [
   ['Working', {}, '.room-stop'],
   ['Working: searching the workspace', { step: { type: 'Grep' } }, '.room-stop'],
@@ -174,7 +175,10 @@ for (const [words, extra, control] of [
   });
 }
 
-// Passes with the styles as they were, by design; the sibling above fails.
+// Passes with the styles as they were, by design. Its siblings, "a 900px
+// window: a running row reading a file with a 60-character name fits, its Stop
+// inside the panel" and the same in "a 360px conversation", share its set-up,
+// the same open and draw at the same sizes, and fail.
 for (const size of Object.keys(SIZES)) {
   test(`${size}: "Stop all" stays on the title's line, and a row whose Stop failed wraps with its Stop kept`, async ({ page }) => {
     await open(page, size);
