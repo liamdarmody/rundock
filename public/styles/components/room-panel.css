@@ -15,11 +15,11 @@
 .room-role { font-size: var(--label); font-weight: 400; color: var(--text-2-strong); }
 /* The task as the server cut it; CSS cuts it further, the text never changes. */
 .room-task { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-1); }
-.room-state { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--text-2-strong); }
-/* A stop that failed says so in a line that wraps, its Stop kept where it is. */
-.room-row[data-stop="failed"] .room-state { white-space: normal; }
+/* A state wraps where the row is too narrow for it, a file's name at any
+   character, its Stop or Details kept where it is. */
+.room-state { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; color: var(--text-2-strong); }
 .room-row[data-state="running"] .room-state::before, .helpers-note::before { content: ''; width: 6px; height: 6px; flex-shrink: 0; border-radius: var(--radius-circle); background: var(--working-text); }
-.room-file { padding: 0; border: 0; background: none; font: inherit; color: var(--link-text); text-decoration: underline; cursor: pointer; }
+.room-file { flex: 1; padding: 0; border: 0; background: none; font: inherit; text-align: left; color: var(--link-text); text-decoration: underline; cursor: pointer; }
 .room-stop, .room-stop-all { padding: 2px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: none; font: inherit; color: var(--text-2-strong); cursor: pointer; white-space: nowrap; }
 .room-stop:focus-visible, .room-stop-all:focus-visible, .room-file:focus-visible { outline: 2px solid var(--accent-control); outline-offset: 2px; }
 .room-stop[aria-disabled="true"] { cursor: default; }
@@ -58,5 +58,5 @@
   .room-panel { margin-left: 0; }
   .room-row { grid-template-columns: minmax(0, 1fr) auto; }
   .room-task, .room-state { grid-column: 1 / -1; }
-  .room-stop { grid-area: 1 / 2; }
+  .room-stop, .room-details { grid-area: 1 / 2; }
 }
