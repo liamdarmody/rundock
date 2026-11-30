@@ -121,6 +121,10 @@ function endUnheard(child) {
   const fd = child.stdin && child.stdin._handle && child.stdin._handle.fd;
   assert.ok(Number.isInteger(fd) && fd >= 0, 'the child\'s stdin is a pipe this platform can write to directly');
   process.kill(child.pid, 'SIGKILL');
+  goneUnheard(child, fd);
+}
+/** Return only once a child has gone, the server not running meanwhile. */
+function goneUnheard(child, fd = child.stdin._handle.fd) {
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
     try { fs.writeSync(fd, '\n'); } catch (e) {
@@ -128,7 +132,7 @@ function endUnheard(child) {
       if (e.code !== 'EAGAIN') throw e;
     }
   }
-  assert.fail('the child did not stop within ten seconds of SIGKILL');
+  assert.fail('the child did not stop within ten seconds');
 }
 
 /**
@@ -310,25 +314,16 @@ describe('a delegate whose resume is refused before it reads its brief', () => {
     return { convoId, tag, prefix };
   }
 
-  test('the failed write is logged once, the delegate starts fresh once, and the orchestrator hears of it once and carries on', LIMIT, async () => {
-    const { convoId, tag, prefix } = delegation('refused');
+  // The ask, the delegate's fresh start, the orchestrator's turn and the next
+  // message: the same, once each, whichever writes failed.
+  async function startsFreshOnce({ convoId, tag, prefix }, label) {
     const since = client.messages.length;
     client.send({ type: 'chat', conversationId: convoId, agent: 'chief-of-staff', content: `ASK-${tag} please`, sessionId: `live-orch-${prefix}` });
     await waitForResult(convoId, `LEAD-FRESH-${tag}`, since, 'the delegate answers from a fresh session');
     await h.waitUntil(() => h.promptsFor('chief-of-staff').some((p) => p.includes('pipeline-complete')));
     await h.delay(200);
 
-    assertServerUp('a brief written to a delegate that was refused and exited');
-    assert.strictEqual(stdinLines.length, 1, `one line, for the one failed write: ${JSON.stringify(stdinLines)}`);
-    assert.match(stdinLines[0], /content-lead/, 'naming the delegate');
-    // The brief is larger than the pipe holds, so part of it is still queued
-    // when the delegate exits, and Node closes a child's stdin when the child
-    // exits. When that close comes before the kernel refuses the write, the
-    // queued write is cancelled rather than failed, with ECANCELED: the reader
-    // is gone either way.
-    assert.match(stdinLines[0], BRIEF_FAILED,
-      'and the error: refused by the pipe, or cancelled by the close on exit');
-
+    assertServerUp(label);
     const lead = spawnsFor(convoId).filter((i) => i.agent === 'content-lead');
     assert.deepStrictEqual(lead.map((i) => i.resume), [`dead-lead-${prefix}`, null],
       'the refused process\'s close starts the delegate again fresh, once, as it does today');
@@ -348,6 +343,45 @@ describe('a delegate whose resume is refused before it reads its brief', () => {
     await waitForResult(convoId, `ORCH-NEXT-${tag}`, next, 'the orchestrator answers the next message');
     assertServerUp('the message after the delegation');
     h.reapConvo(convoId);
+  }
+
+  // With helpers on, a conversation's process is first sent a line of
+  // Rundock's own, and then its brief. The refused delegate lingers here, so
+  // that line always reaches the pipe, and the brief is the one write to fail.
+  test('the failed write is logged once, the delegate starts fresh once, and the orchestrator hears of it once and carries on', LIMIT, async () => {
+    await startsFreshOnce(delegation('refused', { refusalExitMs: 1000 }), 'a brief written to a delegate that was refused and exited');
+    assert.strictEqual(stdinLines.length, 1, `one line, for the one failed write: ${JSON.stringify(stdinLines)}`);
+    assert.match(stdinLines[0], /content-lead/, 'naming the delegate');
+    // The brief is larger than the pipe holds, so part of it is still queued
+    // when the delegate exits, and Node closes a child's stdin when the child
+    // exits. When that close comes before the kernel refuses the write, the
+    // queued write is cancelled rather than failed, with ECANCELED: the reader
+    // is gone either way.
+    assert.match(stdinLines[0], BRIEF_FAILED,
+      'and the error: refused by the pipe, or cancelled by the close on exit');
+  });
+
+  test('a delegate gone before anything is written to it: Rundock\'s own line and the brief both fail, each is logged once, and it starts fresh once', LIMIT, async (t) => {
+    // The server does other work between starting a process and writing to
+    // it, so on a slow machine a refused delegate is gone by then. The server
+    // is held here, just before its first write, until the delegate has gone.
+    const helpers = require('../../lib/delegation/helpers.js');
+    const { declaration } = helpers;
+    t.after(() => { helpers.declaration = declaration; });
+    const setup = delegation('gone');
+    const held = [];
+    helpers.declaration = (proc) => {
+      if (proc.spawnargs.includes(`dead-lead-${setup.prefix}`)) { goneUnheard(proc); held.push(proc.pid); }
+      return declaration(proc);
+    };
+    await startsFreshOnce(setup, 'a delegate gone before its first write');
+    assert.strictEqual(held.length, 1, 'the refused delegate was sent Rundock\'s own line, once');
+    assert.strictEqual(stdinLines.length, 2, `one line per failed write, Rundock's own and the brief: ${JSON.stringify(stdinLines)}`);
+    for (const line of stdinLines) {
+      assert.match(line, new RegExp(`^\\[Stdin\\] claude \\(agent content-lead, conversation ${setup.convoId}\\) pid=${held[0]}: a write failed `), 'each naming the delegate and its process');
+    }
+    assert.match(stdinLines[0], BRIEF_FAILED, 'the first refused by the pipe, or cancelled by the close');
+    assert.match(stdinLines[1], HELD_BEHIND_FAILED, 'the second refused as well, or failed by the stream the first failure closed');
   });
 
   test('the retry: a second write to the same refused delegate is logged once more and ends nothing a second time', LIMIT, async () => {
