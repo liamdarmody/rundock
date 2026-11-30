@@ -12,6 +12,8 @@
 // listed by its file, the function it is in and what it writes to, with where
 // that child came from:
 //   - `started here`: a variable this function set from spawnClaude;
+//   - `its own start`: the process this function spawned, once its stdin has
+//     its handler;
 //   - `an entry's process`: the process of a conversation entry, and every
 //     entry is given its process from spawnClaude (checked below, for every
 //     entry the app makes);
@@ -36,6 +38,7 @@ const rel = (p) => path.relative(ROOT, p).split(path.sep).join('/');
 // ── The inventory ──
 
 const STARTED_HERE = 'started here';
+const OWN_START = 'its own start';
 const ENTRY = "an entry's process";
 const APP_SERVER = 'the app-server';
 
@@ -55,6 +58,7 @@ const WRITES = [
   { at: 'lib/delegation/engine.js | handleDelegation | orig.process.stdin.write', from: ENTRY, what: "the specialist's return, to the orchestrator still running" },
   { at: 'lib/delegation/helpers.js | sendStop | entry.process.stdin.write', from: ENTRY, what: 'the control line that stops one helper, to the lead it runs under' },
   { at: 'lib/protocol/handlers/process-control.js | stopReply | entry.process.stdin.write', from: ENTRY, what: "the control line that ends a lead's reply while its helpers run" },
+  { at: 'lib/runtime/claude.js | spawnClaude | proc.stdin.write', from: OWN_START, what: "what each conversation's process is told before its first message" },
   { at: 'codex-appserver.js | _writeLine | proc.stdin.write', from: APP_SERVER, what: 'every request and notification to the Codex app-server' },
 ];
 
@@ -292,7 +296,7 @@ describe('every write to a child\'s stdin goes to a child whose stdin was given 
     // A pattern that stopped matching would find nothing and pass the lines
     // above; the scan is held to the inventory's exact size.
     assert.strictEqual(found.length, listed.length);
-    assert.strictEqual(found.length, 16);
+    assert.strictEqual(found.length, 17);
   });
 
   test('a write to a child started here writes to what spawnClaude returned', () => {
@@ -301,6 +305,17 @@ describe('every write to a child\'s stdin goes to a child whose stdin was given 
       const init = initializerOf(s.lines, s.start, s.line, name);
       assert.ok(init, `${s.at} (line ${s.line + 1}): ${name} is declared in its function`);
       assert.match(init, /(?<![\w$.])spawnClaude\(/, `${s.at}: ${name} is set from spawnClaude, which guards its stdin`);
+    }
+  });
+
+  test('a write where a process is started comes after its stdin was given its handler', () => {
+    const sites = writes().filter((w) => WRITES.find((e) => e.at === w.at).from === OWN_START);
+    assert.strictEqual(sites.length, 1);
+    for (const s of sites) {
+      assert.ok(GUARDED_STARTS.some((g) => g.file === s.file && g.fn === s.fn), `${s.at} is in a function a process is started through`);
+      assert.strictEqual(s.match[1], 'proc.stdin.write', 'to the process that spawn set, checked below');
+      const guardAt = s.lines.findIndex((l, i) => i > s.start && /(?<![\w$.])guardChildStdin\(proc\b/.test(l));
+      assert.ok(guardAt > s.start && guardAt < s.line, `${s.at} (line ${s.line + 1}) comes after guardChildStdin(proc) (line ${guardAt + 1})`);
     }
   });
 

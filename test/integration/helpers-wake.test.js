@@ -18,6 +18,7 @@ const path = require('node:path');
 const h = require('../helpers/harness.js');
 const { agentFile } = require('../helpers/workspace.js');
 const fx = require('../fixtures/stream-json.js');
+const { declaredScenario } = require('../helpers/declared-lead.js');
 const helpers = require('../../lib/delegation/helpers.js');
 
 let client;
@@ -384,7 +385,7 @@ test('a message whose turn the person\'s Stop on the reply ended, its result nam
   h.writeScenario([
     rule('one to run on', [c], [{ turn: [{ text: 'It is back.' }] }], finishOn(c)),
     { match: { agent: 'wren', promptIncludes: 'written and stopped' }, turn: [{ text: 'Well,' }, { holdUntil: file('reply-stopped-never') }, { text: 'never said.' }] },
-  ], NAMES);
+  ], declaredScenario(NAMES));
   const since = say(convo, 'one to run on');
   await until(() => seen(convo, since).includes('result Started.'), 'the opening turn is over');
   await write(convo, 'written and stopped');
