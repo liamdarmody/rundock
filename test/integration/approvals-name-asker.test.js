@@ -244,7 +244,8 @@ test('lib/delegation/engine.js handleScopeReturn: the orchestrator started for a
   assertAskedAs(r, convoId, 'chief-of-staff');
 });
 
-test('lib/delegation/engine.js spawnResumedProcess: the caller resumed after a blocked handoff asks as itself, with the token it had', async () => {
+test('lib/delegation/engine.js spawnResumedProcess: the caller resumed after a blocked handoff asks as itself, with the token it had', async (t) => {
+  h.helpersOff(t); // with helpers on, this call is refused through its hook and nobody is resumed
   pairTokens();
   const convoId = open(h.freshConvoId('ask-blocked'));
   scenario([

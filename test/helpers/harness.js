@@ -356,6 +356,16 @@ async function waitUntil(predicate, { timeout = 8000, interval = 25 } = {}) {
   }
 }
 
+// Turns helpers off for one test, of what the engine does only without them,
+// and puts the switch back when that test ends. Nothing copies the switch, so
+// the running server reads it at once.
+function helpersOff(t) {
+  const helpers = require('../../lib/delegation/helpers.js');
+  const was = helpers.HELPERS_ENABLED;
+  helpers.HELPERS_ENABLED = false;
+  t.after(() => { helpers.HELPERS_ENABLED = was; });
+}
+
 // Kill every process attached to a conversation entry (delegate + parked
 // parents). Test-level cleanup for scenarios that intentionally leave live
 // processes behind.
@@ -427,7 +437,7 @@ module.exports = {
   readInvocations, clearInvocations, readAppendedLog,
   readGrandchildren, readStubOutputs, readHookAnswers, pidAlive, waitForPidExit,
   readPrompts, readControlLines, readStdinLines, promptsFor, unmatchedPrompts, assertAllPromptsMatched, clearPrompts,
-  delay, waitUntil, freshConvoId, reapConvo, asDoc,
+  delay, waitUntil, freshConvoId, helpersOff, reapConvo, asDoc,
   authHeaders, hookToken, hookHeaders,
   get internal() { return internal; },
   get port() { return port; },

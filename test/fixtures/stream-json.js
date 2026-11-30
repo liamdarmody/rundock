@@ -221,11 +221,12 @@ function answeredFields(uuids) {
 
 // status: completed, failed or stopped (a stopped helper is a killed one).
 // `usage` is what Claude Code counted for the helper: { total_tokens,
-// tool_uses, duration_ms }.
-function taskNotification({ taskId, toolUseId, status = 'completed', summary = '', usage } = {}) {
+// tool_uses, duration_ms }, and `error` what it says went wrong, a string or
+// an object with a message.
+function taskNotification({ taskId, toolUseId, status = 'completed', summary = '', usage, error } = {}) {
   return {
     type: 'system', subtype: 'task_notification', task_id: taskId, tool_use_id: toolUseId,
-    status, summary, ...(usage ? { usage } : {}),
+    status, summary, ...(usage ? { usage } : {}), ...(error ? { error } : {}),
   };
 }
 

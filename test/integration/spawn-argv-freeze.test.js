@@ -87,10 +87,13 @@ function maskArgv(argv) {
   return out;
 }
 
-// These two strings are part of the product's permission posture. If either
-// changes, that is a permissions change and must be reviewed as one.
+// These strings are part of the product's permission posture. If one changes,
+// that is a permissions change and must be reviewed as one. Every agent in a
+// conversation is refused SendMessage as well, so a lead can't keep a helper
+// going by messaging it; a routine runs its own helpers and is not.
 const ALLOWED_TOOLS_INTERACTIVE = 'Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,ToolSearch,Agent,Skill';
 const DISALLOWED_TOOLS_KNOWLEDGE = 'Write(*.js),Write(*.jsx),Write(*.ts),Write(*.tsx),Write(*.py),Write(*.sh),Write(*.bash),Write(*.rb),Write(*.pl),Write(*.exe),Write(*.dll),Write(*.so),Edit(*.js),Edit(*.jsx),Edit(*.ts),Edit(*.tsx),Edit(*.py),Edit(*.sh),Edit(*.bash),Edit(*.rb),Edit(*.pl),Edit(*.exe),Edit(*.dll),Edit(*.so),NotebookEdit';
+const DISALLOWED_TOOLS_CONVERSATION = `${DISALLOWED_TOOLS_KNOWLEDGE},SendMessage`;
 
 describe('spawn argv freeze', () => {
   test('precondition: server startup scaffolds the permission hook settings; no .mcp.json', () => {
@@ -120,7 +123,7 @@ describe('spawn argv freeze', () => {
       '--include-partial-messages',
       '--permission-mode', 'acceptEdits',
       '--allowed-tools', ALLOWED_TOOLS_INTERACTIVE,
-      '--disallowed-tools', DISALLOWED_TOOLS_KNOWLEDGE,
+      '--disallowed-tools', DISALLOWED_TOOLS_CONVERSATION,
       '--append-system-prompt', '<append-system-prompt>',
       '--agent', 'lead-designer',
     ]);
@@ -153,7 +156,7 @@ describe('spawn argv freeze', () => {
       '--include-partial-messages',
       '--permission-mode', 'acceptEdits',
       '--allowed-tools', ALLOWED_TOOLS_INTERACTIVE,
-      '--disallowed-tools', DISALLOWED_TOOLS_KNOWLEDGE,
+      '--disallowed-tools', DISALLOWED_TOOLS_CONVERSATION,
       '--append-system-prompt', '<append-system-prompt>',
       '--agent', 'inherit-freeze',
     ]);
@@ -192,7 +195,7 @@ describe('spawn argv freeze', () => {
       '--include-partial-messages',
       '--permission-mode', 'acceptEdits',
       '--allowed-tools', ALLOWED_TOOLS_INTERACTIVE,
-      '--disallowed-tools', DISALLOWED_TOOLS_KNOWLEDGE,
+      '--disallowed-tools', DISALLOWED_TOOLS_CONVERSATION,
       '--append-system-prompt', '<append-system-prompt>',
       '--agent', 'gateway-freeze',
     ], 'and sits exactly where a recognised model would, shifting nothing');
@@ -227,7 +230,7 @@ describe('spawn argv freeze', () => {
       '--include-partial-messages',
       '--permission-mode', 'acceptEdits',
       '--allowed-tools', ALLOWED_TOOLS_INTERACTIVE,
-      '--disallowed-tools', DISALLOWED_TOOLS_KNOWLEDGE,
+      '--disallowed-tools', DISALLOWED_TOOLS_CONVERSATION,
       '--append-system-prompt', '<append-system-prompt>',
       '--agent', 'content-lead',
     ]);

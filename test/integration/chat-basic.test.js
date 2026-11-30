@@ -195,7 +195,7 @@ describe('workspace + roster messages', () => {
     await client.waitFor(m => m.type === 'workspace_mode_changed' && m.mode === 'notes', { since, label: 'mode back, stored as notes' });
   });
 
-  test('code mode spawn: no --disallowed-tools, RUNDOCK_CODE_MODE=1 in env', async () => {
+  test('code mode spawn: --disallowed-tools names SendMessage alone, RUNDOCK_CODE_MODE=1 in env', async () => {
     const convoId = h.freshConvoId();
     client.send({ type: 'set_workspace_mode', mode: 'code' });
     await client.waitFor(m => m.type === 'workspace_mode_changed' && m.mode === 'code', { label: 'code mode' });
@@ -204,7 +204,8 @@ describe('workspace + roster messages', () => {
     client.send({ type: 'chat', conversationId: convoId, agent: 'lead-designer', content: 'in code mode' });
     await client.waitForEvent('system', 'done', convoId);
     const inv = h.readInvocations()[0];
-    assert.ok(!inv.argv.includes('--disallowed-tools'), 'code mode lifts file-type restrictions');
+    const at = inv.argv.indexOf('--disallowed-tools');
+    assert.strictEqual(at === -1 ? null : inv.argv[at + 1], 'SendMessage', 'code mode lifts file-type restrictions; what a lead must not send a helper stays refused');
     assert.strictEqual(inv.env.RUNDOCK_CODE_MODE, '1');
     client.send({ type: 'set_workspace_mode', mode: 'notes' });
     await client.waitFor(m => m.type === 'workspace_mode_changed' && m.mode === 'notes', { label: 'back to notes' });

@@ -122,11 +122,21 @@ function deletedLine(id, stored) {
 }
 const gone = (stored) => `[Attached file not available: ${stored.entry.files[0].file}]`;
 
+// With helpers on, a message the person sends to a live process carries an id
+// of its own beside what its line always held, which is all this gives back. A
+// process run for one message is sent none.
+function asItWas(line, { named = true } = {}) {
+  const { uuid, ...rest } = JSON.parse(line);
+  if (named) assert.match(String(uuid), /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, 'the line carries an id');
+  else assert.strictEqual(uuid, undefined, 'the line carries no id');
+  return JSON.stringify(rest);
+}
+
 // What a text-only turn and a deleted file's line are sent as: the text alone
 // byte for byte as before, and the line in its not-available form.
-function textAndGone(plain, plainText, missing, missingText, stored) {
-  assert.strictEqual(plain.line, lineOf(plainText), 'a text-only turn is the line it always was');
-  assert.strictEqual(missing.line, lineOf(`${missingText}\n${gone(stored)}`), 'the deleted file is named as not available');
+function textAndGone(plain, plainText, missing, missingText, stored, opts) {
+  assert.strictEqual(asItWas(plain.line, opts), lineOf(plainText), 'a text-only turn is the line it always was');
+  assert.strictEqual(asItWas(missing.line, opts), lineOf(`${missingText}\n${gone(stored)}`), 'the deleted file is named as not available');
   assert.ok(!missing.line.includes('.rundock/attachments/'), 'and no path is given');
 }
 
@@ -214,7 +224,7 @@ describe('the first message to a process started for it', () => {
         delete process.env.RUNDOCK_LEGACY_SPAWN;
       }
       assert.strictEqual(spawnsFor(id).length, 3, 'each by a process started for it');
-      textAndGone(await oneSent(`PLAIN-${T}2`), `PLAIN-${T}2 just words`, await oneSent(`GONE-${T}2`), `GONE-${T}2 again`, stored);
+      textAndGone(await oneSent(`PLAIN-${T}2`), `PLAIN-${T}2 just words`, await oneSent(`GONE-${T}2`), `GONE-${T}2 again`, stored, { named: !legacy });
       h.reapConvo(id);
     });
   }
@@ -292,7 +302,7 @@ describe('a refused resume started fresh, with what was sent while it was starti
     assert.ok(!('attachmentEntry' in again[0]), 'with no record entry, not the first message\'s');
     assert.deepStrictEqual((await oneSent('FIRST-T')).content, [{ type: 'text', text: first.content }, imageBlock(SCREENSHOT)],
       'the first arrives with its block');
-    assert.strictEqual((await oneSent('SECOND-T')).line, lineOf('SECOND-T just words'), 'the second as a string, as it always was');
+    assert.strictEqual(asItWas((await oneSent('SECOND-T')).line), lineOf('SECOND-T just words'), 'the second as a string, as it always was');
     h.reapConvo(id);
   });
 
@@ -369,7 +379,8 @@ describe('each turn the server writes for an agent of its own accord', () => {
   const routing = (out, pending) => `[SYSTEM: routing-request] content-lead returned because the request was outside their scope. Here is what they said:\n\n--- content-lead ---\n${out}\n---\n\nThe user's latest request was: "${pending}". Respond with full awareness of what content-lead delivered. Do not re-delegate work already done. Route to the right specialist using the Agent tool.`;
   const routeOn = (who, pending) => `[SYSTEM: ${who} just returned because the user asked for something outside their scope. The user's pending request is: "${pending}"\n\nRoute this request now. Delegate to the right specialist if one fits, or handle it yourself. Do not summarise what the previous specialist did. Do not ask the user to repeat themselves. Respond to their request.]`;
 
-  test('a blocked handoff\'s notice is sent as text alone, and a deleted file\'s line in it as not available', async () => {
+  test('a blocked handoff\'s notice is sent as text alone, and a deleted file\'s line in it as not available', async (t) => {
+    h.helpersOff(t); // with helpers on, these calls are refused through their hooks and no notice is sent
     const agentAt = path.join(h.workspaceDir, '.claude', 'agents', 'gone-designer.md');
     for (const half of ['T', 'G']) {
       const id = h.freshConvoId(`turn-block-${half}`);

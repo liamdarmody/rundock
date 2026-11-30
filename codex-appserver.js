@@ -172,7 +172,8 @@ class CodexAppServer extends EventEmitter {
     // is kept until the process goes, however many start after it, so more
     // work for it is always seen and counted.
     this._helperThreads = new Map(); // helper threadId -> record
-    this._threadInfo = new Map();    // threadId -> { name, role, upkeep, depth, turnId, ended, report, tokens, durationMs }
+    this._threadInfo = new Map();    // threadId -> { name, role, upkeep, depth, turnId, ended, error, report, tokens, durationMs, files }
+    this._fileWrites = 0;            // the order helpers' file changes were read in
     this._restartAttempt = 0;
     this._restartTimer = null;
     this._readBuffer = '';
@@ -964,7 +965,7 @@ class CodexAppServer extends EventEmitter {
     let info = this._threadInfo.get(threadId);
     if (!info) {
       if (this._threadInfo.size >= 256) this._threadInfo.delete(this._threadInfo.keys().next().value);
-      info = { name: null, role: null, upkeep: false, depth: 1, turnId: null, ended: null, report: null, tokens: null, durationMs: null };
+      info = { name: null, role: null, upkeep: false, depth: 1, turnId: null, ended: null, error: null, report: null, tokens: null, durationMs: null, files: new Map() };
       this._threadInfo.set(threadId, info);
     }
     return info;
@@ -988,6 +989,7 @@ class CodexAppServer extends EventEmitter {
       name: info.name || lastPart(item.agentPath) || item.agentThreadId, role: info.role || null,
       state: info.ended || 'running', turnId: info.turnId || null, step: null, file: null, capped: false, notify: state.helpers,
       report: info.report ?? null, tokens: info.tokens ?? null, durationMs: info.durationMs ?? null,
+      error: info.error || null, files: new Map(info.files),
     };
     this._helperThreads.set(rec.threadId, rec);
     this._tellHelper(rec, 'start');
@@ -996,34 +998,45 @@ class CodexAppServer extends EventEmitter {
 
   // A notification on a thread with no active turn of ours. A recorded
   // helper's turn, items and end are its own, and so are what it leaves: its
-  // last completed agent message (its report), its thread's token total and
-  // its turn's time. Its streamed text and errors go nowhere. True when the
-  // notification was a helper's.
+  // last completed agent message (its report), its thread's token total, its
+  // turn's time, every path its file changes name with the order it was first
+  // written in, and what a turn that failed said went wrong: the turn's own
+  // error, or else the thread's last error notification. Its streamed text
+  // goes nowhere. True when the notification was a helper's.
   _onOtherThread(method, params) {
     const rec = this._helperThreads.get(params.threadId);
     const turnId = params.turn && params.turn.id != null ? params.turn.id : null;
+    const said = (params.error || (params.turn && params.turn.error) || {}).message || null;
     if (!rec) {
       // Kept for the record the lead's activity item may make: the turn's id,
-      // and its end and time when the helper's turn ended first, until a newer
-      // turn; and what the thread leaves, its last completed agent message and
-      // its token total, whichever turn they came in.
-      if (method === 'turn/started' && turnId != null) Object.assign(this._infoOf(params.threadId), { turnId, ended: null, durationMs: null });
+      // and its end, error and time when the helper's turn ended first, until a
+      // newer turn; and what the thread leaves, its last completed agent message,
+      // its token total and the paths its file changes name, whichever turn they
+      // came in.
+      if (method === 'turn/started' && turnId != null) Object.assign(this._infoOf(params.threadId), { turnId, ended: null, error: null, durationMs: null });
+      if (method === 'error' && said) this._infoOf(params.threadId).error = said;
       if (method === 'turn/completed' && turnId != null) {
         const info = this._infoOf(params.threadId);
         if (info.turnId == null || info.turnId === turnId) {
           info.ended = endState(params.turn.status);
+          info.error = said || info.error;
           info.durationMs = params.turn.durationMs;
         }
       }
       if (method === 'item/completed' && params.item && params.item.type === 'agentMessage' && typeof params.item.text === 'string') this._infoOf(params.threadId).report = params.item.text;
+      const early = method === 'item/completed' && params.item ? changedPaths(params.item) : [];
+      if (early.length) this._noteFiles(this._infoOf(params.threadId).files, early);
       if (method === 'thread/tokenUsage/updated') {
         const total = params.tokenUsage && params.tokenUsage.total && params.tokenUsage.total.totalTokens;
         if (isTokenCount(total)) this._infoOf(params.threadId).tokens = total;
       }
       return false;
     }
-    if (method === 'turn/started') {
+    if (method === 'error') {
+      rec.error = said || rec.error;
+    } else if (method === 'turn/started') {
       rec.turnId = turnId;
+      rec.error = null;
       rec.durationMs = null;
       // Its lead's turn has ended, so it ends too: interrupted here, or by the
       // cap when that is what stops it, and never shown running.
@@ -1035,7 +1048,10 @@ class CodexAppServer extends EventEmitter {
       // The lead turn that gave it this work is told of it and of its end, not
       // the one that first recorded the helper, which may be over.
       rec.notify = this._activeTurns.get(rec.leadThreadId).helpers || rec.notify;
-      if (rec.state !== 'running') { rec.state = 'running'; this._tellHelper(rec, 'start'); }
+      if (rec.state !== 'running') {
+        Object.assign(rec, { state: 'running', withLead: false });
+        this._tellHelper(rec, 'start');
+      }
       this._tellHelper(rec, 'turn');
     } else if ((method === 'item/started' || method === 'item/completed') && params.item) {
       if (method === 'item/completed' && params.item.type === 'agentMessage' && typeof params.item.text === 'string') rec.report = params.item.text;
@@ -1043,16 +1059,23 @@ class CodexAppServer extends EventEmitter {
       rec.step = helperStep(params.item);
       const paths = params.item.type === 'fileChange' && Array.isArray(params.item.changes) ? params.item.changes : [];
       if (method === 'item/completed' && paths.length) rec.file = paths[paths.length - 1].path;
+      if (method === 'item/completed') this._noteFiles(rec.files, changedPaths(params.item));
       if (JSON.stringify([rec.step, rec.file]) !== before) this._tellHelper(rec, 'update');
     } else if (method === 'thread/tokenUsage/updated') {
       const total = params.tokenUsage && params.tokenUsage.total && params.tokenUsage.total.totalTokens;
       if (isTokenCount(total)) rec.tokens = total;
     } else if (method === 'turn/completed' && rec.state === 'running') {
       rec.state = endState((params.turn || {}).status);
+      rec.error = said || rec.error;
       rec.durationMs = (params.turn || {}).durationMs;
       this._tellHelper(rec, 'end');
     }
     return true;
+  }
+
+  // Each path takes the next place in the order when it is first written.
+  _noteFiles(files, paths) {
+    for (const p of paths) if (!files.has(p)) files.set(p, ++this._fileWrites);
   }
 
   _tellHelper(rec, kind) {
@@ -1060,25 +1083,27 @@ class CodexAppServer extends EventEmitter {
   }
 
   // A lead's turn has ended, however it did: each of its helpers still running
-  // is interrupted and ends with it, whether or not it ever reports an end,
-  // so none is left counted. One the cap stopped has its own interrupt.
+  // is interrupted and ends with it (rec.withLead), whether or not it ever
+  // reports an end, so none is left counted. One the cap stopped has its own
+  // interrupt.
   _endTurnHelpers(state) {
     if (!state.helpers) return;
     for (const rec of this._helperThreads.values()) {
       if (rec.leadThreadId !== state.threadId) continue;
       rec.stopped = false; // the lead's next turn may give it more work
       if (rec.state !== 'running') continue;
-      rec.state = 'killed';
+      Object.assign(rec, { state: 'killed', withLead: true });
       if (!rec.capped) this.interruptTurn(rec.threadId, rec.turnId).catch(() => {});
       this._tellHelper(rec, 'end');
     }
   }
 
-  // The process has gone: every running helper failed with it.
+  // The process has gone: every running helper failed with it, and so with its
+  // lead.
   _endHelperThreads() {
     for (const [, rec] of this._helperThreads) {
       if (rec.state !== 'running') continue;
-      rec.state = 'failed';
+      Object.assign(rec, { state: 'failed', withLead: true });
       this._tellHelper(rec, 'end');
     }
     this._helperThreads.clear();
@@ -1145,6 +1170,12 @@ function helperStep(item) {
       : item.type === 'mcpToolCall' ? (item.server && item.tool ? `${item.server}/${item.tool}` : null)
         : item.type === 'webSearch' ? item.query : null;
   return typeof detail === 'string' && detail ? { type: item.type, detail } : null;
+}
+
+// Every path a file change names; none for any other item.
+function changedPaths(item) {
+  const changes = item.type === 'fileChange' && Array.isArray(item.changes) ? item.changes : [];
+  return changes.map((c) => c && c.path).filter((p) => typeof p === 'string' && p);
 }
 
 // A helper's final state from its turn's end: interrupted reads as stopped.

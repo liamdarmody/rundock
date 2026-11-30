@@ -137,11 +137,11 @@ const MUTATIONS = [
     'durationMs: info.durationMs ?? null,',
     'durationMs: null,'],
   [CLIENT, 'before the lead records the helper, a newer turn keeps the earlier turn\'s time',
-    '{ turnId, ended: null, durationMs: null });',
-    '{ turnId, ended: null });'],
+    '{ turnId, ended: null, error: null, durationMs: null });',
+    '{ turnId, ended: null, error: null });'],
   [CLIENT, 'before the lead records the helper, a newer turn keeps the earlier turn\'s end',
-    '{ turnId, ended: null, durationMs: null });',
-    '{ turnId, durationMs: null });'],
+    '{ turnId, ended: null, error: null, durationMs: null });',
+    '{ turnId, error: null, durationMs: null });'],
   [ONCE, 'a helper recorded already ended is timed by the clock from when it was recorded',
     "    keptOf(rec).start = rec.state === 'running' ? Date.now() : null;",
     '    keptOf(rec).start = Date.now();'],
@@ -159,8 +159,8 @@ const MUTATIONS = [
     'helpers.turnStored(convoId, entry.agentId, mark, entry.subscription',
     'helpers.turnStored(convoId, entry.agentId, helpers.transcriptMark(convoId), entry.subscription'],
   [PLACE, 'a Codex turn\'s end places every batch of the lead\'s, not its own alone',
-    'mark, entry.subscription && entry.subscription.turnId));',
-    'mark));'],
+    'mark, entry.subscription && entry.subscription.turnId, status));',
+    'mark, undefined, status));'],
 ];
 
 const REPORTER = ['--test-reporter', 'spec'];

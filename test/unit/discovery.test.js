@@ -467,12 +467,17 @@ describe('rosters and system prompt', () => {
     // both runtimes as the first fix; the decided positioning goes further
     // and names neither, so no agent can claim a single one and the
     // description stays in the user's language. Runtime detail routes to
-    // Doc and the docs.
+    // Doc and the docs. A lead's line on the helpers it can start names the
+    // runtime that starts them, and is the only line of any agent's that does.
     useWorkspace({ agents: standardTeam() });
-    const prompt = srv.buildSystemPrompt(srv.discoverAgents().find(a => a.id === 'content-lead'));
-    assert.ok(!prompt.includes('powered by Claude Code'), 'single-runtime claim removed');
-    assert.ok(prompt.includes('AI team workspace'), 'the decided self-description is present');
-    assert.ok(!prompt.includes('Claude Code') && !prompt.includes('Codex'), 'no runtime named in the shared identity');
+    const agents = srv.discoverAgents();
+    const named = { 'content-lead': ["- You can start Claude Code's own helpers: general-purpose, Explore, Plan and web-fetch. Agents from the person's own Claude Code setup or from plugins can't run here."], 'lead-designer': [] };
+    for (const [id, want] of Object.entries(named)) {
+      const prompt = srv.buildSystemPrompt(agents.find(a => a.id === id));
+      assert.ok(!prompt.includes('powered by Claude Code'), 'single-runtime claim removed');
+      assert.ok(prompt.includes('AI team workspace'), 'the decided self-description is present');
+      assert.deepStrictEqual(prompt.split('\n').filter(l => l.includes('Claude Code') || l.includes('Codex')), want, `${id}: no runtime named in the shared identity`);
+    }
   });
 
   test('buildSystemPrompt: agents are told to attempt file operations, not decline on a guess', () => {
@@ -774,27 +779,30 @@ describe('rosters and system prompt', () => {
     }
   });
 
-  test('buildSystemPrompt: a lead with direct reports gets the sequential-delegation rule, same as the orchestrator', () => {
+  test('buildSystemPrompt: a lead with direct reports gets the rule for handoffs, same as the orchestrator', () => {
     // The rule was first written into the orchestrator's branch of the prompt
     // only. An agent with direct reports takes the hasDirectReports branch
     // instead, so it was never told, and it promised the user parallel work
-    // the engine cannot deliver ("I'll get Ana on the cadence question in
-    // parallel"). Both branches must carry it.
+    // the engine could not deliver ("I'll get Ana on the cadence question in
+    // parallel"). Both branches must carry it. A lead's helpers do work at the
+    // same time, so the old rule, which forbade saying so, is in neither.
     useWorkspace({ agents: standardTeam() });
     const agents = srv.discoverAgents();
     const orch = srv.buildSystemPrompt(agents.find(a => a.id === 'chief-of-staff'));
     const lead = srv.buildSystemPrompt(agents.find(a => a.id === 'content-lead'));
-    assert.ok(orch.includes('Delegation is sequential'), 'orchestrator wording unchanged');
-    assert.ok(lead.includes('Delegation is sequential'), 'lead with direct reports gets the rule');
-    assert.ok(lead.includes('Never describe delegated work as concurrent, in any wording'), 'the forbidden claim is named for leads');
+    for (const [branch, prompt] of [['orchestrator', orch], ['lead with direct reports', lead]]) {
+      assert.ok(prompt.includes('Handoffs happen one at a time; helpers work at the same time and report to you.'), `${branch} gets the rule`);
+      assert.ok(!prompt.includes('Delegation is sequential'), `${branch}: the old rule is gone`);
+      assert.ok(!prompt.includes('Never describe delegated work as concurrent'), `${branch}: and what it forbade`);
+    }
   });
 
-  test('buildSystemPrompt: both branches forbid the claim of concurrent work, in any wording, and say what to promise', () => {
+  test('buildSystemPrompt: both branches say what works at once and what does not, and what to promise', () => {
     // A list of phrases is a list of ways not to say it. An agent that may not
     // say "in parallel" can still promise "starting the research while I draft
-    // the summary", and the person believes work is running at once when the
-    // engine runs one agent at a time. So the rule forbids the claim itself,
-    // and says what to promise instead.
+    // the summary", and the person believes two teammates will talk to them at
+    // once when the engine hands over to one at a time. So the rule says what
+    // is true of a handoff and of helpers, and what to promise.
     useWorkspace({ agents: standardTeam() });
     const agents = srv.discoverAgents();
     const branches = {
@@ -802,11 +810,11 @@ describe('rosters and system prompt', () => {
       lead: { prompt: srv.buildSystemPrompt(agents.find(a => a.id === 'content-lead')), who: 'team member' },
     };
     for (const [branch, { prompt, who }] of Object.entries(branches)) {
-      const rule = prompt.split('\n').find(l => l.startsWith('- Delegation is sequential'));
-      assert.strictEqual(rule, `- Delegation is sequential: you hand off to one ${who}, they complete their work, then you can hand off to the next.`
-        + ` Never describe delegated work as concurrent, in any wording: no ${who} works while another does, and none works while you do.`
-        + ` When a request needs more than one ${who}, promise them one at a time, named in the order you will bring them in.`,
-      `${branch}: the rule states the claim and what to promise instead`);
+      const rule = prompt.split('\n').find(l => l.startsWith('- Handoffs happen one at a time'));
+      assert.strictEqual(rule, '- Handoffs happen one at a time; helpers work at the same time and report to you.'
+        + ` You hand off to one ${who}, they complete their work, then you can hand off to the next.`
+        + ` When the person should talk to more than one ${who}, promise them one at a time, named in the order you will bring them in.`,
+      `${branch}: the rule states both and what to promise`);
       for (const phrase of ['"in parallel"', '"simultaneously"', '"at the same time"']) {
         assert.ok(!prompt.includes(phrase), `${branch}: the old phrase list is gone (${phrase})`);
       }

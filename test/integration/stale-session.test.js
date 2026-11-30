@@ -1314,7 +1314,8 @@ describe('an info message that names no session', () => {
     return { msg, primary: win.convo.sessionId, stored: stored(convoId) };
   }
 
-  test('a blocked handoff leaves the orchestrator\'s session alone', async () => {
+  test('a blocked handoff leaves the orchestrator\'s session alone', async (t) => {
+    h.helpersOff(t); // with helpers on, this call is refused through its hook and no such line is sent
     const convoId = h.freshConvoId('info-blocked');
     const record = seed(convoId, { agentId: 'chief-of-staff', sessionId: 'live-orch-v', sessionIds: [{ agentId: 'chief-of-staff', sessionId: 'live-orch-v' }] });
     scenario([

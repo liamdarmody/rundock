@@ -479,6 +479,13 @@
     return { state, effects: [{ type: 'show-delegate-stopped', content: message.content }] };
   }
 
+  // Two helpers of a batch edited the same file: the server's line, told from
+  // what a lead or a helper prints as the one above is.
+  function reduceRoomOverlap(state, message) {
+    const { effects } = reduceDelegateStopped(state, message);
+    return { state, effects: effects.map((e) => ({ ...e, type: 'show-overlap' })) };
+  }
+
   function reduceSystem(state, message, ctx) {
     switch (message.subtype) {
       case 'process_started': return reduceProcessStarted(state, message);
@@ -500,6 +507,7 @@
       case 'status': return reduceStatus(state, message);
       case 'compact_boundary': return reduceCompactBoundary(state, message, ctx);
       case 'delegate_stopped': return reduceDelegateStopped(state, message);
+      case 'room_overlap': return reduceRoomOverlap(state, message);
       case 'helpers_wake': return reduceHelpersWake(state, message);
       default: return none(state);
     }

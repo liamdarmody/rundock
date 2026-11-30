@@ -242,7 +242,7 @@ describe('Proposal-First smoke plan (T1-T12)', () => {
   });
 
   // T11: Per-conversation toggle restores the fast path. Mechanic: workspace
-  // mode toggle (code) changes spawn behavior (no disallowed-tools, code env).
+  // mode toggle (code) changes spawn behavior (no file type disallowed, code env).
   test('T11: workspace-mode toggle switches the spawn path', async () => {
     client.send({ type: 'set_workspace_mode', mode: 'code' });
     await client.waitFor(m => m.type === 'workspace_mode_changed' && m.mode === 'code', { label: 'code on' });
@@ -252,7 +252,8 @@ describe('Proposal-First smoke plan (T1-T12)', () => {
     client.send({ type: 'chat', conversationId: convoId, agent: 'lead-designer', content: 't11 toggled' });
     await client.waitForEvent('system', 'done', convoId);
     const inv = h.readInvocations()[0];
-    assert.ok(!inv.argv.includes('--disallowed-tools'), 'code mode lifts file-type restrictions');
+    const at = inv.argv.indexOf('--disallowed-tools');
+    assert.strictEqual(at === -1 ? null : inv.argv[at + 1], 'SendMessage', 'code mode lifts file-type restrictions; what a lead must not send a helper stays refused');
     assert.strictEqual(inv.env.RUNDOCK_CODE_MODE, '1');
     client.send({ type: 'set_workspace_mode', mode: 'notes' });
     await client.waitFor(m => m.type === 'workspace_mode_changed' && m.mode === 'notes', { label: 'notes back' });

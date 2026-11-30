@@ -28,12 +28,14 @@ const MANIFEST = {
   "chat.js": [
     "addAgentMsg",
     "addDelegateStoppedMsg",
+    "addOverlapMsg",
     "addSystemMsg",
     "addUserMsg",
     "agentDisplayName",
     "buildActivitySummary",
     "buildDelegateStoppedNotice",
     "buildDelegationDivider",
+    "buildOverlapNotice",
     "cancelProcessing",
     // How long a card's buttons wait after it appears or moves, a setting a
     // page test changes in place.

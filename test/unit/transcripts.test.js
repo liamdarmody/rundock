@@ -90,6 +90,28 @@ describe('append/load/save transcript', () => {
   });
 });
 
+describe('the line naming a file two helpers edited', () => {
+  const { deltaSince } = require('../../lib/store/transcripts.js');
+  const LINE = "Ash and Rowan both edited Rates.md, so one may have overwritten the other's changes. Edits made by shell commands aren't checked.";
+
+  test('is stored as its own type, and no agent is told it, whether it returns or arrives', () => {
+    srv.appendTranscript('ov1', 'agent', 'research-lead', 'Earlier work of my own');
+    srv.appendTranscript('ov1', 'user', 'user', 'Draft both');
+    srv.appendTranscript('ov1', 'agent', 'content-lead', 'Both are back.');
+    srv.appendTranscript('ov1', 'system', null, LINE, 'overlap');
+    srv.appendTranscript('ov1', 'user', 'user', 'And the rates?');
+    srv.convoTranscripts.clear();
+    const kept = srv.loadTranscript('ov1');
+    assert.deepStrictEqual(kept.map((t) => [t.role, t.agent, t.text, t.type]).slice(3, 4), [['system', null, LINE, 'overlap']], 'stored');
+    for (const arriving of [false, true]) {
+      const told = deltaSince(kept, 'research-lead', undefined, [], { 'content-lead': 'Pen' }, arriving);
+      const without = deltaSince(kept.filter((t) => t.type !== 'overlap'), 'research-lead', undefined, [], { 'content-lead': 'Pen' }, arriving);
+      assert.ok(told.text && ['Draft both', 'Both are back.', 'And the rates?'].every((s) => told.text.includes(s)), `the turns around it are told, arriving=${arriving}`);
+      assert.ok(!told.text.includes('edited Rates.md'), `and the line is not, arriving=${arriving}: ${told.text}`);
+      assert.deepStrictEqual(told, without, 'nothing of it is counted either');
+    }
+  });
+});
 
 // ---------------------------------------------------------------------------
 // ONE WAY TO DROP A TOOL SUMMARY.

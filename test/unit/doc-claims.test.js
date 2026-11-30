@@ -243,7 +243,8 @@ describe('ARCHITECTURE.md: what happens to a call when the permission hook fails
     const dir = useWorkspace({ claudeMd: '# x' });
     srv.scaffoldWorkspace(dir, { platform: 'darwin' });
     const settings = JSON.parse(fs.readFileSync(path.join(dir, '.claude', 'settings.local.json'), 'utf-8'));
-    assert.strictEqual(settings.hooks.PreToolUse.length, 4);
+    assert.deepStrictEqual(settings.hooks.PreToolUse.map((e) => e.matcher),
+      ['Bash', 'Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep', 'PowerShell', 'mcp__.*', 'Agent']);
     for (const e of settings.hooks.PreToolUse) assert.strictEqual(e.hooks[0].onFailure, quoted[1], `${e.matcher} carries it`);
     for (const event of ['PostToolUse', 'PostToolUseFailure']) {
       for (const e of settings.hooks[event]) assert.ok(!('onFailure' in e.hooks[0]), `${event} does not`);
@@ -1789,7 +1790,11 @@ describe('ARCHITECTURE.md: a write to a stopped process is logged, left to its c
 
   test('and each logs a failed write in one line, naming the process and the error, with no log of its own', { timeout: 30000 }, async () => {
     // Neither start path is given a log here, which is how each runs when
-    // nothing asks for its lines: the line still comes, on stderr.
+    // nothing asks for its lines: the line still comes, on stderr. Helpers are
+    // off, since with them on spawnClaude makes a write of its own first.
+    const helpers = require('../../lib/delegation/helpers.js');
+    const shipped = helpers.HELPERS_ENABLED;
+    helpers.HELPERS_ENABLED = false;
     const claude = require('../../lib/runtime/claude.js');
     const { createCodexAppServer } = require('../../codex-appserver.js');
     const epipe = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE', errno: -32, syscall: 'write' });
@@ -1829,6 +1834,7 @@ describe('ARCHITECTURE.md: a write to a stopped process is logged, left to its c
       }
     } finally {
       console.error = realError;
+      helpers.HELPERS_ENABLED = shipped;
     }
   });
 });

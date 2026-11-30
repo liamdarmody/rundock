@@ -129,7 +129,7 @@ describe('the PostToolUse hook is registered only where Rundock owns the setting
     const post = (s.hooks.PostToolUse || []).filter(permissionHook);
     assert.strictEqual(post.length, 1);
     assert.strictEqual(post[0].matcher, 'Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|mcp__.*');
-    assert.deepStrictEqual(s.hooks.PreToolUse.map((e) => e.matcher), ['Bash', 'Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep', 'PowerShell', 'mcp__.*']);
+    assert.deepStrictEqual(s.hooks.PreToolUse.map((e) => e.matcher), ['Bash', 'Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep', 'PowerShell', 'mcp__.*', 'Agent']);
     assert.strictEqual(post[0].hooks[0].command, s.hooks.PreToolUse[0].hooks[0].command, 'the same script');
   });
 

@@ -655,6 +655,58 @@ describe('a batch of helpers kept in the transcript, in history', () => {
       'Wren started Rowan and a helper. Both stopped.');
   });
 
+  // The lines a person was told, kept after the record of the batch they are
+  // about, as the server words them.
+  function lineText(name, args) {
+    const stopped = require('../../lib/delegation/stopped-line.js');
+    assert.strictEqual(typeof stopped[name], 'function', `stopped-line.js exports ${name}`);
+    return stopped[name](args);
+  }
+  // The batch reopened with these rows and then this entry, as the order of
+  // what the history sends for them, with the fold its record draws.
+  async function reopened(convoId, rows, entry) {
+    const words = require('../../public/room-words.js');
+    const sessionIds = writeBatch(convoId, `sess-${convoId}`, { ...record, rows });
+    const file = path.join(h.workspaceDir, '.rundock', 'transcripts', `${convoId}.json`);
+    const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+    kept.splice(3, 0, { role: 'system', agent: null, timestamp: iso(3), ...entry });
+    fs.writeFileSync(file, JSON.stringify(kept, null, 2));
+    const res = await withHelpers(true, () => getHistory({ conversationId: convoId, sessionIds }));
+    return res.messages.map((m) => (m.type === 'helpers'
+      ? words.outcome(m.helpers.rows.map((r) => ({ name: null, finished: r.state === 'completed' })))
+      : m.role === 'system' ? { type: m.type, content: m.content } : m.content));
+  }
+
+  test('a failure line after reopen', async () => {
+    const text = lineText('helperStoppedLineText', { name: 'Search helper', runtime: 'claude', error: 'out of memory' });
+    const order = await reopened('sh-line-failed', [ROWS[0], { ...ROWS[1], state: 'failed' }], { type: 'delegation', text });
+    assert.deepStrictEqual(order, ['Look into the notes.', 'Starting two.', '1 finished, 1 stopped.', { type: 'delegation', content: text }, 'And the budget?', 'Budget next.']);
+  });
+
+  test('a lead\'s end line after reopen', async () => {
+    const text = lineText('leadEndedLineText', { names: ['Rowan', 'Search helper'], lead: 'Wren', reason: 'exit code 1' });
+    const order = await reopened('sh-line-lead', [{ ...ROWS[0], state: 'killed' }, ROWS[1]], { type: 'delegation', text });
+    assert.deepStrictEqual(order, ['Look into the notes.', 'Starting two.', 'Both stopped.', { type: 'delegation', content: text }, 'And the budget?', 'Budget next.']);
+  });
+
+  const OVERLAP = "Rowan and Search helper both edited Rates.md, so one may have overwritten the other's changes. Edits made by shell commands aren't checked.";
+  test('an overlap line after reopen', async () => {
+    const order = await reopened('sh-line-overlap', ROWS, { type: 'overlap', text: OVERLAP });
+    assert.deepStrictEqual(order, ['Look into the notes.', 'Starting two.', '1 finished, 1 stopped.', { type: 'overlap', content: OVERLAP }, 'And the budget?', 'Budget next.']);
+  });
+
+  test('an overlap line is sent whole, as no agent\'s, and with helpers off isn\'t sent', async () => {
+    const line = { role: 'system', agent: null, type: 'overlap', text: OVERLAP, timestamp: iso(2) };
+    for (const on of [true, false]) {
+      const convoId = `sh-overlap-${on}`;
+      const sessionIds = writeBatch(convoId, `sess-${convoId}`, line);
+      const res = await withHelpers(on, () => getHistory({ conversationId: convoId, sessionIds }));
+      const sentLine = { role: 'system', content: OVERLAP, agentId: null, type: 'overlap', timestamp: iso(2) };
+      assert.deepStrictEqual(res.messages.filter((m) => String(m.content).includes('edited Rates.md')), on ? [sentLine] : [], `helpers ${on ? 'on' : 'off'}`);
+      assert.deepStrictEqual(res.messages.filter((m) => m.role !== 'system').map((m) => m.content), ['Look into the notes.', 'Starting two.', 'And the budget?', 'Budget next.'], 'with the conversation around it');
+    }
+  });
+
   // By design this passes before records existed too: Rundock has always
   // hidden a task notification. Its sibling above, "with helpers on, a record
   // is sent in its place with its own fields only, after the lead's message

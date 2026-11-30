@@ -38,6 +38,15 @@
 .send-btn.cancel.stop-all, .send-btn.cancel.stop-all:hover { width: auto; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: none; font-size: var(--caption); white-space: nowrap; color: var(--text-2-strong); }
 .send-btn.stop-all > svg { display: none; }
 .permission-origin > .room-bolt { width: 14px; height: 14px; }
+/* The lines about helpers, in the stopped notice (views/chat.css): an error or
+   a path has no spaces to break at, and a lead's end is the title alone. */
+.stopped-title, .stopped-reason { overflow-wrap: anywhere; }
+.stopped-reason:empty { display: none; }
+/* A file two helpers edited: a caution, so the repeat hint's edge. */
+.msg-stopped.msg-overlap { border-color: color-mix(in srgb, var(--attention) 40%, transparent); }
+.msg-stopped.msg-overlap > svg { color: var(--attention-text); }
+.overlap-text { color: var(--text-1); overflow-wrap: anywhere; }
+.overlap-more { grid-column: 2; color: var(--text-2-strong); line-height: 1.55; }
 /* The Allow card: a line per teammate, then the rate line, in the card's text column. */
 .allow-helpers { display: flex; flex-direction: column; gap: 6px; padding-left: var(--permission-text-column); min-width: 0; }
 .allow-helper { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--caption); }

@@ -1,7 +1,8 @@
 'use strict';
 // HELPERS OFF: EVERYTHING AS IT WAS.
 //
-// Helpers sit behind one module attribute that ships off. While it is off, a
+// Helpers sit behind one module attribute, turned off here before the server
+// starts and put back once these tests have run. While it is off, a
 // lead's Agent calls never reach Rundock's permission hook, one teammate call
 // hands over, two hand over to the first and name the second back as not run,
 // and the fields a helper's hook request carries change nothing. Most tests
@@ -16,7 +17,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('../helpers/harness.js');
-const { agentFile } = require('../helpers/workspace.js');
+const { agentFile, makeWorkspace } = require('../helpers/workspace.js');
 const { MARKERS } = require('../fixtures/stream-json.js');
 const { ask, bash } = require('../helpers/permission-route.js');
 
@@ -28,7 +29,12 @@ function helpers() {
 const scaffold = () => require('../../lib/workspace/scaffold.js').scaffoldWorkspace(h.workspaceDir);
 
 let client;
+let shipped;
 before(async () => {
+  if (fs.existsSync(HELPERS)) {
+    shipped = helpers().HELPERS_ENABLED;
+    helpers().HELPERS_ENABLED = false;
+  }
   await h.boot({
     agents: {
       wren: agentFile({ name: 'wren', displayName: 'Wren', role: 'Lead', order: 1 }),
@@ -46,7 +52,6 @@ afterEach(() => {
   opened.clear();
 });
 after(async () => {
-  if (fs.existsSync(HELPERS)) require(HELPERS).HELPERS_ENABLED = false;
   for (const m of client.messages.filter((x) => x.type === 'control_request')) {
     client.send({ type: 'permission_response', requestId: m.request_id, conversationId: m._conversationId || '', allow: false, card: true });
   }
@@ -55,6 +60,7 @@ after(async () => {
     try { process.kill(pid, 'SIGKILL'); } catch (e) { /* already ended */ }
   }
   await h.shutdown();
+  if (fs.existsSync(HELPERS)) helpers().HELPERS_ENABLED = shipped;
 });
 
 function open(prefix) {
@@ -1039,5 +1045,98 @@ test('with helpers off, cancel with or without all interrupts Fern\'s turn and n
     assert.deepStrictEqual(appServerCalls('turn/interrupt').map((i) => i.params.threadId), [thread], 'Fern\'s thread alone');
     assert.deepStrictEqual(helpersChanged(convo), [], 'no helpers_changed was sent');
     fs.writeFileSync(gate, 'go');
+  }
+});
+
+// THE LINES FOR THE PERSON AND THE PROMPT, WITH HELPERS OFF: no line for a
+// helper that failed, a lead that ended with helpers running or a file two
+// helpers wrote, on either runtime, and each agent's prompt as it was.
+const isLine = (m) => m.type === 'system' && (m.subtype === 'delegate_stopped' || m.subtype === 'room_overlap');
+async function noLines(convo, since, reply) {
+  await h.delay(500);
+  const stored = h.internal.loadTranscript(convo) || [];
+  assert.deepStrictEqual(stored.map((t) => [t.role, t.type || null]), [['user', null], ['agent', null]], 'the person\'s words and the reply');
+  assert.ok(stored[1].text.includes(reply), 'in its own words');
+  assert.deepStrictEqual(client.messages.slice(since).filter((m) => m._conversationId === convo && isLine(m)), [], 'no line reached the page');
+  assert.ok(!(await historyOf(convo)).some((m) => m.role === 'system'), 'nor the history');
+}
+
+// By design this passes before the lines existed too. Its sibling in
+// helpers-lines.test.js, "a lead that ends has its own line, then its batch's
+// overlap", has the same two writes and the same end with helpers on, and
+// fails there.
+test('with helpers off, a helper that fails, a lead that ends with one running and a file both wrote leave no line', async () => {
+  const convo = open('off-lines');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const wrote = (c) => ({ raw: fx.helperToolUse(c.id, 'Write', { file_path: path.join(h.workspaceDir, 'Rates.md'), content: 'x' }) });
+  h.writeScenario([{ match: { agent: 'wren', promptIncludes: 'off lines turn' }, exitAfterTurn: 1, turn: [
+    { text: 'Two at once.' },
+    ...calls.map((c) => ({ agentTool: c.input, id: c.id })),
+    ...calls.map((c) => ({ raw: fx.taskStarted({ taskId: `task_${c.id}`, toolUseId: c.id, subagentType: c.input.subagent_type }) })),
+    ...calls.map(wrote),
+    { raw: fx.taskNotification({ taskId: `task_${calls[0].id}`, toolUseId: calls[0].id, status: 'failed', error: 'gave up' }) },
+  ] }]);
+  const since = say(convo, 'off lines turn');
+  assert.ok(await h.waitUntil(() => client.messages.slice(since).some((m) => m._conversationId === convo && m.type === 'result'), { timeout: 15000 }), 'Wren answered');
+  assert.ok(await h.waitUntil(() => !h.internal.chatProcesses.has(convo), { timeout: 15000 }), 'and her process ended');
+  await noLines(convo, since, 'Two at once.');
+});
+
+// By design this passes before the lines existed too. Its siblings in
+// codex-helpers.test.js, "a Codex lead's turn that ends completed names the
+// helpers it ended, in one line after the batch's record" and "two Codex
+// helpers that changed the same file are named once, after Fern's reply and
+// the batch's record", have the same helpers on, and fail there.
+test('with helpers off, a Codex helper that fails, a turn that ends with one running and a file both changed leave no line', async () => {
+  const convo = open('off-codex-lines');
+  const gate = hold('codex-lines');
+  const items = [{ type: 'fileChange', paths: ['Deck.md'] }];
+  h.writeCodexScenario([{ match: { promptIncludes: 'off codex lines' }, text: 'Fern ended first.', helpers: [
+    { nickname: 'rates', items, status: 'failed', error: 'gave up' }, { nickname: 'deck', items, untilFile: gate },
+  ] }]);
+  const since = sayFern(convo, 'off codex lines');
+  await turnDone(convo, since);
+  fs.writeFileSync(gate, 'go');
+  await noLines(convo, since, 'Fern ended first.');
+});
+
+// Each line of each prompt, as it was before the prompt said anything of
+// helpers: the orchestrator's, a lead's, a Codex lead's and an agent's with no
+// team. A line changed on purpose is changed in the fixture with it.
+//
+// By design this passes before the prompt rules existed too. Its sibling in
+// room-prompt.test.js, "the switch is read when a prompt is built: on, off and
+// on again, each lead's prompt follows it", builds the same team's and fails
+// there.
+test('with helpers off, each agent\'s prompt is as it was, line by line', () => {
+  const config = require('../../lib/config.js');
+  const prompt = require('../../lib/agents/prompt.js');
+  const { discoverAgents, invalidateAgentCache } = require('../../lib/agents/discovery.js');
+  const { scratchDir } = require('../../lib/runtime/claude.js');
+  const { lines, prompts } = require('../fixtures/prompts-helpers-off.json');
+  const home = config.getWorkspace();
+  const deps = prompt.wirePromptDeps({ discoverSkills: () => [], detectCodexCached: () => ({ installed: false, authenticated: false }) });
+  try {
+    config.setWorkspace(makeWorkspace({ seenBefore: false, agents: {
+      cos: agentFile({ name: 'cos', displayName: 'Cos', type: 'orchestrator', role: 'Router', order: 0 }),
+      ash: agentFile({ name: 'ash', displayName: 'Ash', role: 'Writing', order: 1, reportsTo: 'cos' }),
+      sky: agentFile({ name: 'sky', displayName: 'Sky', role: 'Editing', order: 2, reportsTo: 'ash' }),
+      wren: agentFile({ name: 'wren', displayName: 'Wren', role: 'Lead', order: 3, reportsTo: 'cos' }),
+      'example-research-lead': agentFile({ name: 'example-research-lead', displayName: 'Rowan', role: 'Research', order: 4, reportsTo: 'wren' }),
+      fern: agentFile({ name: 'fern', displayName: 'Fern', role: 'Lead', order: 5, reportsTo: 'cos', runtime: 'codex' }),
+      reed: agentFile({ name: 'reed', displayName: 'Reed', role: 'Numbers', order: 6, reportsTo: 'fern' }),
+    } }));
+    invalidateAgentCache();
+    assert.deepStrictEqual(Object.keys(prompts), ['Cos', 'Wren', 'Fern', 'Rowan']);
+    for (const [name, want] of Object.entries(prompts)) {
+      const built = prompt.buildSystemPrompt(discoverAgents().find((a) => a.displayName === name))
+        .split(scratchDir() + path.sep).join('<scratch>')
+        .split(Intl.DateTimeFormat().resolvedOptions().timeZone).join('<timezone>');
+      assert.deepStrictEqual(built.split('\n'), want.map((i) => lines[i]), name);
+    }
+  } finally {
+    prompt.wirePromptDeps(deps);
+    config.setWorkspace(home);
+    invalidateAgentCache();
   }
 });

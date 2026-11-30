@@ -240,7 +240,8 @@ describe('a delegation blocked as off-roster does not draw the turn twice', () =
   // is covered where it can be, on the reducer and the document, in
   // test/unit/live-handoff-render.test.js. Saying so here is better than a test
   // that looks like it covers it and does not.
-  test('words the agent already streamed are not sent again', async () => {
+  test('words the agent already streamed are not sent again', async (t) => {
+    h.helpersOff(t); // with helpers on, this call is refused through its hook and the turn ends with its own result
     const convoId = h.freshConvoId('off-roster');
     h.writeScenario([
       { match: { agent: 'chief-of-staff', promptIncludes: 'off roster please' },

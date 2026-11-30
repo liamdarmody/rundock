@@ -1221,12 +1221,13 @@ async function handled() {
   await client.waitFor((m) => m.type === 'conversations', { since, timeout: 10000, label: 'the conversation list' });
 }
 // Fern starts these helpers, each in a turn of its own the client knows, and
-// her own turn stays open until `lead` is released.
-async function fernHolds(convo, tag, specs, { more = [], config, rule = {} } = {}) {
+// her own turn stays open until `lead` is released. The person's message
+// begins it, unless `begin` does.
+async function fernHolds(convo, tag, specs, { more = [], config, rule = {}, begin = () => say(convo, `${tag} please`) } = {}) {
   const lead = hold(`${tag}-lead`);
   h.clearInvocations();
   h.writeCodexScenario([{ match: { promptIncludes: tag }, text: 'Fern is done.', untilFile: lead, ...rule, helpers: specs }, ...more], config);
-  const since = say(convo, `${tag} please`);
+  const since = await begin();
   const { msg } = await rowsWhere(convo, since, (rows) => specs.every((s) => stateOf(rows, s.nickname) === 'running'), 'every helper, running');
   const ids = Object.fromEntries(specs.map((s) => [s.nickname, rowNamed(msg, s.nickname).toolUseId]));
   const server = await glue().getCodexAppServer();
@@ -1497,6 +1498,100 @@ test('reply stop falls back to Stop all: a Codex lead', async () => {
   assert.ok(changes(convo, since).every((m) => !('replyStop' in m)));
 });
 
+// A HELPER THAT FAILS gets one line in the conversation, naming it as its row
+// does and the error Codex reported, once Fern's reply is stored. Read in the
+// stored transcript and among what the page was sent.
+const codexFailed = (name, error) => `${name} stopped before finishing\nCodex reported an error for ${name}${error ? `: ${error}` : ''}. Anything ${name} changed before stopping is still in your workspace.`;
+const sentLines = (convo, since) => client.messages.slice(since).filter((m) => m._conversationId === convo && m.type === 'system' && (m.subtype === 'delegate_stopped' || m.subtype === 'room_overlap'));
+const storedLines = (convo) => (h.internal.loadTranscript(convo) || []).filter((t) => t.type === 'delegation' || t.type === 'overlap').map((t) => t.text);
+// Every line of the conversation, as sent and as stored, once there are as
+// many as `want` and Fern's turn is over.
+async function linesAre(convo, since, want, label) {
+  await h.waitUntil(() => sentLines(convo, since).length >= want.length, { timeout: 10000 });
+  await handled();
+  assert.deepStrictEqual(sentLines(convo, since).map((m) => m.content), want, label);
+  assert.deepStrictEqual(storedLines(convo), want, 'each is stored as it was sent');
+}
+const storedOrder = (convo) => (h.internal.loadTranscript(convo) || []).map((t) => (t.type === 'helpers' ? 'record' : t.type ? `${t.type}:${t.text.split('\n')[0]}` : `${t.role}:${t.text}`));
+
+test('a Codex helper that fails gets one line after Fern\'s reply, with its turn\'s error', async () => {
+  const convo = open('cxline');
+  const gate = hold('cxline');
+  const { since, lead } = await fernHolds(convo, 'LINE-ONE', [{ nickname: 'rates', untilFile: gate, status: 'failed', error: 'rate\n  limited', errors: ['slow down'] }, { nickname: 'deck', untilFile: gate }]);
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'failed' && stateOf(rows, 'deck') === 'completed', 'one failed and one completed');
+  await handled();
+  assert.deepStrictEqual([sentLines(convo, since), storedLines(convo)], [[], []], 'nothing yet: Fern\'s turn is open');
+  release(lead);
+  await turnDone(convo, since);
+  await linesAre(convo, since, [codexFailed('rates', 'rate limited')], 'one line, for the one that failed');
+  const [line] = sentLines(convo, since);
+  assert.deepStrictEqual(Object.keys(line).sort(), ['_conversationId', 'content', 'subtype', 'type'], 'with no process id');
+  assert.deepStrictEqual(storedOrder(convo), ['user:LINE-ONE please', 'agent:Fern is done.', 'record', 'delegation:rates stopped before finishing']);
+  const page = client.messages.slice(since).filter((m) => m._conversationId === convo && (m.type === 'result' || m === line)).map((m) => m.type);
+  assert.deepStrictEqual(page, ['result', 'system'], 'the page sees it after her reply');
+});
+
+for (const [what, spec, error] of [
+  ['its thread\'s last error notification when its turn has none', { error: null, errors: ['slow down', 'the stream broke'] }, 'the stream broke'],
+  ['no error', { error: null }, ''],
+]) {
+  test(`a Codex helper's failure line says ${what}`, async () => {
+    const convo = open('cxlineerr');
+    const gate = hold(`cxlineerr-${error.length}`);
+    const { since, lead } = await fernHolds(convo, `LINEERR-${error.length}X`, [{ nickname: 'rates', untilFile: gate, status: 'failed', ...spec }]);
+    release(gate);
+    await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'failed', 'the rates row, failed');
+    release(lead);
+    await turnDone(convo, since);
+    await linesAre(convo, since, [codexFailed('rates', error)], 'one line');
+  });
+}
+
+test('a Codex helper with no nickname is named by its short name in its failure line', async () => {
+  const convo = open('cxlineshort');
+  h.writeCodexScenario([{ match: { promptIncludes: 'LINESHORT-ONE' }, text: 'Fern is done.', awaitHelpers: true, helpers: [{ nickname: null, agentPath: 'root/team/pipeline', status: 'failed', error: 'lost it' }] }]);
+  const since = say(convo, 'LINESHORT-ONE please');
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'pipeline') === 'failed', 'the pipeline row, failed');
+  await turnDone(convo, since);
+  await linesAre(convo, since, [codexFailed('pipeline', 'lost it')], 'one line');
+});
+
+test('a Codex helper\'s next failure is said too, and its first is not said again', async () => {
+  const convo = open('cxlineagain');
+  const gate = hold('cxlineagain');
+  const more = hold('cxlineagain-more');
+  const { since, lead } = await fernHolds(convo, 'LINEAGAIN-ONE', [{ nickname: 'rates', untilFile: gate, status: 'failed', error: 'first', again: { untilFile: more, status: 'failed', error: 'second' } }]);
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'failed', 'the first failure');
+  const at = client.messages.length;
+  release(more);
+  await rowsWhere(convo, at, (rows) => stateOf(rows, 'rates') === 'failed', 'the second');
+  assert.ok(changes(convo, at).some((m) => stateOf(m.helpers, 'rates') === 'running'), 'it ran again in between');
+  release(lead);
+  await turnDone(convo, since);
+  await linesAre(convo, since, [codexFailed('rates', 'first'), codexFailed('rates', 'second')], 'one for each time it failed');
+});
+
+test('a Codex helper that is done, that the person stopped or that the cap stopped gets no line, beside one that failed', async () => {
+  const convo = open('cxlinenone');
+  const gate = hold('cxlinenone');
+  const FIVE_OF = [{ nickname: 'rates', untilFile: gate, status: 'failed', error: 'gave up' }, { nickname: 'pipeline', holdForInterrupt: true }, ...['deck', 'hooks', 'calendar'].map((nickname) => ({ nickname, untilFile: gate }))];
+  const lead = hold('cxlinenone-lead');
+  h.clearInvocations();
+  h.writeCodexScenario([{ match: { promptIncludes: 'LINENONE-ONE' }, text: 'Fern is done.', untilFile: lead, helpers: [...FIVE_OF, { nickname: 'inbox', holdForInterrupt: true }] }]);
+  const since = say(convo, 'LINENONE-ONE please');
+  await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'inbox' && r.capped), 'the inbox, stopped by the cap');
+  const row = listedLast(convo, since, 'pipeline');
+  stopRow(convo, row.toolUseId);
+  await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'pipeline' && r.stoppedBy === 'person'), 'the pipeline, stopped by the person');
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'failed' && ['deck', 'hooks', 'calendar'].every((n) => stateOf(rows, n) === 'completed'), 'the rest ended');
+  release(lead);
+  await turnDone(convo, since);
+  await linesAre(convo, since, [codexFailed('rates', 'gave up')], 'one line, for the one that failed');
+});
+
 // FERN'S TURN ENDS WITH HELPERS RUNNING, however it ends: each is interrupted
 // and ends with it, so none is left counted.
 const rowsOf = (convo, since, names) => { const all = changes(convo, since); return names.map((n) => { const r = all.length ? rowNamed(all[all.length - 1], n) : undefined; return r && [r.state, r.stoppedBy]; }); };
@@ -1525,6 +1620,164 @@ for (const [how, rule, finish] of ENDINGS) {
     assert.deepStrictEqual(rowsOf(convo, since, ['rates', 'deck']), [['killed', undefined], ['killed', undefined]], 'and nothing changes after');
   });
 }
+
+// The one line for helpers that ended with Fern's turn, named in the rows'
+// order, with how it ended.
+const fernEnded = (names, how) => `${names} stopped before finishing, because Fern's ${how}. Anything ${names.includes(' and ') ? 'they' : names} changed before stopping is still in your workspace.`;
+for (const [how, rule, finish, because] of [
+  ['completed', {}, async ({ lead }) => release(lead), 'turn ended'],
+  ['interrupted', {}, async ({ server }) => { await server.interruptTurn(fernThread()); }, 'session ended (stopped by the system)'],
+  ['failed', { error: { message: 'the turn failed', codexErrorInfo: 'other' } }, async ({ lead }) => release(lead), 'session ended (Codex reported an error)'],
+]) {
+  test(`a Codex lead's turn that ends ${how} names the helpers it ended, in one line after the batch's record`, async () => {
+    const convo = open('cxendline');
+    const gate = hold(`cxendline-${how}`);
+    const { since, lead, server } = await fernHolds(convo, `ENDLINE-${how}`, ['rates', 'deck', 'pipeline'].map((nickname) => ({ nickname, untilFile: gate, ...(nickname === 'pipeline' ? { holdForInterrupt: true } : {}) })), { rule });
+    stopRow(convo, rowNamed(changes(convo, since).pop(), 'pipeline').toolUseId);
+    await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'pipeline' && r.stoppedBy === 'person'), 'the pipeline, stopped by the person and never named');
+    await finish({ lead, server });
+    await turnDone(convo, since);
+    await linesAre(convo, since, [fernEnded('rates and deck', because)], 'one line');
+    assert.deepStrictEqual(Object.keys(sentLines(convo, since)[0]).sort(), ['_conversationId', 'content', 'subtype', 'type'], 'with no process id');
+    assert.deepStrictEqual(storedOrder(convo).slice(1), [...(how === 'completed' ? ['agent:Fern is done.'] : storedOrder(convo).slice(1).filter((t) => t.startsWith('agent:'))), 'record', `delegation:${fernEnded('rates and deck', because)}`]);
+  });
+}
+
+// The same where a handoff brought Fern in: Ash hands her the task, so her
+// turn is a delegate's, whose end a handler of its own reads. One that fails
+// has a line of its own too, as any delegate's does.
+for (const [how, rule, because] of [
+  ['completed', {}, 'turn ended'],
+  ['failed', { error: { message: 'the turn failed', codexErrorInfo: 'other' } }, 'session ended (Codex reported an error)'],
+]) {
+  test(`a Codex lead brought in by a handoff whose turn ends ${how} names the helpers it ended, in one line after the batch's record`, async () => {
+    const convo = open('cxhandline');
+    const gate = hold(`cxhandline-${how}`);
+    const tag = `HANDLINE-${how}`;
+    const { since, lead } = await fernHolds(convo, tag, ['rates', 'deck'].map((nickname) => ({ nickname, untilFile: gate })), {
+      rule,
+      begin: async () => {
+        h.writeScenario([{ match: { agent: 'ash', promptIncludes: 'hand this on' }, turn: [{ text: 'Handing this to Fern.' }] }]);
+        await turnDone(convo, sayAs('ash', convo, 'hand this on'));
+        const at = client.messages.length;
+        client.send({ type: 'delegate', conversationId: convo, targetAgent: 'fern', context: `${tag} brief` });
+        return at;
+      },
+    });
+    const entry = h.internal.chatProcesses.get(convo);
+    assert.deepStrictEqual([entry.agentId, entry.delegation.originalAgentId], ['fern', 'ash'], 'a handoff brought her in');
+    release(lead);
+    await turnDone(convo, since);
+    assert.ok(await h.waitUntil(() => recordsIn(convo).length === 1, { timeout: 5000 }), 'the batch is kept as her turn ends');
+    await handled();
+    const line = fernEnded('rates and deck', because);
+    const titles = [...(how === 'failed' ? ['Fern stopped before finishing'] : []), line];
+    assert.deepStrictEqual(sentLines(convo, since).map((m) => m.content.split('\n')[0]), titles, 'one line names them');
+    assert.deepStrictEqual(storedLines(convo).map((text) => text.split('\n')[0]), titles, 'each is stored as it was sent');
+    assert.deepStrictEqual(sentLines(convo, since).pop(), { type: 'system', subtype: 'delegate_stopped', _conversationId: convo, content: line }, 'with no process id');
+    assert.deepStrictEqual(storedOrder(convo).slice(-3), [how === 'completed' ? 'agent:Fern is done.' : 'delegation:Fern stopped before finishing', 'record', `delegation:${line}`]);
+    const page = client.messages.slice(since).filter((m) => m._conversationId === convo && ((m.type === 'result' && m._agent === 'fern') || m.content === line)).map((m) => m.type);
+    assert.deepStrictEqual(page, how === 'completed' ? ['result', 'system'] : ['system'], 'the page sees it after her reply');
+  });
+}
+
+test('the turn end line once', async () => {
+  const convo = open('cxendonce');
+  const gate = hold('cxendonce');
+  const { since, lead, server } = await fernHolds(convo, 'ENDONCE-ONE', [{ nickname: 'rates', untilFile: gate }]);
+  const thread = fernThread();
+  const turnId = h.internal.chatProcesses.get(convo).subscription.turnId;
+  release(lead);
+  await turnDone(convo, since);
+  await linesAre(convo, since, [fernEnded('rates', 'turn ended')], 'one line');
+  server._onNotification('turn/completed', { threadId: thread, turn: { id: turnId, status: 'completed' } });
+  server._onNotification('turn/completed', { threadId: thread, turn: { id: turnId, status: 'failed', error: { message: 'late' } } });
+  release(gate);
+  await h.delay(200);
+  await linesAre(convo, since, [fernEnded('rates', 'turn ended')], 'and nothing more at a second end');
+});
+
+test('app-server close names them once', async () => {
+  const convo = open('cxcloseline');
+  const gate = hold('cxcloseline');
+  h.writeCodexScenario([{
+    match: { promptIncludes: 'CLOSELINE-ONE' }, deltas: ['about to go'], crashMidTurn: true,
+    helpers: [{ nickname: 'rates', untilFile: gate }, { nickname: 'deck', untilFile: gate }],
+  }]);
+  const since = say(convo, 'CLOSELINE-ONE please');
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'failed' && stateOf(rows, 'deck') === 'failed', 'both rows ended with the process');
+  await turnDone(convo, since);
+  await linesAre(convo, since, [fernEnded('rates and deck', 'session ended (Codex reported an error)')], 'one line and none of their own');
+});
+
+test('a Codex lead that Stop all ends gets no line, beside a helper that failed first', async () => {
+  const convo = open('cxstopallline');
+  const gate = hold('cxstopallline');
+  const never = hold('cxstopallline-never');
+  const { since } = await fernHolds(convo, 'STOPALLLINE-ONE', [{ nickname: 'rates', untilFile: gate, status: 'failed', error: 'gave up' }, { nickname: 'deck', untilFile: never }]);
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'failed', 'rates failed');
+  client.send({ type: 'cancel', conversationId: convo, all: true });
+  await rowsWhere(convo, since, (rows) => rows.some((r) => r.agent === 'deck' && r.stoppedBy === 'person'), 'deck is the person\'s');
+  await turnDone(convo, since);
+  await linesAre(convo, since, [codexFailed('rates', 'gave up')], 'the failure\'s line alone');
+});
+
+test('a helper given more work after Fern\'s turn ended it is said on its own when it fails', async () => {
+  const convo = open('cxendagain');
+  const more = hold('cxendagain-more');
+  const gate = hold('cxendagain');
+  const nextLead = hold('cxendagain-lead');
+  const { since, lead } = await fernHolds(convo, 'ENDAGAIN-ONE', [{ nickname: 'rates', holdForInterrupt: true, again: { untilFile: more, status: 'failed', error: 'gave up' } }, { nickname: 'deck', untilFile: gate }],
+    { more: [{ match: { promptIncludes: 'ENDAGAIN-TWO' }, text: 'Fern again.', untilFile: nextLead }] });
+  release(lead);
+  await turnDone(convo, since);
+  const first = fernEnded('rates and deck', 'turn ended');
+  await linesAre(convo, since, [first], 'both ended with her turn');
+  const at = client.messages.length;
+  client.send({ type: 'chat', conversationId: convo, agent: 'fern', content: 'ENDAGAIN-TWO please', sessionId: fernThread() });
+  assert.ok(await h.waitUntil(() => (h.internal.chatProcesses.get(convo) || {})._turnThreadId === fernThread() && appServer('turn/start').length === 2, { timeout: 15000 }), 'her next turn runs');
+  release(more);
+  await rowsWhere(convo, at, (rows) => stateOf(rows, 'rates') === 'failed', 'rates ran again and failed');
+  release(nextLead);
+  await turnDone(convo, at);
+  await linesAre(convo, since, [first, codexFailed('rates', 'gave up')], 'and its own line follows');
+});
+
+// TWO HELPERS THAT CHANGED THE SAME FILE, by the paths of their file changes.
+test('two Codex helpers that changed the same file are named once, after Fern\'s reply and the batch\'s record', async () => {
+  const convo = open('cxoverlap');
+  const gate = hold('cxoverlap');
+  const { since, lead } = await fernHolds(convo, 'OVERLAP-ONE', [
+    { nickname: 'rates', untilFile: gate, items: [{ type: 'fileChange', paths: [path.join(h.workspaceDir, 'docs', 'Rates.md'), 'Deck.md'] }] },
+    { nickname: 'deck', untilFile: gate, items: [{ type: 'fileChange', paths: ['docs/Rates.md'] }, { type: 'fileChange', paths: ['Other.md'] }] },
+  ]);
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'completed' && stateOf(rows, 'deck') === 'completed', 'both finished');
+  await handled();
+  assert.deepStrictEqual(sentLines(convo, since), [], 'nothing yet: Fern\'s turn is open');
+  release(lead);
+  await turnDone(convo, since);
+  const want = "rates and deck both edited docs/Rates.md, so one may have overwritten the other's changes. Edits made by shell commands aren't checked.";
+  await linesAre(convo, since, [want], 'one line');
+  assert.deepStrictEqual(sentLines(convo, since)[0], { type: 'system', subtype: 'room_overlap', _conversationId: convo, content: want });
+  assert.deepStrictEqual(storedOrder(convo).slice(1), ['agent:Fern is done.', 'record', `overlap:${want}`]);
+});
+
+test('a Codex batch Stop all ended has no overlap line, beside a helper that failed first', async () => {
+  const convo = open('cxoverlapall');
+  const gate = hold('cxoverlapall');
+  const never = hold('cxoverlapall-never');
+  const items = [{ type: 'fileChange', paths: ['Deck.md'] }];
+  const { since } = await fernHolds(convo, 'OVERLAPALL-ONE', [{ nickname: 'rates', untilFile: gate, items, status: 'failed', error: 'gave up' }, { nickname: 'deck', items: [...items, { type: 'commandExecution', command: 'sleep' }], untilFile: gate, holdForInterrupt: true }, { nickname: 'pipeline', untilFile: never }]);
+  release(gate);
+  await rowsWhere(convo, since, (rows) => stateOf(rows, 'rates') === 'failed' && (rows.find((r) => r.agent === 'deck').step || {}).type === 'commandExecution', 'both changed the file');
+  client.send({ type: 'cancel', conversationId: convo, all: true });
+  await rowsWhere(convo, since, (rows) => ['deck', 'pipeline'].every((n) => rows.some((r) => r.agent === n && r.stoppedBy === 'person')), 'the rest are the person\'s');
+  await turnDone(convo, since);
+  await linesAre(convo, since, [codexFailed('rates', 'gave up')], 'the failure\'s line alone');
+  assert.ok(storedOrder(convo).includes('record'), 'the batch ended');
+});
 
 // By design this passes before Fern's turn ended her helpers. "turn end ends
 // running helpers" shares its setup and fails there.

@@ -199,7 +199,8 @@ test('lib/delegation/engine.js handleScopeReturn: the orchestrator started for a
   assertStartedAndTold(r, convoId, ATTENDED);
 });
 
-test('lib/delegation/engine.js spawnResumedProcess: the caller resumed after a blocked handoff keeps the conversation, and is told to stop and ask', async () => {
+test('lib/delegation/engine.js spawnResumedProcess: the caller resumed after a blocked handoff keeps the conversation, and is told to stop and ask', async (t) => {
+  h.helpersOff(t); // with helpers on, this call is refused through its hook and nobody is resumed
   const convoId = open(h.freshConvoId('sp-blocked'));
   scenario([
     { match: { agent: 'content-lead', promptIncludes: 'spawn path blocked please' }, turn: [{ agentTool: { subagent_type: 'lead-designer', prompt: 'spawn path off-roster brief' } }] },

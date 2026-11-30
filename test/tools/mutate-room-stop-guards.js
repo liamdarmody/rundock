@@ -231,7 +231,7 @@ const MUTATIONS = [
 
   // ===== A LEAD'S END, AND A CALL THAT NEVER STARTED =====
   [only(SWEEP, 'a silent thread is swept'), 'the Codex sweep leaves a silent thread running',
-    "      rec.state = 'killed';\n      if (!rec.capped) this.interruptTurn(rec.threadId, rec.turnId).catch(() => {});\n      this._tellHelper(rec, 'end');\n",
+    "      Object.assign(rec, { state: 'killed', withLead: true });\n      if (!rec.capped) this.interruptTurn(rec.threadId, rec.turnId).catch(() => {});\n      this._tellHelper(rec, 'end');\n",
     '      if (!rec.capped) this.interruptTurn(rec.threadId, rec.turnId).catch(() => {});\n'],
   [COUNT, 'a refused call is released without is_error',
     '    if (b.is_error === true && neverStarted(convoId, run, row)) ',

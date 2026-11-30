@@ -670,6 +670,12 @@ function handle(d) {
         convoState[convoId] = r.state;
         executeEffects(convoId, r.effects);
       }
+      // A file two of a lead's helpers edited: the server's own line, the same.
+      if(d.subtype==='room_overlap' && convoId) {
+        const r = RundockConversationState.reduce(getConvoState(convoId), d, {});
+        convoState[convoId] = r.state;
+        executeEffects(convoId, r.effects);
+      }
       // A session Claude Code no longer has: forget it, draw nothing.
       if(d.subtype==='session_expired' && convoId) {
         const r = RundockConversationState.reduce(getConvoState(convoId), d, {});
@@ -1024,6 +1030,7 @@ const EFFECT_EXECUTORS = {
   },
   'notice': (convoId, ef) => addSystemMsgToConvo(ef.content, convoId, false),
   'show-delegate-stopped': (convoId, ef) => addDelegateStoppedToConvo(ef.content, convoId),
+  'show-overlap': (convoId, ef) => addOverlapToConvo(ef.content, convoId),
   'add-cancelled-badge': (convoId, ef) => {
     // Add a cancelled badge to the current streaming message if there is one
     const streamEl = getConvoState(convoId).currentStreamingMsg;
@@ -1355,6 +1362,13 @@ function addDelegateStoppedToConvo(content, convoId) {
   const c = conversations.find(x => x.id === convoId);
   if (c && c.messages.length) c.messages.push({ role: 'system', type: 'delegation', content });
   if (activeConversation?.id === convoId) addDelegateStoppedMsg(content);
+}
+
+// The line naming a file two helpers edited, kept and drawn the same way.
+function addOverlapToConvo(content, convoId) {
+  const c = conversations.find(x => x.id === convoId);
+  if (c && c.messages.length) c.messages.push({ role: 'system', type: 'overlap', content });
+  if (activeConversation?.id === convoId) addOverlapMsg(content);
 }
 
 // ===== 5. AGENT LIST & SIDEBAR =====
