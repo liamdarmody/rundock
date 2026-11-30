@@ -229,8 +229,8 @@ function cancelProcessing() {
   if (!activeConversation || !ws || ws.readyState !== WebSocket.OPEN) return;
   const state = getConvoState(activeConversation.id);
   if (!state.isProcessing) return;
-  const all = typeof RundockRoomPanel !== 'undefined' && RundockRoomPanel.stopsAll(activeConversation.id);
-  ws.send(JSON.stringify({ type: 'cancel', conversationId: activeConversation.id, ...(all ? { all: true } : {}) }));
+  const mark = typeof RundockRoomPanel !== 'undefined' ? RundockRoomPanel.stopMark(activeConversation.id) : {};
+  ws.send(JSON.stringify({ type: 'cancel', conversationId: activeConversation.id, ...mark }));
   // Immediate visual feedback while waiting for server confirmation
   const statusEl = document.getElementById('thinking-status');
   if (statusEl) statusEl.textContent = 'Cancelling...';

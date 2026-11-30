@@ -417,6 +417,9 @@
   // unless the lead's reply can be stopped by itself.
   const working = (convoId) => rooms.has(convoId) && [...rooms.get(convoId).batches.values()].some((b) => b.rows.some(unfinished));
   const stopsAll = (convoId) => working(convoId) && !rooms.get(convoId).replyStop;
+  // What a click on it is marked as: what it showed, so one made on the
+  // reply's Stop is never read as one for everyone.
+  const stopMark = (convoId) => (!working(convoId) ? {} : stopsAll(convoId) ? { all: true } : { reply: true });
   // While any row runs or waits the composer's Stop says which it does. The
   // words for everyone are shown in place of its icon.
   function composerStop(convoId) {
@@ -426,7 +429,14 @@
     const all = says && stopsAll(convoId);
     const shown = stop.querySelector('.send-stop-all');
     stop.classList.toggle('stop-all', all);
-    if (all && !shown) stop.append(el('span', 'send-stop-all', words().composerStop(true)));
+    if (all && !shown) {
+      stop.append(el('span', 'send-stop-all', words().composerStop(true)));
+      // A click on the reply's Stop that stopped nobody is answered by this.
+      stop.disabled = false;
+      stop.style.opacity = '';
+      const status = document.getElementById('thinking-status');
+      if (status && status.textContent === 'Cancelling...') status.textContent = '';
+    }
     if (!all && shown) shown.remove();
     if (says) stop.setAttribute('aria-label', words().composerStop(all));
     else stop.removeAttribute('aria-label');
@@ -464,5 +474,5 @@
     return room ? runningIn(room) : [];
   }
 
-  return { changed, draw, note, stopsAll, bolt, avatar, running, people, recorded, keepFinished };
+  return { changed, draw, note, stopMark, bolt, avatar, running, people, recorded, keepFinished };
 }));

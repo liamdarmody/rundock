@@ -181,6 +181,12 @@ function readControlLines() {
   return readAppendedLog(path.join(workspaceDir, 'stub-control.jsonl'));
 }
 
+// Every line the Claude stubs read on stdin, in order, as it was read, for a
+// scenario that asks for it (`logStdin: true`).
+function readStdinLines() {
+  return readAppendedLog(path.join(workspaceDir, 'stub-stdin.jsonl'));
+}
+
 /** True if the pid is still running (signal 0 probes without delivering). */
 function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return false; }
@@ -430,7 +436,7 @@ module.exports = {
   boot, shutdown, connect, writeScenario, writeCodexScenario, codexTurnPrompts,
   readInvocations, clearInvocations, readAppendedLog,
   readGrandchildren, readStubOutputs, readHookAnswers, pidAlive, waitForPidExit,
-  readPrompts, readControlLines, promptsFor, unmatchedPrompts, assertAllPromptsMatched, clearPrompts,
+  readPrompts, readControlLines, readStdinLines, promptsFor, unmatchedPrompts, assertAllPromptsMatched, clearPrompts,
   delay, waitUntil, freshConvoId, helpersOff, reapConvo, asDoc,
   authHeaders, hookToken, hookHeaders,
   get internal() { return internal; },

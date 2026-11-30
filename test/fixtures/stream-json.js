@@ -11,8 +11,9 @@
 // Keeping one source of truth means a later refactor that deduplicates the
 // parse sites can be validated against a single fixture set.
 
-function init(sessionId) {
-  return { type: 'system', subtype: 'init', session_id: sessionId };
+// `version` is the Claude Code the line names itself as; none by default.
+function init(sessionId, version) {
+  return { type: 'system', subtype: 'init', session_id: sessionId, ...(version === undefined ? {} : { claude_code_version: version }) };
 }
 
 function contentBlockStartText(index = 0) {
@@ -49,6 +50,17 @@ function messageDelta(stopReason = 'end_turn') {
 }
 function messageStop() {
   return { type: 'stream_event', event: { type: 'message_stop' } };
+}
+
+// The start of a message, which Claude Code writes before a message's blocks.
+function messageStart() {
+  return { type: 'stream_event', event: { type: 'message_start', message: { role: 'assistant' } } };
+}
+
+// One block of a message as an `assistant` line of its own, which Claude Code
+// writes just before that block's stop.
+function assistantToolUse(name, input, id) {
+  return { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } };
 }
 
 // Full tool_use flow with the input JSON split into two deltas.
@@ -144,6 +156,12 @@ function leadToolResult(toolUseId, content, isError = false) {
   return { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content, ...(isError ? { is_error: true } : {}) }] }, parent_tool_use_id: null };
 }
 
+// The lead's own user line with plain words, which Claude Code writes when the
+// lead's turn is interrupted.
+function leadUserText(text) {
+  return { type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null };
+}
+
 // A helper's own assistant line with one tool call, as Claude Code writes a
 // subagent's: the message's tool_use block, marked with the call that
 // started the helper.
@@ -151,11 +169,15 @@ function helperToolUse(parentToolUseId, name, input = {}, id = `toolu_helper_${n
   return helperLine({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } }, parentToolUseId);
 }
 
-function taskStarted({ taskId, toolUseId, description = '', subagentType } = {}) {
+// A Claude Code that names a helper's run and says whether it is in the
+// background gives both, `runId` and `background`; an older one neither.
+function taskStarted({ taskId, toolUseId, description = '', subagentType, runId, background } = {}) {
   return {
     type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: toolUseId,
     description, task_type: 'local_agent',
     ...(subagentType ? { subagent_type: subagentType } : {}),
+    ...(runId ? { run_id: runId } : {}),
+    ...(background === undefined ? {} : { is_backgrounded: background, spawn_depth: 1 }),
   };
 }
 
@@ -172,6 +194,31 @@ function taskUpdated(taskId, status) {
   return { type: 'system', subtype: 'task_updated', task_id: taskId, status };
 }
 
+// The same line as a Claude Code that names a run writes it: what changed is
+// its patch ({ status }, or { is_backgrounded: true } for a call moved to the
+// background).
+function taskPatched(taskId, patch) {
+  return { type: 'system', subtype: 'task_updated', task_id: taskId, patch };
+}
+
+// What the result of a turn that answers a queued report carries besides: the
+// run the report came from. Reports answered together give one result each,
+// and all but the last have no turns and no words.
+function wakeFields(runId, numTurns = 1) {
+  return { num_turns: numTurns, origin: { kind: 'task-notification', producer: 'session-task', runId } };
+}
+
+// A Claude Code given an id with a message says what becomes of it, in lines of
+// their own: queued as it is read, started as a turn begins for it or takes it
+// in, and completed at that turn's result, which carries the fields below: the
+// id of every message the turn answered, and the first of them by itself.
+function commandLifecycle(uuid, state) {
+  return { type: 'command_lifecycle', command_uuid: uuid, state };
+}
+function answeredFields(uuids) {
+  return uuids.length ? { user_message_uuid: uuids[0], user_message_uuids: [...uuids] } : {};
+}
+
 // status: completed, failed or stopped (a stopped helper is a killed one).
 // `usage` is what Claude Code counted for the helper: { total_tokens,
 // tool_uses, duration_ms }, and `error` what it says went wrong, a string or
@@ -184,19 +231,19 @@ function taskNotification({ taskId, toolUseId, status = 'completed', summary = '
 }
 
 // Claude Code's answer to a control_request on its stdin. answer: success or
-// error.
-function controlResponse(requestId, answer = 'success') {
+// error. `said` is what a success tells besides, as an initialize's does.
+function controlResponse(requestId, answer = 'success', said) {
   return {
     type: 'control_response',
-    response: { subtype: answer, request_id: requestId, ...(answer === 'error' ? { error: 'stub error' } : {}) },
+    response: { subtype: answer, request_id: requestId, ...(answer === 'error' ? { error: 'stub error' } : {}), ...(said ? { response: said } : {}) },
   };
 }
 
 module.exports = {
   controlResponse,
   init, contentBlockStartText, textDelta, contentBlockStop,
-  toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop,
+  toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop, messageStart, assistantToolUse,
   assistantMessage, result, textTurn, toLines, MARKERS, sandboxOverrideDenied, toolResult,
   helperLine, taskStarted, taskProgress, taskUpdated, taskNotification,
-  helperToolUse, leadToolResult,
+  helperToolUse, leadToolResult, leadUserText, taskPatched, wakeFields, commandLifecycle, answeredFields,
 };

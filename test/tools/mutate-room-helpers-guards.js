@@ -6,10 +6,11 @@
 // A lead's Agent call reaches Rundock through the permission hook, and only
 // while helpers are on. The hook refuses a call it could not check rather than
 // letting it start, and gives the lead Rundock's own words for a refusal. The
-// server matches each request to the lead's message by its call id, and
-// refuses a call that names the lead itself. Each of those can be lost with
-// most tests still green, which is why each is broken on purpose here and a
-// test must go red for it.
+// server matches each request to the lead's message by its call id, waits for
+// that message to end and for nothing else, never lets in a call the lead's
+// stream has answered with an error, and refuses a call that names the lead
+// itself. Each of those can be lost with most tests still green, which is why
+// each is broken on purpose here and a test must go red for it.
 //
 // A guard whose mutation turns nothing red is reported as a FAILURE rather
 // than passed over. An experiment that changes nothing has not been run.
@@ -53,6 +54,27 @@ const SPAWN_ENV = { src: path.join(ROOT, 'lib', 'runtime', 'claude.js'), suite: 
 const STREAM_COUNT = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: STREAM_SUITE };
 // The server loaded with helpers off, then turned on.
 const OFF = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: 'test/integration/helpers-off.test.js' };
+// A request waiting for the message its call is in, over a fake process, with
+// mock timers: the waits themselves, and the stream they read.
+const MATCH_SUITE = 'test/unit/helpers-match.test.js';
+const WAIT = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: MATCH_SUITE };
+const WAIT_STREAM = { src: path.join(ROOT, 'lib', 'delegation', 'engine.js'), suite: MATCH_SUITE };
+// The card itself, raised and taken down by the server.
+const CARD = { src: path.join(ROOT, 'server.js'), suite: 'test/integration/helpers-match.test.js' };
+// A lone teammate call beside helpers, placed over the real server.
+const PLACED = { src: path.join(ROOT, 'lib', 'delegation', 'helpers.js'), suite: 'test/integration/helpers-match.test.js' };
+const LONE_RUNNING = 'one teammate call while an earlier helper runs is a helper, the lead\'s process kept, whether its request came after the message ended or before';
+const LONE_CAPPED = 'one teammate call after a cap refusal in the open request is a helper, the lead\'s process kept, whether its request came after the message ended or before';
+const LONE_RUNNING_EARLY = 'while an earlier helper runs it is a helper, decided at the message\'s end and never handed over';
+const LONE_CAPPED_EARLY = 'after a cap refusal in the open request it is a helper, decided at the message\'s end and never handed over';
+// A request for a call in an open message, let in as it comes.
+const LET_IN_EARLY = [
+  '      timeRequest(state, waiter);\n    });\n',
+  '      const open = state.open.find((m) => m.ids.has(id));\n'
+    + '      if (!open) timeRequest(state, waiter);\n'
+    + "      else waiter.found({ kind: 'helpers', lead: askedBy, leadProcess: open.proc, ids: [id], calls: [{ id, input: data.tool_input, verdict: classifyCall(askedBy, data.tool_input) }], answer: Promise.resolve({ allow: true }) });\n"
+    + '    });\n',
+];
 // The lead's heartbeat, driven over a fake process.
 const HEARTBEAT = { src: path.join(ROOT, 'lib', 'delegation', 'engine.js'), suite: 'test/unit/helpers-count.test.js' };
 
@@ -82,6 +104,176 @@ const MUTATIONS = [
     'a request is answered by the lead\'s latest message whatever its call id',
     'latest && latest.lead === askedBy && latest.ids.includes(id)',
     'latest'],
+
+  // ===== A REQUEST WAITS FOR ITS OWN MESSAGE TO END, AND FOR NOTHING ELSE =====
+  [only(WAIT, 'a request that comes once its block has started waits for the message to end, however far past the match wait, and is answered by its placement'),
+    'a request for a call in an open message is timed by the match wait',
+    'const wait = open ? module.exports.MESSAGE_WAIT_MS : module.exports.MATCH_WAIT_MS;',
+    'const wait = module.exports.MATCH_WAIT_MS;'],
+  [only(WAIT, 'a request that comes before its block has started waits for the message to end too, once the start is read'),
+    'a request that came before its block is still timed by the match wait once the block is read',
+    '  for (const w of state.waiting) if (w.askedBy === entry.agentId && w.id === id) timeRequest(state, w);\n',
+    ''],
+  [only(WAIT, 'a message ended by its result, with no message_stop, answers the calls it finished'),
+    'a request for a call in an open message is answered before the message ends',
+    '      timeRequest(state, waiter);\n    });\n',
+    '      if (!state.open.some((m) => m.ids.has(id))) timeRequest(state, waiter);\n'
+      + "      else waiter.found({ kind: 'helpers', lead: askedBy, leadProcess: null, ids: [id], calls: [{ id, input: data.tool_input, verdict: classifyCall(askedBy, data.tool_input) }] });\n"
+      + '    });\n'],
+  [only(WAIT, 'an id in another lead\'s message is refused after the match wait, and that lead\'s own request is answered by the message'),
+    'a block in another lead\'s message makes a request wait for that message',
+    '(m) => m.lead === waiter.askedBy && m.ids.has(waiter.id)',
+    '(m) => m.ids.has(waiter.id)'],
+  [only(WAIT_STREAM, 'an id in a helper\'s own message is refused after the match wait, and the helper\'s message ends nothing of the lead\'s'),
+    'a block in a helper\'s own message is read as the lead\'s',
+    "  return helpers.HELPERS_ENABLED && typeof parsed.parent_tool_use_id === 'string' && parsed.parent_tool_use_id !== '';",
+    '  return false;'],
+  [only(WAIT_STREAM, 'a block that never closed is refused as its message ends, and the message\'s other call starts'),
+    'a request for a call its message never placed waits on once the message has ended',
+    '          if (helpers.HELPERS_ENABLED) helpers.messageEnded(convoId, entry);\n',
+    ''],
+  [only(WAIT, 'a call waiting for its message is refused at once when the lead\'s process closes, and another process closing leaves it'),
+    'a request waiting for its message is kept once the lead has closed',
+    '  messageOver(convoId, (m) => byPerson || !proc || m.proc === proc);\n',
+    ''],
+  [only(WAIT, 'a call waiting for its message is refused at once when the lead\'s process closes, and another process closing leaves it'),
+    'another process closing refuses a request waiting for this lead\'s message',
+    '(m) => byPerson || !proc || m.proc === proc',
+    '() => true'],
+  [only(WAIT, 'a call waiting for its message is refused at once when the person stops everyone'),
+    'a request waiting for its message is kept when the person stops everyone',
+    '(m) => byPerson || !proc || m.proc === proc',
+    '(m) => !byPerson && (!proc || m.proc === proc)'],
+  [only(WAIT, 'a call waiting for its message is refused at once when the lead\'s next message begins, and is no part of that one\'s batch'),
+    'a request waiting for its message is kept once the lead\'s next message begins',
+    '  messageOver(convoId, (m) => m.lead === leadId);\n',
+    ''],
+  [only(WAIT_STREAM, 'a call waiting for its message is refused at once when the lead\'s next message begins, and is no part of that one\'s batch'),
+    'the calls of a message cut off before its end are placed with the next one\'s',
+    '              entry.pendingAgentTools = null;\n            }\n',
+    '            }\n'],
+  [only(WAIT, 'a message that never ends'),
+    'a request waits for an open message without a limit',
+    '  const wait = open ?',
+    '  if (open) return;\n  const wait = open ?'],
+  [only(WAIT, 'the same call asked twice before its message ends'),
+    'two requests waiting for one call are both answered by its message',
+    '  if (state.answered.has(key)) return unmatched;\n  state.answered.add(key);\n',
+    '  state.answered.add(key);\n'],
+  [only(WAIT, 'an id refused after the match wait is refused when it is asked again, though a message then starts it'),
+    'a request refused for matching nothing may be asked again',
+    '  state.answered.add(key);\n  if (!placement) return unmatched;\n',
+    '  if (!placement) return unmatched;\n  state.answered.add(key);\n'],
+  [only(WAIT, 'a call refused while its message was open is refused when it is asked again, and when the message ends it is on no card and starts nothing'),
+    'a call already refused is named on its batch\'s card',
+    '  for (const c of placement.calls || []) if (state.answered.has(requestKey(placement.lead, c.id))) c.verdict = refused(NOTICES.unmatched);\n',
+    ''],
+
+  // ===== A CALL ITS STREAM HAS ANSWERED WITH AN ERROR IS NEVER LET IN =====
+  [only(WAIT, 'a reply stopped while its message is written has the calls it had finished refused at once, and the one it was writing as it ends'),
+    'a call its stream has answered with an error is let in',
+    '    if (id && !row && b.is_error === true) callCutOff(convoId, entry, id);\n',
+    ''],
+  [only(WAIT, 'a call cut off while it waits for its message is refused at once, is on no card and never starts, and the calls beside it are decided without it'),
+    'a call beside one its stream has answered with an error is refused with it',
+    '  refuseWaiting(state, lead, [id]);\n',
+    '  refuseWaiting(state, lead, message ? [...message.ids] : [id]);\n'],
+  [only(WAIT, 'a call cut off while it waits for its message is refused at once, is on no card and never starts, and the calls beside it are decided without it'),
+    'a request for a call cut off waits on until its message ends',
+    '  refuseWaiting(state, lead, [id]);\n',
+    ''],
+  [only(WAIT, 'a call cut off before it is asked for is refused at once when it is, while its message is open and after it has ended'),
+    'a call cut off before it is asked for is let in when it is',
+    '  state.answered.add(key);\n  state.cutOff.add(key);\n',
+    '  state.cutOff.add(key);\n'],
+  [only(WAIT, 'a call cut off after its message ended and before any of its calls is asked for is on no card'),
+    'a call cut off is named on its batch\'s card',
+    '  if (call) call.verdict = refused(NOTICES.unmatched);\n',
+    ''],
+  [only(WAIT, 'a lone teammate call cut off is refused and never handed over, and the error for one Rundock had refused leaves its placement as it was'),
+    'a lone call cut off is handed over',
+    'busy: cut || helpersBusy(convoId)',
+    'busy: helpersBusy(convoId)'],
+  [only(WAIT, 'a lone teammate call cut off is refused and never handed over, and the error for one Rundock had refused leaves its placement as it was'),
+    'the error that brings back Rundock\'s own refusal cuts the call off',
+    '  if (state.answered.has(key) && !onCard) return;\n',
+    ''],
+  [only(WAIT, 'only an error, and only in the lead\'s own stream, cuts a call off'),
+    'an error in another lead\'s stream cuts a call off',
+    'state.open.find((m) => m.proc === proc && m.ids.has(id))',
+    'state.open.find((m) => m.ids.has(id))'],
+  [only(WAIT, 'only an error, and only in the lead\'s own stream, cuts a call off'),
+    'an error in another lead\'s stream cuts off a call its message has placed',
+    '(p) => p && p.leadProcess === proc && p.ids.includes(id)',
+    '(p) => p && p.ids.includes(id)'],
+  [only(WAIT, 'only an error, and only in the lead\'s own stream, cuts a call off'),
+    'a result that is not an error cuts a call off',
+    'if (id && !row && b.is_error === true) callCutOff',
+    'if (id && !row) callCutOff'],
+  [only(WAIT, 'it is refused at once, and the card is taken down and raised again without it for the calls left'),
+    'a card is left as it was when a call on it is cut off',
+    '  if (onCard) placement.askAgain();\n',
+    ''],
+  [only(WAIT, 'with every call on it cut off together, the card is taken down and none is raised in its place'),
+    'a second call cut off with the first is left on the card raised again',
+    '      done({ again: true });\n',
+    '      resolve({ again: true });\n'],
+  [only(WAIT, 'the error for a call Rundock refused leaves the card and the calls on it as they were'),
+    'the error for a call Rundock refused takes down the card beside it',
+    "state.asking.has(placement) && call.verdict.kind !== 'refused'",
+    'state.asking.has(placement)'],
+  [only(WAIT, 'it is cut off though another lead of the conversation has placed a message since'),
+    'a call waiting on its card is cut off only while its message is the latest',
+    '[state.latest, ...state.asking].find(',
+    '[state.latest].find('],
+  [only(WAIT, 'a card raised again and allowed past the hook\'s limit starts nothing, and one allowed inside it does'),
+    'a card raised again and allowed past the hook\'s limit lets its calls in',
+    '  if (again && Date.now() - came >= module.exports.HOOK_LIMIT_MS) return { allow: false, notice: NOTICES.unmatched };\n',
+    ''],
+  [only(CARD, 'a call cut off while it waits on its batch\'s card: its request is refused at once, and the window\'s card is ended and raised again for the calls left'),
+    'a card taken down can still be answered',
+    "    pendingPermissionRequests.delete(requestId);\n    safeSend(JSON.stringify({ type: 'permission_ended', requestId, reason: 'ended', _conversationId: convoId }));\n  };\n",
+    "    safeSend(JSON.stringify({ type: 'permission_ended', requestId, reason: 'ended', _conversationId: convoId }));\n  };\n"],
+
+  // ===== BESIDE HELPERS, A LONE TEAMMATE CALL IS A HELPER, HOWEVER EARLY IT ASKS =====
+  [only(PLACED, LONE_RUNNING),
+    'a lone teammate call while a helper runs is handed over',
+    'busy: cut || helpersBusy(convoId)',
+    'busy: cut || !!(runs.get(convoId) && runs.get(convoId).capRefused)'],
+  [only(WAIT, LONE_RUNNING_EARLY),
+    'a lone teammate call asked for early while a helper runs is handed over',
+    'busy: cut || helpersBusy(convoId)',
+    'busy: cut || !!(runs.get(convoId) && runs.get(convoId).capRefused)'],
+  [only(PLACED, LONE_CAPPED),
+    'a lone teammate call after a cap refusal is handed over',
+    'busy: cut || helpersBusy(convoId)',
+    'busy: cut || runningCount(convoId) > 0'],
+  [only(WAIT, LONE_CAPPED_EARLY),
+    'a lone teammate call asked for early after a cap refusal is handed over',
+    'busy: cut || helpersBusy(convoId)',
+    'busy: cut || runningCount(convoId) > 0'],
+  [only(PLACED, LONE_RUNNING),
+    'a lone call while a helper runs is let in before its message has ended, over the real server',
+    ...LET_IN_EARLY],
+  [only(WAIT, LONE_RUNNING_EARLY),
+    'a lone call while a helper runs is let in before its message has ended',
+    ...LET_IN_EARLY],
+  [only(PLACED, LONE_CAPPED),
+    'a lone call after a cap refusal is let in before its message has ended, over the real server',
+    ...LET_IN_EARLY],
+  [only(WAIT, LONE_CAPPED_EARLY),
+    'a lone call after a cap refusal is let in before its message has ended',
+    ...LET_IN_EARLY],
+
+  // ===== A HELD CALL IS ANSWERED INSIDE THE HOOK'S LIMIT =====
+  [only(WAIT, 'one whose message and card took longer is refused as its request reaches the limit, as a held call past its time is'),
+    'a hold at the cap is not cut to the hook\'s limit',
+    'Math.min(module.exports.HELPER_HOLD_MS, came + module.exports.HOOK_LIMIT_MS - Date.now())',
+    'module.exports.HELPER_HOLD_MS'],
+  [only(WAIT, 'one with nothing left is refused at once, as a held call past its time is, and a slot that frees then starts nothing'),
+    'a call with nothing left of the hook\'s limit is held all the same',
+    '    if (left > 0) hold.timer = setTimeout(late, left);\n    else late();\n',
+    '    hold.timer = setTimeout(late, Math.max(1, left));\n'],
 
   // ===== A LEAD IS NEVER ITS OWN HELPER =====
   [RULE, 'a call naming the lead itself is no longer refused',
@@ -114,8 +306,8 @@ const MUTATIONS = [
   // ===== NOTHING A REQUEST OR THE PAGE SENDS CHANGES THE COUNT =====
   [only(STREAM_COUNT, 'with helpers on, nothing in a hook request or a page message changes the count or the rows the page is sent'),
     'a request for a call already answered is answered again, and counted again',
-    '  state.answered.add(id);\n',
-    ''],
+    '  state.answered.add(key);\n  if (!placement) return unmatched;\n',
+    '  if (!placement) return unmatched;\n'],
 
   // ===== EVERY READER READS THE SWITCH WHEN IT IS USED =====
   [only(OFF, 'the switch is read when it is used by the stream, the holds and the spawns: turned on after boot, each acts'),
