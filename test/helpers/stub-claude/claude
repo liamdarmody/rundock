@@ -104,6 +104,17 @@
 // call of its message to the PreToolUse hook once the message has ended, all
 // at once, with its tool_use_id, and to answer each refused call with an
 // error tool result before the rest of the turn: see askAgentHooks below.
+// Such a rule may give "asWritten": true to write its message as Claude Code
+// does and ask as it does: message_start, then each Agent call's block (its
+// start, its input, an `assistant` line with that one block, its stop), the
+// call put to the hook as its own block ends, while the message's later blocks
+// are still to be written. A "holdUntil" between two blocks is the gap between
+// them, and one after the last is the wait before the message ends. It may
+// also give "cutOff": true to have an interrupt at one of those holds cut the
+// message off as Claude Code does: an error tool result for each call whose
+// block has ended, their hooks ended, a line saying the turn was interrupted,
+// and an error result, with no message_stop. No call of it starts afterwards,
+// and its "then" follows. A call that had already started is not modeled.
 // Each call it allows starts as Claude Code starts it: a task_started line
 // with the call's id as its answer arrives, and, unless the rule gives
 // "running": true, a task_notification (completed) at once, so the helper is
@@ -582,23 +593,29 @@ function matches(rule, prompt) {
 // The holds a turn's blocks asked for, told apart from envelopes by identity,
 // so no envelope a scenario writes can be taken for one.
 const HOLDS = new WeakSet();
+// The same for the calls put to the hook as their blocks end ("asWritten").
+const ASKS = new WeakSet();
 
 // Write a turn's envelopes in order, waiting at each hold for its file or for
 // its messages. A turn waiting there is the reply an interrupt ends: see
-// CONTROL LINES below.
+// CONTROL LINES below. `ask(id)` puts a call to the hook where its block ends,
+// and `cutOff` is what an interrupt there writes in place of the turn's end.
 let heldTurn = null;
-function writeEvents(events, then) {
+function writeEvents(events, then, ask, cutOff) {
   const at = events.findIndex((e) => HOLDS.has(e));
-  for (const e of at < 0 ? events : events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
+  for (const e of at < 0 ? events : events.slice(0, at)) {
+    if (ASKS.has(e)) ask(e.ask);
+    else writeOut(JSON.stringify(e) + '\n');
+  }
   if (at < 0) { then(); return; }
   const hold = events[at];
-  const turn = { then, over: false };
+  const turn = { then, cutOff, over: false };
   heldTurn = turn;
   whenFileExists(hold.holdUntil, () => whenQueued(hold.queued, () => {
     if (turn.over) return;
     heldTurn = null;
     const rest = events.slice(at + 1);
-    writeEvents(hold.fold ? folded(rest) : rest, then);
+    writeEvents(hold.fold ? folded(rest) : rest, then, ask, cutOff);
   }));
 }
 
@@ -644,6 +661,8 @@ function buildEnvelopes(rule) {
     if (call.ran) events.push(fx.toolResult(index, call.output, call.failed));
     else events.push(fx.sandboxOverrideDenied(call.tool, index, SESSION_ID), fx.toolResult(index, 'Run outside of the sandbox', true));
   }
+  const asWritten = !!rule.helpers && rule.asWritten === true;
+  if (asWritten) events.push(fx.messageStart());
   let fullText = '';
   let toolIndex = 1;
   let hadTool = false;
@@ -658,7 +677,13 @@ function buildEnvelopes(rule) {
       fullText += (fullText ? '\n' : '') + text;
     } else if (block.agentTool) {
       hadTool = true;
-      events.push(...fx.toolUseFlow('Agent', block.agentTool, toolIndex++, block.id));
+      const flow = fx.toolUseFlow('Agent', block.agentTool, toolIndex, block.id);
+      const id = block.id || `toolu_${toolIndex}`;
+      toolIndex++;
+      if (!asWritten) { events.push(...flow); continue; }
+      const asks = { ask: id };
+      ASKS.add(asks);
+      events.push(...flow.slice(0, -1), fx.assistantToolUse('Agent', block.agentTool, id), ...flow.slice(-1), asks);
     } else if (block.tool) {
       hadTool = true;
       events.push(...fx.toolUseFlow(block.tool.name, block.tool.input || {}, toolIndex++));
@@ -677,7 +702,7 @@ function buildEnvelopes(rule) {
   // the production shape.
   events.push(fx.messageDelta(hadTool ? 'tool_use' : 'end_turn'));
   events.push(fx.messageStop());
-  if (!rule.realStream) events.push(fx.assistantMessage(fullText));
+  if (!rule.realStream && !asWritten) events.push(fx.assistantMessage(fullText));
   const messages = rule.messages || [];
   events.push(...messages.map((id) => fx.commandLifecycle(id, 'completed')));
   events.push(fx.result({ text: fullText, isError: !!rule.isError, sessionId: SESSION_ID, extra: { ...fx.answeredFields(messages), ...rule.resultExtra } }));
@@ -803,7 +828,7 @@ function emitTurn(rule, prompt) {
   if (rule.helpers) {
     if (rule.wakes) Object.assign(queue, { wakes: [...rule.wakes], open: true });
     const at = events.findIndex((e) => e.type === 'stream_event' && e.event && e.event.type === 'message_stop') + 1;
-    writeEvents(events.slice(0, at), () => askAgentHooks(agentCallsOf(rule), (refused) => {
+    const answered = (refused) => {
       for (const r of refused) writeOut(JSON.stringify(toolError(r.id, r.said)) + '\n');
       const rest = rule.reply ? buildEnvelopes({ turn: rule.reply, resultExtra: rule.resultExtra, messages: rule.messages }) : events.slice(at);
       writeEvents(rest, () => {
@@ -813,7 +838,36 @@ function emitTurn(rule, prompt) {
           else if (PRINT) exitWhenWritten(0);
         });
       });
-    }, (call) => startHelper(rule, call)));
+    };
+    const calls = agentCallsOf(rule);
+    if (rule.asWritten === true) {
+      // The rest of the turn waits for the message's end and every answer.
+      let left = calls.length + 1;
+      const refused = [];
+      let cut = false;
+      const one = (more) => { refused.push(...more); if (--left === 0 && !cut) answered(refused); };
+      // Each call whose block has ended, with its hook once that has started.
+      const ended = new Map();
+      const ask = (id) => {
+        ended.set(id, null);
+        askAgentHooks(calls.filter((c) => c.id === id), one, (call) => { if (!cut) startHelper(rule, call); }, (hook) => {
+          hook.stdin.on('error', () => {});
+          ended.set(id, hook);
+        });
+      };
+      const cutOff = rule.cutOff === true ? () => {
+        cut = true;
+        for (const id of ended.keys()) writeOut(JSON.stringify(fx.leadToolResult(id, 'The call was cut off.', true)) + '\n');
+        for (const hook of ended.values()) if (hook) hook.kill('SIGKILL');
+        writeOut(JSON.stringify(fx.leadUserText('The turn was interrupted.')) + '\n');
+        writeOut(JSON.stringify(fx.result({ isError: true, sessionId: SESSION_ID })) + '\n');
+        if (rule.wakes) turnOver();
+        writeSteps(rule.then || [], () => {});
+      } : null;
+      writeEvents(events.slice(0, at), () => one([]), ask, cutOff);
+      return;
+    }
+    writeEvents(events.slice(0, at), () => askAgentHooks(calls, answered, (call) => startHelper(rule, call)));
     return;
   }
   if (rule.holdAfterText) {
@@ -1047,14 +1101,16 @@ function askPermissionHook(call, done, options = {}) {
   child.on('error', () => {});
   child.on('close', () => { let answer = null; try { answer = JSON.parse(out); } catch (e) { /* raw kept */ } log(answer); });
   child.stdin.end(JSON.stringify(input));
+  if (options.started) options.started(child);
 }
 
 // A MESSAGE'S AGENT CALLS, PUT TO THE HOOK AS THE RUNTIME PUTS THEM: once the
-// message has ended, every call at once, each with its tool_use_id (and the
+// message has ended, every call at once (or each as its own block ends, for a
+// rule with "asWritten"), each with its tool_use_id (and the
 // subagent's agent_id and agent_type for a call one of them made), and only
 // when the --settings file names a hook for Agent. Each call the hook refuses
 // is named, with what the runtime says back for it, in `then(refused)`, once
-// every answer is in.
+// every answer is in. `started(hook)` is given each hook as its process starts.
 function agentCallsOf(rule) {
   const calls = [];
   let toolIndex = 1;
@@ -1066,7 +1122,7 @@ function agentCallsOf(rule) {
   }
   return calls;
 }
-function askAgentHooks(calls, then, allowed = () => {}) {
+function askAgentHooks(calls, then, allowed = () => {}, started) {
   const refused = [];
   let left = calls.length;
   if (!left || !preToolUseHooks('Agent').length) { calls.forEach((c) => allowed(c)); then(refused); return; }
@@ -1076,7 +1132,7 @@ function askAgentHooks(calls, then, allowed = () => {}) {
       if (said.permissionDecision === 'deny') refused.push({ id: call.id, parent: call.parent, said: `PreToolUse:Agent hook error: ${said.permissionDecisionReason || ''}` });
       else allowed(call);
       if (--left === 0) then(refused);
-    });
+    }, { started });
   }
 }
 // An allowed call's helper, as Claude Code reports it: started, then finished
@@ -1196,8 +1252,9 @@ function toolError(id, said) {
 // it names with a task_notification (stopped), unless it has already ended,
 // once `control.stopUntilFile` exists when the scenario names one. An
 // `interrupt` that succeeds ends the turn waiting at a hold with its result,
-// none of what it held being written, and its helpers run on. An unknown task
-// is answered with an error.
+// none of what it held being written, and its helpers run on; a message whose
+// rule gives "cutOff" is cut off instead. An unknown task is answered with an
+// error.
 //
 // THE DECLARATION. "initialize" is answered the same way, once
 // `control.initializeUntilFile` exists when the scenario names one, and is kept
@@ -1255,6 +1312,7 @@ function answerControl(msg) {
     heldTurn = null;
     turn.over = true;
     if (control.initialize) interruptHelpers();
+    if (turn.cutOff) { turn.cutOff(); return; }
     writeOut(JSON.stringify(fx.result({ text: '', isError: !!control.initialize, sessionId: SESSION_ID })) + '\n');
     turn.then();
   }

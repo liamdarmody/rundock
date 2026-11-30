@@ -195,6 +195,92 @@ test('the switch is read when it is used: turned on after boot, the settings sen
   assert.strictEqual(m.stateOf(offConvo), undefined, 'nothing was placed');
 });
 
+// A MESSAGE WHOSE CALLS ARE WRITTEN SLOWLY, each put to the hook as its own
+// block ends when a hook is named for Agent (the stub's "asWritten"), and each
+// gap held by the test on a file.
+const slowFile = (name) => path.join(h.workspaceDir, `slow-${name}`);
+const slowRule = (words, calls, gate) => ({
+  match: { agent: 'wren', promptIncludes: words }, helpers: true, asWritten: true,
+  turn: calls.flatMap((c, i) => [{ agentTool: c.input, id: c.id }, { holdUntil: slowFile(`${gate}-${i}`) }]),
+});
+const blockRead = (convo, c) => client.messages.some((m) => m.type === 'stream_event' && m._conversationId === convo && m.event.type === 'content_block_stop'
+  && client.messages.some((s) => s.type === 'stream_event' && s._conversationId === convo && s.event.type === 'content_block_start' && s.event.content_block.id === c.id && s.event.index === m.event.index));
+// The message's own lines as the page was sent them, by kind.
+const messageLines = (convo) => client.messages.filter((m) => m._conversationId === convo && ((m.type === 'stream_event' && m._agent === 'wren') || m.type === 'assistant'))
+  .map((m) => (m.type === 'assistant' ? 'assistant' : m.event.type));
+const ONE_BLOCK = ['content_block_start', 'content_block_delta', 'content_block_delta', 'assistant', 'content_block_stop'];
+
+test('the switch is read when it is used by a message whose calls are written slowly: turned on after boot, its requests wait for it to end; turned off, none reaches the hook', async () => {
+  const m = helpers();
+  const convo = open('slow-on');
+  const off = open('slow-off');
+  const calls = [agentCall('Explore'), agentCall('Plan')];
+  const offCalls = [agentCall('Explore'), agentCall('Plan')];
+  h.writeScenario([slowRule('slow on', calls, convo), slowRule('slow off', offCalls, off)]);
+  const matchWait = m.MATCH_WAIT_MS;
+  try {
+    m.HELPERS_ENABLED = true;
+    m.MATCH_WAIT_MS = 1500;
+    scaffold();
+    const since = say(convo, 'slow on');
+    const waiting = () => (m.stateOf(convo) ? m.stateOf(convo).waiting.length : 0);
+    assert.ok(await h.waitUntil(() => waiting() === 1, { timeout: 15000 }), 'the first request came');
+    await h.delay(m.MATCH_WAIT_MS * 1.5);
+    assert.deepStrictEqual([waiting(), agentHookAnswers([calls[0].id])], [1, []], 'it waits past the match wait');
+    fs.writeFileSync(slowFile(`${convo}-0`), '');
+    assert.ok(await h.waitUntil(() => waiting() === 2, { timeout: 15000 }), 'the second came');
+    fs.writeFileSync(slowFile(`${convo}-1`), '');
+    await turnDone(convo, since);
+    assert.deepStrictEqual(agentHookAnswers(calls.map((c) => c.id)).map((a) => a.answer.hookSpecificOutput.permissionDecision), ['allow', 'allow'], 'and both start');
+  } finally {
+    m.HELPERS_ENABLED = false;
+    m.MATCH_WAIT_MS = matchWait;
+    scaffold();
+  }
+  const since = say(off, 'slow off');
+  for (const [i, c] of offCalls.entries()) {
+    assert.ok(await h.waitUntil(() => blockRead(off, c), { timeout: 15000 }), 'a block was read');
+    fs.writeFileSync(slowFile(`${off}-${i}`), '');
+  }
+  await turnDone(off, since);
+  assert.deepStrictEqual(agentHookAnswers(offCalls.map((c) => c.id)), [], 'no call reached the hook');
+  assert.strictEqual(m.stateOf(off), undefined, 'nothing was kept');
+  assert.deepStrictEqual(messageLines(off), ['message_start', ...ONE_BLOCK, ...ONE_BLOCK, 'message_delta', 'message_stop'], 'and every line of the message reached the page as it came');
+});
+
+// By design this passes before requests waited for their message too. Its
+// sibling above, "the switch is read when it is used by a message whose calls
+// are written slowly ...", shares its setup and fails there.
+test('with helpers off, a message of two teammate calls written slowly hands over to the first and names the second back, and a request for one raises today\'s card at once', async () => {
+  const convo = open('off-slow');
+  const ash = agentCall('ash');
+  const rowan = agentCall('example-research-lead');
+  const back = `handed back ${++seq}`;
+  h.writeScenario([
+    slowRule('off two, slowly', [ash, rowan], convo),
+    { match: { agent: 'ash', promptIncludes: ash.input.prompt }, turn: [{ text: `${back}. ${MARKERS.COMPLETE}` }] },
+    { match: { agent: 'wren', promptIncludes: ['[SYSTEM: pipeline-complete]', back] }, turn: [{ text: '<silent>' }] },
+  ]);
+  const prompts = h.readPrompts().length;
+  const since = say(convo, 'off two, slowly');
+  assert.ok(await h.waitUntil(() => blockRead(convo, ash), { timeout: 15000 }), 'the first block was read');
+  const asked = ask({ tool_name: 'Agent', tool_input: ash.input, tool_use_id: ash.id }, { headers: h.hookHeaders(convo, 'wren') });
+  const { msg: card } = await client.waitFor((m) => m.type === 'control_request' && m._conversationId === convo, { since, label: 'today\'s card' });
+  assert.deepStrictEqual([card._agent, card.request.tool_name, 'helpers' in card.request], ['wren', 'Agent', false]);
+  client.send({ type: 'permission_response', requestId: card.request_id, conversationId: convo, allow: false, card: true });
+  assert.deepStrictEqual((await asked.reply).body, { allow: false });
+  fs.writeFileSync(slowFile(`${convo}-0`), '');
+  assert.ok(await h.waitUntil(() => blockRead(convo, rowan), { timeout: 15000 }), 'the second block was read');
+  assert.strictEqual(invocations('ash', convo).length, 0, 'nothing is handed over before the message ends');
+  fs.writeFileSync(slowFile(`${convo}-1`), '');
+  assert.ok(await h.waitUntil(() => h.readPrompts().slice(prompts).some((p) => p.agent === 'wren' && p.prompt.includes(back)), { timeout: 20000 }), 'Wren was handed back to');
+  assert.deepStrictEqual([invocations('ash', convo).length, invocations('example-research-lead', convo).length], [1, 0], 'the first took over');
+  const note = h.readPrompts().slice(prompts).find((p) => p.agent === 'wren' && p.prompt.includes(back)).prompt;
+  assert.ok(/also invoked the Agent tool for: example-research-lead\. .*NOT run/.test(note), `the second is named back as not run: ${note}`);
+  assert.deepStrictEqual(agentHookAnswers([ash.id, rowan.id]), [], 'neither call reached the hook');
+  assert.deepStrictEqual([helpersChanged(convo), helpers().stateOf(convo)], [[], undefined], 'no rows were sent and no helper state was kept');
+});
+
 // THE STREAM AND THE SPAWNS WITH HELPERS OFF. A helper's lines, the task
 // lines, a result and every spawn are handled exactly as before helpers.
 const fx = require('../fixtures/stream-json.js');

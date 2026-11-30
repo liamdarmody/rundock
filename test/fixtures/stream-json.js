@@ -52,6 +52,17 @@ function messageStop() {
   return { type: 'stream_event', event: { type: 'message_stop' } };
 }
 
+// The start of a message, which Claude Code writes before a message's blocks.
+function messageStart() {
+  return { type: 'stream_event', event: { type: 'message_start', message: { role: 'assistant' } } };
+}
+
+// One block of a message as an `assistant` line of its own, which Claude Code
+// writes just before that block's stop.
+function assistantToolUse(name, input, id) {
+  return { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } };
+}
+
 // Full tool_use flow with the input JSON split into two deltas.
 function toolUseFlow(name, input, index = 1, id = undefined) {
   const json = JSON.stringify(input);
@@ -145,6 +156,12 @@ function leadToolResult(toolUseId, content, isError = false) {
   return { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content, ...(isError ? { is_error: true } : {}) }] }, parent_tool_use_id: null };
 }
 
+// The lead's own user line with plain words, which Claude Code writes when the
+// lead's turn is interrupted.
+function leadUserText(text) {
+  return { type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null };
+}
+
 // A helper's own assistant line with one tool call, as Claude Code writes a
 // subagent's: the message's tool_use block, marked with the call that
 // started the helper.
@@ -224,8 +241,8 @@ function controlResponse(requestId, answer = 'success', said) {
 module.exports = {
   controlResponse,
   init, contentBlockStartText, textDelta, contentBlockStop,
-  toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop,
+  toolUseStart, inputJsonDelta, toolUseFlow, messageDelta, messageStop, messageStart, assistantToolUse,
   assistantMessage, result, textTurn, toLines, MARKERS, sandboxOverrideDenied, toolResult,
   helperLine, taskStarted, taskProgress, taskUpdated, taskNotification,
-  helperToolUse, leadToolResult, taskPatched, wakeFields, commandLifecycle, answeredFields,
+  helperToolUse, leadToolResult, leadUserText, taskPatched, wakeFields, commandLifecycle, answeredFields,
 };
