@@ -122,11 +122,21 @@ function deletedLine(id, stored) {
 }
 const gone = (stored) => `[Attached file not available: ${stored.entry.files[0].file}]`;
 
+// With helpers on, a message the person sends to a live process carries an id
+// of its own beside what its line always held, which is all this gives back. A
+// process run for one message is sent none.
+function asItWas(line, { named = true } = {}) {
+  const { uuid, ...rest } = JSON.parse(line);
+  if (named) assert.match(String(uuid), /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, 'the line carries an id');
+  else assert.strictEqual(uuid, undefined, 'the line carries no id');
+  return JSON.stringify(rest);
+}
+
 // What a text-only turn and a deleted file's line are sent as: the text alone
 // byte for byte as before, and the line in its not-available form.
-function textAndGone(plain, plainText, missing, missingText, stored) {
-  assert.strictEqual(plain.line, lineOf(plainText), 'a text-only turn is the line it always was');
-  assert.strictEqual(missing.line, lineOf(`${missingText}\n${gone(stored)}`), 'the deleted file is named as not available');
+function textAndGone(plain, plainText, missing, missingText, stored, opts) {
+  assert.strictEqual(asItWas(plain.line, opts), lineOf(plainText), 'a text-only turn is the line it always was');
+  assert.strictEqual(asItWas(missing.line, opts), lineOf(`${missingText}\n${gone(stored)}`), 'the deleted file is named as not available');
   assert.ok(!missing.line.includes('.rundock/attachments/'), 'and no path is given');
 }
 
@@ -214,7 +224,7 @@ describe('the first message to a process started for it', () => {
         delete process.env.RUNDOCK_LEGACY_SPAWN;
       }
       assert.strictEqual(spawnsFor(id).length, 3, 'each by a process started for it');
-      textAndGone(await oneSent(`PLAIN-${T}2`), `PLAIN-${T}2 just words`, await oneSent(`GONE-${T}2`), `GONE-${T}2 again`, stored);
+      textAndGone(await oneSent(`PLAIN-${T}2`), `PLAIN-${T}2 just words`, await oneSent(`GONE-${T}2`), `GONE-${T}2 again`, stored, { named: !legacy });
       h.reapConvo(id);
     });
   }
@@ -292,7 +302,7 @@ describe('a refused resume started fresh, with what was sent while it was starti
     assert.ok(!('attachmentEntry' in again[0]), 'with no record entry, not the first message\'s');
     assert.deepStrictEqual((await oneSent('FIRST-T')).content, [{ type: 'text', text: first.content }, imageBlock(SCREENSHOT)],
       'the first arrives with its block');
-    assert.strictEqual((await oneSent('SECOND-T')).line, lineOf('SECOND-T just words'), 'the second as a string, as it always was');
+    assert.strictEqual(asItWas((await oneSent('SECOND-T')).line), lineOf('SECOND-T just words'), 'the second as a string, as it always was');
     h.reapConvo(id);
   });
 

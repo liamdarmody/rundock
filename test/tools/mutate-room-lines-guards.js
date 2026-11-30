@@ -137,8 +137,8 @@ const MUTATIONS = [
     "        if (!('_processId' in parsed)) parsed._processId = entry.processId;\n"],
   [only(ENDED, 'a room_overlap line the lead leaves unfinished as it ends, with no process id, is drawn and stored nowhere, beside the line for its end, which is'),
     'a line a lead left unfinished as it ended is passed on with no process id',
-    '                  parsed._processId = processId;\n                  safeSend(JSON.stringify(parsed));\n                } catch (e) {',
-    '                  safeSend(JSON.stringify(parsed));\n                } catch (e) {'],
+    '                  parsed._processId = processId;\n                  // HELPERS: what Claude Code says of a message is for no page.\n',
+    '                  // HELPERS: what Claude Code says of a message is for no page.\n'],
 
   // ===== WHAT A LEAD IS TOLD =====
   [PROMPT, '"A helper works alone" is given to every lead',

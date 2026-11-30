@@ -1790,7 +1790,11 @@ describe('ARCHITECTURE.md: a write to a stopped process is logged, left to its c
 
   test('and each logs a failed write in one line, naming the process and the error, with no log of its own', { timeout: 30000 }, async () => {
     // Neither start path is given a log here, which is how each runs when
-    // nothing asks for its lines: the line still comes, on stderr.
+    // nothing asks for its lines: the line still comes, on stderr. Helpers are
+    // off, since with them on spawnClaude makes a write of its own first.
+    const helpers = require('../../lib/delegation/helpers.js');
+    const shipped = helpers.HELPERS_ENABLED;
+    helpers.HELPERS_ENABLED = false;
     const claude = require('../../lib/runtime/claude.js');
     const { createCodexAppServer } = require('../../codex-appserver.js');
     const epipe = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE', errno: -32, syscall: 'write' });
@@ -1830,6 +1834,7 @@ describe('ARCHITECTURE.md: a write to a stopped process is logged, left to its c
       }
     } finally {
       console.error = realError;
+      helpers.HELPERS_ENABLED = shipped;
     }
   });
 });
