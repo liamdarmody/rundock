@@ -2014,15 +2014,91 @@ describe('while an image is still being fitted', () => {
 describe('the changelog names the change', () => {
   const BEFORE = '- **Attach files to a message:** the + button beside the message field attaches images (PNG, JPEG, GIF, WebP), PDFs and text, Markdown or CSV files, up to 5 files and 20 MB per message. Rundock keeps them with the conversation, says under the message field if it couldn\'t, and removes them when the conversation is deleted. If it can\'t remove them, a notice says where they are and stays until you close it. An agent on Claude Code sees attached images and PDFs with your message, and so does a teammate it hands the conversation to. An agent on Codex sees attached images and text files too, up to 20 images or 10 MB of images in a conversation. Codex can\'t read PDFs yet, so Rundock won\'t send a PDF to a Codex agent and tells you why. A sent message shows its files, after a reload too: click an image or a PDF to see it larger, and a file that\'s no longer there shows as not available. Paste or drop files onto the conversation to attach them, and a file Rundock can\'t take says why as you add it.';
   const SENTENCE = 'Large images are scaled down before they\'re sent, and an animated image shows that the agent sees its first frame only.';
+  const TITLE = '- **Attach files to a message:**';
+  const ENTRY = `${BEFORE} ${SENTENCE}`;
 
-  test('the attachments entry under Unreleased and Added ends with the sentence on large and animated images, the rest unchanged', () => {
+  // The entry is found by its own words and the headings are read above it, so
+  // the check holds whichever release the section is named for.
+  function check(all) {
+    const at = all.indexOf(ENTRY);
+    assert.ok(at !== -1, 'the changelog has the attachments entry, word for word');
+    const isHeading = (l) => l.startsWith('## ') || l.startsWith('### ');
+    const added = all.findLastIndex((l, i) => i < at && isHeading(l));
+    assert.strictEqual(all[added], '### Added', 'the attachments entry is under Added');
+    const next = all.findIndex((l, i) => i > at && isHeading(l));
+    const entries = all.slice(added + 1, next === -1 ? all.length : next).filter((l) => l.startsWith(TITLE));
+    assert.deepStrictEqual(entries, [ENTRY], 'one attachments entry is under that heading');
+    assert.strictEqual(all.filter((l) => l.includes(SENTENCE)).length, 1, 'its last sentence is in the changelog once');
+  }
+
+  // The repository's changelog, with where its entry and the heading of the
+  // release holding it are. The copies below are edits of it, made in memory.
+  function original() {
     const all = read('CHANGELOG.md').split('\n');
-    const unreleased = all.indexOf('## Unreleased');
-    const added = all.indexOf('### Added', unreleased);
-    const next = all.findIndex((l, i) => i > added && (l.startsWith('## ') || l.startsWith('### ')));
-    assert.ok(unreleased !== -1 && added > unreleased, 'the changelog has Unreleased and its Added');
-    const entries = all.slice(added + 1, next === -1 ? all.length : next).filter((l) => l.startsWith('- **Attach files to a message:**'));
-    assert.deepStrictEqual(entries, [`${BEFORE} ${SENTENCE}`]);
-    assert.strictEqual(all.filter((l) => l.includes(SENTENCE)).length, 1, 'the sentence is added once');
+    const at = all.indexOf(ENTRY);
+    const release = all.findLastIndex((l, i) => i < at && l.startsWith('## '));
+    assert.ok(release !== -1, 'sanity: the changelog has the entry, under a release');
+    return { all, at, release };
+  }
+
+  // Where a subsection's list starts, in the release headed at `release`.
+  function under(all, release, subsection) {
+    const heading = all.indexOf(subsection, release);
+    const next = all.findIndex((l, i) => i > release && l.startsWith('## '));
+    assert.ok(heading !== -1 && (next === -1 || heading < next), `sanity: the release has ${subsection}`);
+    return heading + 1;
+  }
+
+  const NAMED = '## 9.9.9: A Name (2030-01-01)';
+  function named() {
+    const { all, release } = original();
+    return all.with(release, NAMED);
+  }
+
+  // Fails for the reason named: Node may add a diff after the message.
+  const fails = (copy, message) => assert.throws(() => check(copy), (e) => e.message.startsWith(message));
+
+  test('the attachments entry under Added ends with the sentence on large and animated images, the rest unchanged', () => {
+    check(read('CHANGELOG.md').split('\n'));
+  });
+
+  test('the attachments entry is found once its release is named', () => {
+    check(named());
+  });
+
+  test('the attachments entry is found in a named release with the next one started above it', () => {
+    const all = named();
+    check(all.toSpliced(all.indexOf(NAMED), 0, '## Unreleased', '', '### Added', '', '- **Something new:** an entry of the next release.', ''));
+  });
+
+  test('a changelog without the attachments entry fails', () => {
+    const { all, at } = original();
+    fails(all.toSpliced(at, 1), 'the changelog has the attachments entry, word for word');
+  });
+
+  test('the attachments entry there twice fails, in one list or in two releases', () => {
+    const { all, at } = original();
+    fails(all.toSpliced(at, 0, ENTRY), 'one attachments entry is under that heading');
+    const below = all.findIndex((l, i) => i > at && l.startsWith('## '));
+    assert.ok(below !== -1, 'sanity: there is a release below');
+    fails(all.toSpliced(under(all, below, '### Added'), 0, ENTRY), 'its last sentence is in the changelog once');
+  });
+
+  test('the attachments entry with one word changed fails', () => {
+    const { all, at } = original();
+    const changed = ENTRY.replace('after a reload too', 'after a restart too');
+    assert.notStrictEqual(changed, ENTRY, 'sanity: the word was there to change');
+    fails(all.with(at, changed), 'the changelog has the attachments entry, word for word');
+  });
+
+  test('the attachments entry under Fixed fails', () => {
+    const { all, at, release } = original();
+    const without = all.toSpliced(at, 1);
+    fails(without.toSpliced(under(without, release, '### Fixed'), 0, ENTRY), 'the attachments entry is under Added');
+  });
+
+  test('a second line with the attachments title, worded differently, fails', () => {
+    const { all, at } = original();
+    fails(all.toSpliced(at + 1, 0, `${TITLE} worded another way.`), 'one attachments entry is under that heading');
   });
 });

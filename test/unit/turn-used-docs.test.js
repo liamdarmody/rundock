@@ -12,28 +12,94 @@ const ROOT = path.join(__dirname, '..', '..');
 const lines = (file) => fs.readFileSync(path.join(ROOT, file), 'utf-8').split('\n');
 
 const ENTRY = '- **See what each reply used:** each agent reply now says how long the agent worked on it, such as "Worked 4 min 05 s". Details lists the steps it took and the tokens Claude Code or Codex reported for that reply. The line shows on replies that arrive while the conversation is open, as the step list did.';
+const ATTACHMENTS = '- **Attach files to a message:**';
 
-// The entries of one subsection under one release heading.
-function entries(all, release, subsection) {
-  const start = all.indexOf(release);
-  assert.ok(start >= 0, `the changelog has a "${release}" heading`);
-  let i = start + 1;
-  while (i < all.length && all[i] !== subsection && !all[i].startsWith('## ')) i += 1;
-  assert.strictEqual(all[i], subsection, `"${release}" has a "${subsection}" subsection`);
-  const out = [];
-  for (i += 1; i < all.length && !all[i].startsWith('## ') && !all[i].startsWith('### '); i += 1) {
-    if (all[i].startsWith('- ')) out.push(all[i]);
-  }
-  return out;
+// The entry is found by its own words and the headings are read above it, so
+// the check holds whichever release the section is named for.
+function checkEntry(all) {
+  assert.strictEqual(all.filter((l) => l === ENTRY).length, 1, ONCE);
+  const at = all.indexOf(ENTRY);
+  const heading = all.findLastIndex((l, i) => i < at && (l.startsWith('## ') || l.startsWith('### ')));
+  assert.strictEqual(all[heading], '### Added', UNDER_ADDED);
+  assert.ok(all.slice(heading + 1, at).some((l) => l.startsWith(ATTACHMENTS)), AFTER);
 }
 
-test('the changelog adds the entry once, under Unreleased and Added, after the attachments entry', () => {
+// The repository's changelog, with where its entry, the attachments entry and
+// the heading of the release holding both are. The copies below are edits of
+// it, made in memory.
+function original() {
   const all = lines('CHANGELOG.md');
-  assert.strictEqual(all.filter((l) => l === ENTRY).length, 1, 'the entry appears once, word for word');
-  const added = entries(all, '## Unreleased', '### Added');
-  const attachments = added.findIndex((l) => l.startsWith('- **Attach files to a message:**'));
-  assert.ok(attachments >= 0, 'sanity: the attachments entry is under Added');
-  assert.ok(added.indexOf(ENTRY) > attachments, 'the entry sits under Added, after the attachments entry');
+  const at = all.indexOf(ENTRY);
+  const release = all.findLastIndex((l, i) => i < at && l.startsWith('## '));
+  const attachments = all.findIndex((l, i) => i > release && l.startsWith(ATTACHMENTS));
+  assert.ok(release !== -1 && attachments !== -1 && attachments < at, 'sanity: the changelog has both entries, in order, under a release');
+  return { all, at, release, attachments };
+}
+
+// Where a subsection's list starts, in the release headed at `release`.
+function under(all, release, subsection) {
+  const heading = all.indexOf(subsection, release);
+  const next = all.findIndex((l, i) => i > release && l.startsWith('## '));
+  assert.ok(heading !== -1 && (next === -1 || heading < next), `sanity: the release has ${subsection}`);
+  return heading + 1;
+}
+
+const NAMED = '## 9.9.9: A Name (2030-01-01)';
+function named() {
+  const { all, release } = original();
+  return all.with(release, NAMED);
+}
+
+const ONCE = 'the entry appears once, word for word';
+const UNDER_ADDED = 'the entry sits under Added';
+const AFTER = 'the entry sits after the attachments entry, under the same Added heading';
+// Fails for the reason named: Node may add a diff after the message.
+const fails = (copy, message) => assert.throws(() => checkEntry(copy), (e) => e.message.startsWith(message));
+
+test('the changelog adds the entry once, under Added, after the attachments entry', () => {
+  checkEntry(lines('CHANGELOG.md'));
+});
+
+test('the entry is found once its release is named', () => {
+  checkEntry(named());
+});
+
+test('the entry is found in a named release with the next one started above it', () => {
+  const all = named();
+  checkEntry(all.toSpliced(all.indexOf(NAMED), 0, '## Unreleased', '', '### Added', '', '- **Something new:** an entry of the next release.', ''));
+});
+
+test('the entry missing, there twice or with one word changed fails', () => {
+  const { all, at } = original();
+  fails(all.toSpliced(at, 1), ONCE);
+  fails(all.toSpliced(at, 0, ENTRY), ONCE);
+  const changed = ENTRY.replace('the steps it took', 'the steps it made');
+  assert.notStrictEqual(changed, ENTRY, 'sanity: the word was there to change');
+  fails(all.with(at, changed), ONCE);
+});
+
+test('the entry under Fixed fails', () => {
+  const { all, at, release } = original();
+  const without = all.toSpliced(at, 1);
+  fails(without.toSpliced(under(without, release, '### Fixed'), 0, ENTRY), UNDER_ADDED);
+});
+
+test('the attachments entry below the entry, under Fixed or in the release below fails', () => {
+  const { all, at, release, attachments } = original();
+  const line = all[attachments];
+  const without = all.toSpliced(attachments, 1);
+  assert.strictEqual(without[at - 1], ENTRY, 'sanity: the entry moved up one line');
+  fails(without.toSpliced(at, 0, line), AFTER);
+  fails(without.toSpliced(under(without, release, '### Fixed'), 0, line), AFTER);
+  const below = without.findIndex((l, i) => i > at && l.startsWith('## '));
+  assert.ok(below !== -1, 'sanity: there is a release below');
+  fails(without.toSpliced(under(without, below, '### Added'), 0, line), AFTER);
+});
+
+test('a heading between the attachments entry and the entry fails', () => {
+  const { all, at } = original();
+  fails(all.toSpliced(at, 0, '### Added'), AFTER);
+  fails(all.toSpliced(at, 0, NAMED), UNDER_ADDED);
 });
 
 // The cells of every row of the adapter contract's event table.
