@@ -24,7 +24,7 @@ If the user already provided enough detail, skip straight to drafting.
 A good skill file has:
 - **Clear trigger:** When should the agent use this skill? Be specific about the user request or situation.
 - **Step-by-step instructions:** Numbered steps, not prose paragraphs. Each step should be a concrete action.
-- **File references:** Specific paths the skill reads from or writes to. Run `ls` if unsure what exists.
+- **File references:** Specific paths the skill reads from or writes to. Run `ls` on the workspace root if unsure what exists.
 - **Output format:** What the result should look like (structure, length, tone).
 - **Boundaries:** What the skill does NOT cover. Which other skill or agent handles adjacent requests.
 - **House style:** UK spelling throughout, and never any em dashes or en dashes.
@@ -88,7 +88,7 @@ Review all skills for quality and consistency.
 ### Per-skill checks
 - [ ] Has a clear, specific purpose (not a vague description)
 - [ ] Instructions are step-by-step, not a wall of prose
-- [ ] File paths reference real workspace locations (verify with `ls`)
+- [ ] File paths reference real workspace locations (verify with `ls` from the workspace root)
 - [ ] Output format is defined
 - [ ] Boundaries are defined (what it doesn't cover)
 - [ ] Slug matches naming convention (lowercase, hyphens, no spaces)

@@ -3129,3 +3129,45 @@ describe('the changelog names the change to approval cards', () => {
     assert.strictEqual(heading, '### Changed', 'under the Changed heading');
   });
 });
+
+// ---------------------------------------------------------------------------
+// scaffold/rundock-guide.md and scaffold/rundock-skills.md: a hint to list
+// files says where
+// ---------------------------------------------------------------------------
+
+describe('Doc\'s guide and skill steps: every hint to run ls names a place in the workspace', () => {
+  // A bare "Run `ls`" leaves Doc to pick the folder, and a folder outside the
+  // workspace shows the person a card asking for access.
+  const read = (name) => fs.readFileSync(path.join(ROOT, 'scaffold', name), 'utf-8');
+  const codeSpans = (line) => [...line.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  const listingLines = (text) => text.split('\n').filter((line) => codeSpans(line).some((span) => /(?:^|[\s;&|])ls(?=\s|$)/.test(span)));
+  // The workspace's own .claude folder, so never one under another path.
+  const namesPlace = (line) => line.includes('workspace root') || /(?:^|[\s`(])(?:\.\/)?\.claude(?=[/\s`)]|$)/.test(line);
+  const placeless = (text) => listingLines(text).filter((line) => !namesPlace(line));
+
+  for (const name of ['rundock-guide.md', 'rundock-skills.md']) {
+    test(`${name}: each line holding the command says where to run it`, () => {
+      const text = read(name);
+      assert.ok(listingLines(text).length >= 2, 'the hints are found, so the check has lines to read');
+      assert.deepStrictEqual(placeless(text), [], 'no hint leaves the place out');
+    });
+
+    test(`${name}: a planted hint that names no place is caught`, () => {
+      const planted = [
+        'Run `ls`',
+        '- [ ] The paths are real (verify with `ls`)',
+        'Run `ls -la` if unsure what exists.',
+        'Run `ls ~/.claude/skills/` to see them.',
+        'Run `ls ../other/.claude/` to see them.',
+      ];
+      const before = placeless(read(name));
+      assert.deepStrictEqual(placeless(`${read(name)}\n${planted.join('\n')}\n`), [...before, ...planted], 'each planted line is reported');
+    });
+  }
+
+  test('a hint that names the workspace root or its .claude folder passes', () => {
+    const fine = ['Run `ls` on the workspace root.', 'Run `ls .claude/skills/` first.', 'Run `ls` on `.claude/`.'];
+    assert.deepStrictEqual(listingLines(fine.join('\n')), fine, 'each is seen as a hint');
+    assert.deepStrictEqual(placeless(fine.join('\n')), [], 'and none is reported');
+  });
+});
