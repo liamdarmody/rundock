@@ -78,12 +78,13 @@ const RUNS = [
 const covers = (matcher, tool) => !matcher || matcher === '*' || new RegExp(`^(?:${matcher})$`).test(tool);
 
 describe('a registered hook that fails blocks a Read, through the installed Claude Code', { skip }, () => {
-  let scaffold, prevDeps, port, bin, env0, version;
+  let scaffold, prevDeps, held, port, bin, env0, version;
 
   before(async () => {
     scaffold = require('../../lib/workspace/scaffold.js');
     prevDeps = scaffold.wireScaffoldDeps({ invalidateAgentCache() {}, rebaselineAgentsWatcher() {} });
-    port = await require('../helpers/code-mode-fixture.js').closedPort();
+    held = await require('../helpers/code-mode-fixture.js').holdPort();
+    port = held.port;
     // The installed Claude Code, never the test stub. A session that launched
     // this marks its environment, and a nested launch is refused, so the mark
     // is dropped. Rundock's own variables are set below, never inherited.
@@ -95,7 +96,10 @@ describe('a registered hook that fails blocks a Read, through the installed Clau
     version = String(spawnSync(bin, ['--version'], { encoding: 'utf8', env: env0 }).stdout || '').trim();
   });
 
-  after(() => { if (scaffold) scaffold.wireScaffoldDeps(prevDeps); });
+  after(async () => {
+    if (held) await held.release();
+    if (scaffold) scaffold.wireScaffoldDeps(prevDeps);
+  });
 
   test('the Claude Code version', (t) => { t.diagnostic(`claude --version: ${version}`); });
 

@@ -663,15 +663,17 @@ describe('a cd target is trusted only when its real path is inside', () => {
 describe('through the real hook', () => {
   const outside = fx.outsideTempRoot();
   const SKIP = outside.skip || false;
-  let world, capture, deadPort;
+  let world, capture, held, deadPort;
   before(async () => {
     if (SKIP) return;
     world = fx.buildWorld(outside.dir);
     fs.mkdirSync(path.join(world.ws, '.rundock', 'scratch', 'data'), { recursive: true });
     capture = await fx.startCaptureServer();
-    deadPort = await fx.closedPort();
+    held = await fx.holdPort();
+    deadPort = held.port;
   });
   after(async () => {
+    if (held) await held.release();
     if (capture) await capture.close();
     if (outside.dir) fs.rmSync(outside.dir, { recursive: true, force: true });
   });

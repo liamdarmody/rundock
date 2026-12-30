@@ -24,7 +24,7 @@ const fx = require('../helpers/code-mode-fixture.js');
 const SHARED = path.join(__dirname, '..', '..', 'public', 'read-only-shell.js');
 const root = fx.outsideTempRoot();
 const SKIP = root.skip || false;
-let world, capture, deadPort, settings, hooks, viewFails, refuser;
+let world, capture, held, deadPort, settings, hooks, viewFails, refuser;
 // A stand-in that answers no, for the refused card.
 const refused = new Map();
 
@@ -35,7 +35,8 @@ before(async () => {
   hooks = path.join(world.home, '.claude', 'hooks');
   fx.write(path.join(hooks, 'pretool.sh'), '');
   capture = await fx.startCaptureServer();
-  deadPort = await fx.closedPort();
+  held = await fx.holdPort();
+  deadPort = held.port;
   refuser = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
@@ -52,6 +53,7 @@ before(async () => {
   fs.writeFileSync(viewFails, `require(${JSON.stringify(SHARED)}).shellViewSeam.beforeReading = () => { throw new Error('forced failure'); };\n`);
 });
 after(async () => {
+  if (held) await held.release();
   if (capture) await capture.close();
   if (refuser) { refuser.closeAllConnections(); await new Promise((resolve) => refuser.close(resolve)); }
   if (root.dir) fs.rmSync(root.dir, { recursive: true, force: true });

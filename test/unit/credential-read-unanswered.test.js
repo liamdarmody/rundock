@@ -37,8 +37,8 @@ const { spawn } = require('node:child_process');
 const { isDeepStrictEqual } = require('node:util');
 const { secretsRegistry } = require('../../scripts/permission-hook.js');
 const { unansweredNotice, UNATTENDED_NEXT } = require('../../scripts/refusal-notice.js');
-// A port nothing listens on: Rundock has quit, crashed or is restarting.
-const { closedPort } = require('../helpers/code-mode-fixture.js');
+// A held port nobody answers on: Rundock has quit, crashed or is restarting.
+const { holdPort } = require('../helpers/code-mode-fixture.js');
 
 const RECORD = process.env.RUNDOCK_RECORD_HOOK || '';
 const HOOK = RECORD || path.join(__dirname, '..', '..', 'scripts', 'permission-hook.js');
@@ -145,6 +145,7 @@ const WRITE_REFUSED_ON_MAIN = [['Notes mode', 'a delete of a credential file', '
 const asked = new Map();
 let recording;
 let garbled;
+let held;
 let closed;
 let runs = 0;
 const recorded = {};
@@ -170,9 +171,11 @@ before(async () => {
     res.end(JSON.stringify({ allow: false }));
   });
   garbled = await listen((body, res) => res.end('this is not a reply'));
-  closed = await closedPort();
+  held = await holdPort();
+  closed = held.port;
 });
 after(async () => {
+  if (held) await held.release();
   for (const s of [recording, garbled]) if (s) await new Promise(r => s.close(r));
   if (RECORD) fs.writeFileSync(FIXTURE, JSON.stringify(Object.fromEntries(Object.keys(recorded).sort().map(k => [k, recorded[k]])), null, 1) + '\n');
   fs.rmSync(root, { recursive: true, force: true });

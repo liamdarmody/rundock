@@ -698,7 +698,7 @@ describe('the most common next step', POSIX, () => {
 describe('through the hook, in Code mode and in Notes mode', () => {
   const outside = fx.outsideTempRoot();
   const SKIP = outside.skip || (process.platform === 'win32' && 'bash on a macOS or Linux host') || false;
-  let world, capture, deadPort, red, asks;
+  let world, capture, held, deadPort, red, asks;
   before(async () => {
     if (SKIP) return;
     world = fx.buildWorld(outside.dir);
@@ -707,9 +707,11 @@ describe('through the hook, in Code mode and in Notes mode', () => {
     red = lines(world.ws);
     asks = STILL_ASKS(world.home, world.ws);
     capture = await fx.startCaptureServer();
-    deadPort = await fx.closedPort();
+    held = await fx.holdPort();
+    deadPort = held.port;
   });
   after(async () => {
+    if (held) await held.release();
     if (capture) await capture.close();
     if (outside.dir) fs.rmSync(outside.dir, { recursive: true, force: true });
   });

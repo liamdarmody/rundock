@@ -13,11 +13,11 @@ const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { JSDOM } = require('jsdom');
 
 const h = require('../helpers/harness.js');
+const { holdPort } = require('../helpers/code-mode-fixture.js');
 const auth = require('../../lib/auth/index.js');
 const ROUTER = require('../../lib/http-router.js');
 
@@ -29,12 +29,17 @@ let client;
 let chat;
 let settings;
 let dom;
+// A held port nobody answers on: Rundock has quit, or never answered.
+let held;
+let deadPort;
 // Everything the view sent, in order. It goes to the real server as well.
 const sent = [];
 
 before(async () => {
   await h.boot();
   client = await h.connect();
+  held = await holdPort();
+  deadPort = held.port;
   // The chat view as index.html loads it: browser modules reaching their
   // siblings as globals. Its socket is this test's own connection to the real
   // server, so what a button sends is what the server acts on.
@@ -68,12 +73,13 @@ before(async () => {
   settings = require('../../public/views/settings.js');
 });
 after(async () => {
+  if (held) await held.release();
   await h.shutdown();
   if (dom) dom.window.close();
 });
 
 // The real hook, given one tool call on stdin, in Notes mode. `port` is
-// Rundock's by default; a closed one stands for Rundock not running. `token`
+// Rundock's by default; the held one stands for Rundock not running. `token`
 // is a routine run's own, for a request no conversation owns.
 function runHook(toolName, convo, port = h.port, token = null) {
   return new Promise((resolve, reject) => {
@@ -192,22 +198,13 @@ describe('names that only look like a send are graded as before', () => {
   });
 });
 
-// A port nothing listens on: Rundock has quit, or never answered.
-async function closedPort() {
-  const s = http.createServer();
-  await new Promise((r) => s.listen(0, '127.0.0.1', r));
-  const { port } = s.address();
-  await new Promise((r) => s.close(r));
-  return port;
-}
-
 describe('when Rundock cannot be asked', () => {
   // An agent still running after Rundock has stopped, a routine's included,
   // meets a hook with nobody to ask. Ordinary work carries on; a send or a
   // delete through a connector is refused, because nobody saw it.
   for (const action of ['send_message', 'replyToThread', 'forward_email', 'delete_event', 'archiveThread']) {
     test(`${action} is refused, and the agent is told why`, async () => {
-      const out = await runHook(MAIL(action), CONVO, await closedPort());
+      const out = await runHook(MAIL(action), CONVO, deadPort);
       assert.strictEqual(out.decision, 'deny');
       assert.match(out.reason, /^Rundock server unreachable\. /);
       assert.strictEqual(out.reason, 'Rundock server unreachable. A connector action that sends, replies, forwards, deletes or archives '
@@ -216,12 +213,12 @@ describe('when Rundock cannot be asked', () => {
   }
 
   test('a draft carries on as before', async () => {
-    assert.deepStrictEqual(await runHook(MAIL('create_draft'), CONVO, await closedPort()),
+    assert.deepStrictEqual(await runHook(MAIL('create_draft'), CONVO, deadPort),
       { decision: 'allow', reason: 'Rundock server unreachable.' });
   });
 
   test('a read carries on as before', async () => {
-    assert.deepStrictEqual(await runHook(MAIL('get_sent_items'), CONVO, await closedPort()),
+    assert.deepStrictEqual(await runHook(MAIL('get_sent_items'), CONVO, deadPort),
       { decision: 'allow', reason: 'Auto-approved: MCP read' });
   });
 });

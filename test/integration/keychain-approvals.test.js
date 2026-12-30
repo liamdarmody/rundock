@@ -14,12 +14,12 @@ const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const http = require('node:http');
 const os = require('node:os');
 const { spawn, execFileSync } = require('node:child_process');
 const { JSDOM } = require('jsdom');
 
 const h = require('../helpers/harness.js');
+const fx = require('../helpers/code-mode-fixture.js');
 const RP = require('../../public/permissions.js');
 
 const HOOK = path.join(__dirname, '..', '..', 'scripts', 'permission-hook.js');
@@ -102,17 +102,22 @@ const POSITIONS = [
 // a target under one would leave a test of the withheld folder with no folder
 // to withhold. The Code-mode fixture helper finds such a place, or says why
 // there is none, and those tests skip with that reason.
-const OUTSIDE = require('../helpers/code-mode-fixture.js').outsideTempRoot();
+const OUTSIDE = fx.outsideTempRoot();
 
 let client;
 let chat;
 let settings;
 let dom;
+// A held port nobody answers on: Rundock has quit, or never answered.
+let held;
+let deadPort;
 const sent = [];
 
 before(async () => {
   await h.boot();
   client = await h.connect();
+  held = await fx.holdPort();
+  deadPort = held.port;
   dom = new JSDOM('<!doctype html><div id="messages"></div><div id="tool-allows-block"></div>'
     + '<div id="approvals-dock" hidden><span class="approvals-dock-count"></span><div class="approvals-dock-list"></div></div>');
   global.window = dom.window;
@@ -139,13 +144,14 @@ before(async () => {
   settings = require('../../public/views/settings.js');
 });
 after(async () => {
+  if (held) await held.release();
   if (OUTSIDE.dir) fs.rmSync(OUTSIDE.dir, { recursive: true, force: true });
   await h.shutdown();
   if (dom) dom.window.close();
 });
 
 // The real hook, given one Bash call on stdin. `port` is Rundock's by default;
-// a closed one stands for Rundock not running. `platform` is the one the hook
+// the held one stands for Rundock not running. `platform` is the one the hook
 // judges for; `seams: false` names it without the flag that lets it count.
 function runHook(command, { mode, port = h.port, convo = CONVO, platform = MAC, seams = true }) {
   return new Promise((resolve, reject) => {
@@ -255,15 +261,6 @@ function repositoryWithUnsavedWork() {
   fs.writeFileSync(path.join(dir, 'drafts', 'plan.md'), 'not saved anywhere\n');
 }
 
-// A port nothing listens on: Rundock has quit, or never answered.
-async function closedPort() {
-  const s = http.createServer();
-  await new Promise((r) => s.listen(0, '127.0.0.1', r));
-  const { port } = s.address();
-  await new Promise((r) => s.close(r));
-  return port;
-}
-
 for (const mode of MODES) {
   const Mode = mode === 'code' ? 'Code mode' : 'Notes mode';
   describe(`${Mode}: on a host that is not a Mac, security is graded as before`, () => {
@@ -274,7 +271,7 @@ for (const mode of MODES) {
       const before = mode === 'code'
         ? { decision: 'allow', reason: 'Auto-approved: workspace is in Code mode' }
         : { decision: 'allow', reason: 'Rundock server unreachable.' };
-      assert.deepStrictEqual(await runHook(K, { mode, port: await closedPort(), platform: NOT_MAC }), before);
+      assert.deepStrictEqual(await runHook(K, { mode, port: deadPort, platform: NOT_MAC }), before);
     });
   });
 
@@ -283,7 +280,7 @@ for (const mode of MODES) {
     // hook judges for the host it is on, whichever that is.
     test('a platform named without the flag changes nothing', async () => {
       const other = process.platform === 'darwin' ? NOT_MAC : MAC;
-      const out = await runHook(K, { mode, port: await closedPort(), platform: other, seams: false });
+      const out = await runHook(K, { mode, port: deadPort, platform: other, seams: false });
       assert.strictEqual(out.decision === 'deny', process.platform === 'darwin', JSON.stringify(out));
     });
   });
@@ -303,7 +300,7 @@ for (const mode of MODES) {
         repositoryWithUnsavedWork();
         const r = await assertAsks(command, mode, 'unsaved-work');
         assert.ok(r.context.includes(`${SENTENCE} ${LOST}`), `the card names both: ${r.context}`);
-        assert.deepStrictEqual(await runHook(command, { mode, port: await closedPort() }), { decision: 'deny', reason: refusedFor(true) });
+        assert.deepStrictEqual(await runHook(command, { mode, port: deadPort }), { decision: 'deny', reason: refusedFor(true) });
       });
     }
   });
@@ -336,17 +333,15 @@ for (const mode of MODES) {
 
   describe(`${Mode}: when Rundock cannot be asked`, () => {
     test('every Keychain command is refused, and the agent is told why', async () => {
-      const port = await closedPort();
       for (const [command, also] of [...ASKS.map(c => [c]), ...POSITIONS.map(([, c, a]) => [c, a])]) {
-        assert.deepStrictEqual(await runHook(command, { mode, port }), { decision: 'deny', reason: refusedFor(also) }, command);
+        assert.deepStrictEqual(await runHook(command, { mode, port: deadPort }), { decision: 'deny', reason: refusedFor(also) }, command);
       }
     });
     test('what only displays carries on as before', async () => {
-      const port = await closedPort();
       const before = mode === 'code'
         ? { decision: 'allow', reason: 'Auto-approved: workspace is in Code mode' }
         : { decision: 'allow', reason: 'Rundock server unreachable.' };
-      for (const command of DISPLAYS) assert.deepStrictEqual(await runHook(command, { mode, port }), before, command);
+      for (const command of DISPLAYS) assert.deepStrictEqual(await runHook(command, { mode, port: deadPort }), before, command);
     });
   });
 
@@ -394,7 +389,7 @@ describe('Code mode: the platform seam moves the Keychain gate alone', () => {
     test(`${command}, with the seam naming win32, still always asks`, async () => {
       repositoryWithUnsavedWork();
       for (const platform of [MAC, 'win32']) {
-        assert.deepStrictEqual(await runHook(command, { mode: 'code', port: await closedPort(), platform }),
+        assert.deepStrictEqual(await runHook(command, { mode: 'code', port: deadPort, platform }),
           { decision: 'deny', reason: CANNOT_UNDO }, platform);
       }
     });

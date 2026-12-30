@@ -73,10 +73,13 @@ describe('the line Rundock leaves reaches the agent', { skip: SKIP }, () => {
   });
 
   test('with the server unreachable the hook still answers, with no line', async () => {
-    const env = fx.hookEnv(world, { port: await fx.closedPort() });
-    const out = await answer(env, 'ls');
-    assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'allow');
-    assert.strictEqual(out.hookSpecificOutput.additionalContext, undefined);
+    const held = await fx.holdPort();
+    try {
+      const env = fx.hookEnv(world, { port: held.port });
+      const out = await answer(env, 'ls');
+      assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'allow');
+      assert.strictEqual(out.hookSpecificOutput.additionalContext, undefined);
+    } finally { await held.release(); }
   });
 });
 
