@@ -390,8 +390,8 @@ body.light .stopped-detail { background: var(--elevated); }
 .msg-files .att-chip.gone .att-tile { background: transparent; }
 .msg-files .att-chip.gone .att-name, .msg-files .att-chip.gone .att-meta, .msg-files .att-chip.gone .att-tile { color: var(--text-1); }
 /* A sent image or PDF open over the conversation, on the palette's scrim
-   (.palette-overlay), inset from the window's edges. */
-.sent-file { position: absolute; inset: 20px; display: flex; flex-direction: column; overflow: hidden; background: var(--elevated); border: 1px solid var(--border); border-radius: var(--radius-xl); }
+   (.palette-overlay), starting below the top bar. */
+.sent-file { position: absolute; inset: calc(var(--topbar-height) + 12px) 20px 20px; display: flex; flex-direction: column; overflow: hidden; background: var(--elevated); border: 1px solid var(--border); border-radius: var(--radius-xl); }
 .sent-file-head { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--border); }
 .sent-file-title { flex: 1; min-width: 0; }
 .sent-file-name { font-size: var(--caption); font-weight: 600; line-height: 1.35; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
