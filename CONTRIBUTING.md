@@ -102,7 +102,7 @@ it is for, which is usually the question you actually have.
 
 Every entry in `CHANGELOG.md` should follow the same shape so release notes read consistently from version to version. The mechanics of the `## Unreleased` heading are covered in Conventions above; this section covers the content.
 
-- **Opening paragraph.** 1-3 sentences describing what the user now experiences, written from the user's point of view rather than from the implementer's. Lead with the behaviour change, not with what was built.
+- **Opening paragraph.** 1-3 sentences describing what the user now experiences, written from the user's point of view rather than from the implementer's. Lead with the behaviour change, not with what was built. Don't add a general line such as "Updating is recommended": mention updating only when someone is at risk if they wait, and say why.
 - **Sections.** Use `### Added`, `### Changed`, and `### Fixed` in that order (per Keep a Changelog). Omit any section with no entries.
 - **Bullets.** Each bullet starts with a short title in bold followed by a colon: `- **Short user-visible behaviour title:** body`. The title is a behaviour statement, not an internal component name.
 - **Bullet body.** Use before-and-after framing where relevant ("was X, is now Y"). Be concrete and specific. Technical detail is welcome when it clarifies what actually changed, but it should support the behaviour description, not replace it.
