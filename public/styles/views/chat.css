@@ -105,7 +105,7 @@
    of the four places that needed it, which is why the path and the Show
    command disclosure sat flush left while the sentence above them and the
    buttons below them were indented. */
-.permission-card { background: var(--permission-card); border-radius: var(--radius-xl); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; --permission-text-column: 24px; }
+.permission-card { background: var(--permission-card); border-radius: var(--radius-xl); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; --permission-text-column: 24px; }
 .permission-card.risk-low { border: 1px solid var(--border); }
 .permission-card.risk-medium { border: 1px solid var(--border); }
 .permission-card.risk-high { border: 1px solid var(--attention); }

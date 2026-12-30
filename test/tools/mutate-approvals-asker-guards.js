@@ -170,8 +170,8 @@ const MUTATIONS = [
     "  view.addEventListener('resize', measure);\n",
     ''],
   [DOCK_CSS, 'the origin line is drawn in the stronger secondary text colour',
-    'letter-spacing: 0.02em; color: var(--text-2-strong); padding-left',
-    'letter-spacing: 0.02em; color: var(--text-2); padding-left'],
+    'letter-spacing: 0.02em; color: var(--text-2-strong); }',
+    'letter-spacing: 0.02em; color: var(--text-2); }'],
 ];
 
 const REPORTER = ['--test-reporter', 'spec'];
