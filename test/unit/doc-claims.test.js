@@ -3179,21 +3179,20 @@ describe('Doc\'s guide and skill steps: every hint to run ls names a place in th
 
 describe('Doc\'s guide and skill steps: a skill is made from the workspace\'s own files', () => {
   // Asked for a small skill, Doc listed the person's other folders, and each
-  // look showed a card asking for access the task did not need.
-  const RULE = 'Make a skill from the workspace\'s own files and no others, unless the user asked you to use one. '
-    + 'To make it, never list or read anything outside the workspace, such as the home folder, other projects or the folder Rundock is installed in, '
-    + 'except a file or folder the user asked you to use.';
+  // look showed a card asking for access the task did not need. That an
+  // existing workspace is given the words when it is opened is proven in
+  // test/integration/skill-words-on-open.test.js.
   const sectionOf = (text, heading, next) => {
     const from = text.indexOf(`\n${heading}\n`);
     const to = text.indexOf(next, from + 1 + heading.length);
     return from < 0 ? '' : text.slice(from, to < 0 ? undefined : to);
   };
   const files = [
-    { name: 'rundock-guide.md', heading: '### Creating and editing skills', next: '\n#', target: ['.claude', 'agents', 'rundock-guide.md'] },
-    { name: 'rundock-skills.md', heading: '## Create a skill', next: '\n## ', target: ['.claude', 'skills', 'rundock-skills', 'SKILL.md'] },
+    { name: 'rundock-guide.md', heading: '### Creating and editing skills', next: '\n#' },
+    { name: 'rundock-skills.md', heading: '## Create a skill', next: '\n## ' },
   ].map((file) => {
     const text = fs.readFileSync(path.join(ROOT, 'scaffold', file.name), 'utf-8');
-    return { ...file, text, section: sectionOf(text, file.heading, file.next) };
+    return { ...file, section: sectionOf(text, file.heading, file.next) };
   });
 
   for (const { name, heading, section } of files) {
@@ -3224,23 +3223,4 @@ describe('Doc\'s guide and skill steps: a skill is made from the workspace\'s ow
       assert.doesNotMatch(line, /iz(?:e|es|ed|ing|ation)\b|yz(?:e|es|ed|ing)\b|\b(?:color|behavior|favor|honor|center|catalog|canceled|traveled|license)\b/i, 'UK spelling');
     });
   }
-
-  test('a workspace still holding the older text of both files is given the new sections when it is opened', () => {
-    // Opening a workspace runs this sync, which replaces a copy that differs.
-    const scaffold = require('../../lib/workspace/scaffold.js');
-    const older = files.map(({ name, text, section }) => {
-      assert.ok(section.includes(`\n${RULE}\n`), `${name} ships the words in its section`);
-      return text.replace(`\n${RULE}\n`, '\n')
-        .replace('Run `ls` on the workspace root if unsure', 'Run `ls` if unsure')
-        .replace('(verify with `ls` from the workspace root)', '(verify with `ls`)');
-    });
-    const dir = makeWorkspace({ agents: { 'rundock-guide': older[0] }, skills: { 'rundock-skills': older[1] } });
-    const held = ({ target }) => fs.readFileSync(path.join(dir, ...target), 'utf-8');
-    for (const file of files) assert.ok(!held(file).includes('outside the workspace, such as'), `${file.name} starts without the words`);
-    scaffold.scaffoldWorkspace(dir);
-    for (const file of files) {
-      assert.ok(sectionOf(held(file), file.heading, file.next).includes(RULE), `${file.name} has the words in its section afterwards`);
-      assert.strictEqual(held(file), file.text, `${file.name} is the shipped one, byte for byte`);
-    }
-  });
 });
