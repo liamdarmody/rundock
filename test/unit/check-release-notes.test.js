@@ -15,6 +15,9 @@ const path = require('node:path');
 
 const { LIMITS, faultsIn, isTagged, main } = require('../../scripts/check-release-notes.js');
 
+const { REQUIRED_CI_CHECKS } = require('../../scripts/release-ci.js');
+const { readWorkflow } = require('../helpers/workflow-text.js');
+
 const ROOT = path.join(__dirname, '..', '..');
 const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
 
@@ -293,5 +296,24 @@ describe('the command', () => {
     const ran = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
     assert.strictEqual(ran.status, 1, ran.stderr);
     assert.match(ran.stdout + ran.stderr, /could not read the version in package\.json/);
+  });
+});
+
+describe('the CI job that runs it', () => {
+  test('the hygiene job runs it as a step of its own, on every run, and its failure counts', () => {
+    const { hygiene } = readWorkflow('ci.yml').jobs;
+    const steps = hygiene.steps.filter((s) => (s.run || '').includes('check-release-notes'));
+    assert.deepStrictEqual(steps.map((s) => s.run), ['node scripts/check-release-notes.js']);
+    assert.strictEqual(steps[0].if, undefined);
+    assert.strictEqual(steps[0].continueOnError, undefined);
+    assert.strictEqual(hygiene.if, undefined);
+    assert.strictEqual(hygiene.continueOnError, undefined);
+    assert.ok(REQUIRED_CI_CHECKS.includes(hygiene.name), `a release does not need the job "${hygiene.name}"`);
+  });
+
+  test('CI runs on each pull request and on main', () => {
+    const on = read('.github', 'workflows', 'ci.yml').split('\non:\n')[1].split('\npermissions:')[0];
+    assert.ok(on.includes('  push:\n    branches: [main]\n'));
+    assert.ok(/^ {2}pull_request:\n(?! {4})/m.test(on));
   });
 });
