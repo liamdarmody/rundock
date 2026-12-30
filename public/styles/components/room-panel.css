@@ -37,7 +37,7 @@
 /* The composer's Stop as its words, where it stops everyone. */
 .send-btn.cancel.stop-all, .send-btn.cancel.stop-all:hover { width: auto; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: none; font-size: var(--caption); white-space: nowrap; color: var(--text-2-strong); }
 .send-btn.stop-all > svg { display: none; }
-.permission-origin > .room-bolt { width: 14px; height: 14px; }
+.permission-origin > .room-bolt { width: 14px; height: 18px; }
 /* The lines about helpers, in the stopped notice (views/chat.css): an error or
    a path has no spaces to break at, and a lead's end is the title alone. */
 .stopped-title, .stopped-reason { overflow-wrap: anywhere; }
@@ -51,7 +51,7 @@
 .allow-helpers { display: flex; flex-direction: column; gap: 6px; padding-left: var(--permission-text-column); min-width: 0; }
 .allow-helper { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--caption); }
 .allow-helper > .avatar::before { content: attr(data-icon); }
-.allow-helper-name { flex-shrink: 0; font-weight: 600; color: var(--text-1); }
+.allow-helper-name { flex-shrink: 0; max-width: 70%; font-weight: 600; color: var(--text-1); }
 .allow-helper-task { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-1); }
 .allow-rate { font-size: var(--caption); color: var(--text-2-strong); }
 @media (max-width: 480px) {

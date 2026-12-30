@@ -13,8 +13,14 @@
 .approvals-dock-list { display: flex; flex-direction: column; gap: 8px; padding: 10px; overflow-y: auto; }
 .approvals-dock-list > .msg-permission { max-width: 100%; align-self: stretch; }
 /* Who is asking, above the card's own header. A conversation's card leads with
-   the asker's avatar, which holds no text: its glyph is drawn from data-icon. */
-.permission-origin { display: flex; align-items: center; gap: 8px; font-size: var(--label); font-weight: 600; letter-spacing: 0.02em; color: var(--text-2-strong); padding-left: var(--permission-text-column); }
+   the asker's avatar, which holds no text: its glyph is drawn from data-icon.
+   The card's two columns: the avatar, or the helper icon, is centered over the
+   card's own icon, and the words start where the title's do, with or without
+   one before them. An 18px line keeps the avatar beside the first of them. */
+.permission-origin { display: grid; grid-template-columns: calc(var(--permission-text-column) - 8px) minmax(0, 1fr); column-gap: 8px; align-items: start; font-size: var(--label); font-weight: 600; letter-spacing: 0.02em; color: var(--text-2-strong); }
+.permission-origin > :last-child { grid-column: 2; }
+.permission-origin > * + span { line-height: 18px; }
+.permission-origin > .avatar, .permission-origin > .room-bolt { justify-self: center; }
 .permission-origin.unattributed { color: var(--attention); }
 .permission-origin > .avatar::before { content: attr(data-icon); }
 @media (prefers-reduced-motion: reduce) { .approvals-dock { animation: none; } }
