@@ -61,7 +61,8 @@ async function draw(page, message, { dock = false, names = {} } = {}) {
   }, { given: message, inDock: dock, renamed: names });
   const card = page.locator(`${dock ? '#approvals-dock' : '#messages'} #perm-columns-e2e`);
   await expect(card, 'the card is drawn').toBeVisible();
-  await card.evaluate((n) => Promise.all(n.getAnimations({ subtree: true }).map((a) => a.finished)));
+  // Counted, not awaited: an animation's finished promise rejects when it is cancelled.
+  await expect.poll(() => card.evaluate((n) => n.getAnimations({ subtree: true }).filter((a) => a.playState !== 'finished').length), { message: 'the card has stopped moving' }).toBe(0);
   return made;
 }
 
