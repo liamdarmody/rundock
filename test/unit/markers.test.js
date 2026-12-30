@@ -173,6 +173,23 @@ test('a fence after a blank line opens no wrapper, so both its lines stay', () =
   assert.strictEqual(savedAgent(`\n${body}\n`), body);
 });
 
+test('a tilde wrapper loses both its lines', () => {
+  assert.strictEqual(savedAgent(`${fence(3, '~')}markdown\nBody.\n${fence(3, '~')}\n`), 'Body.');
+});
+
+test('a four-tilde wrapper loses both its lines and the file keeps its own last fence', () => {
+  const body = `Example:\n\n${fence(3, '~')}yaml\nname: alpha\n${fence(3, '~')}`;
+  assert.strictEqual(savedAgent(`${fence(4, '~')}markdown\n${body}\n${fence(4, '~')}\n`), body);
+});
+
+test('an opening tilde fence with no closing fence is removed and the rest of the body kept', () => {
+  assert.strictEqual(savedAgent(`${fence(3, '~')}markdown\nLine one.\nLine two.\n`), 'Line one.\nLine two.');
+});
+
+test('a last backtick fence inside an unclosed tilde wrapper is the file\'s own and stays', () => {
+  assert.strictEqual(savedAgent(`${fence(3, '~')}markdown\n${AGENT_ENDING_IN_FENCE}\n`), AGENT_ENDING_IN_FENCE);
+});
+
 test('SAVE_SKILL marker produces a save_skill action', () => {
   const text = '<!-- RUNDOCK:SAVE_SKILL name=my-skill -->\nSkill body.\n<!-- /RUNDOCK:SAVE_SKILL -->';
   const { actions } = scanMarkers(text);
