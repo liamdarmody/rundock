@@ -14,8 +14,9 @@
 //   - Code fences directly inside a save block are cosmetic formatting and
 //     are stripped; inner fences in the body are preserved (fences are NOT
 //     parsing delimiters, so frontmatter templates with fenced examples
-//     survive intact). The closing fence goes only with an opening one, so
-//     a body that ends with its own fenced block keeps it.
+//     survive intact). The closing fence goes only with an opening one, and
+//     only when it is at least as long, so a body that ends with its own
+//     fenced block keeps it.
 //   - Action order matches the historical scan order: agent saves, skill
 //     saves, skill deletes, agent deletes, in text order within each kind.
 //   - DELEGATE honours the FIRST marker only; RETURN is a boolean.
@@ -28,12 +29,16 @@
 
   // Strip a single cosmetic code fence wrapping a save block's content. A
   // closing fence is the wrapper's only when an opening fence starts the
-  // content: a body that ends with its own fenced block keeps its last fence.
+  // content, and only when it is at least as long: a body that ends with its
+  // own fenced block keeps its last fence.
   /** @param {string} content */
   function stripCosmeticFence(content) {
-    const opening = /^```[^\n]*\n/.exec(content);
+    const opening = /^(`{3,})[^\n]*\n/.exec(content);
     if (!opening) return content.trim();
-    return content.slice(opening[0].length).replace(/\n```\s*$/, '').trim();
+    const body = content.slice(opening[0].length).trimEnd();
+    const last = body.slice(body.lastIndexOf('\n') + 1);
+    const closes = last.startsWith(opening[1]) && last === opening[1][0].repeat(last.length);
+    return (closes ? body.slice(0, -last.length) : body).trim();
   }
 
   // Scan response text for RUNDOCK markers. Returns:
