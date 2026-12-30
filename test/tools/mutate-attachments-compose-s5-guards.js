@@ -10,12 +10,13 @@
 // names its images "Pasted image", then "Pasted image 2" and on, and leaves
 // text on the clipboard to the field. A drag of files over the conversation
 // is taken by the composer, and one let go anywhere else in the window opens
-// nothing. A PDF for an agent on Codex is held with Send off until it goes. A
-// file's name is only ever text. Each of those is a small rule that can be
-// deleted with adding still looking alive in most tests, which is why each is
-// broken on purpose here and a test must go red for it. The colors that let
-// the field's quieter lines be read are rules too, and are broken the same
-// way.
+// nothing. A PDF for an agent on Codex is refused as it is added, and one
+// added before the conversation moved to Codex is held with Send off until it
+// goes. A file's name is only ever text. Each of those is a small rule that
+// can be deleted with adding still looking alive in most tests, which is why
+// each is broken on purpose here and a test must go red for it. The colors
+// that let the field's quieter lines be read are rules too, and are broken
+// the same way.
 //
 // An image is fitted to the limits as it is added: scaled to 2,576 px, then
 // stepped down as JPEG when opaque or as smaller PNG when not, or refused
@@ -88,8 +89,8 @@ const MUTATIONS = [
 
   // ===== THE MESSAGES STACK UNTIL AN ADD ATTACHES =====
   [ADD, 'an add that attaches replaces the earlier messages',
-    '  composer.notices = own.concat(heldPdfs(',
-    '  composer.notices = composer.notices.concat(own, heldPdfs('],
+    '  composer.notices = own.concat(composer.held',
+    '  composer.notices = composer.notices.concat(own, composer.held'],
   [ADD, 'an add that attaches none adds its messages to the earlier ones',
     '    composer.notices = composer.notices.concat(own);\n',
     '    composer.notices = own;\n'],
@@ -110,16 +111,22 @@ const MUTATIONS = [
     '  if (carriesFiles(event)) event.preventDefault();',
     '  event.preventDefault();'],
 
-  // ===== THE CODEX HOLD =====
+  // ===== A PDF FOR AN AGENT ON CODEX =====
+  [ADD, 'a PDF added for an agent on Codex is refused',
+    "    if (checked[i].type === 'pdf' && onCodex(convoId)) { own.push(refusalWording({ code: 'codex-pdf', name: file.name }, 1)); return; }\n",
+    ''],
   [ADD, 'Send is not ready while a PDF is held for Codex',
     '  if (composer && (composer.waiting || composer.adds || sendHeld(activeConversation.id))) return false;',
     '  if (composer && (composer.waiting || composer.adds)) return false;'],
   [ADD, 'Send is off while a PDF is held for Codex',
     '  if (activeConversation) button.disabled = sendWaiting(activeConversation.id) || sendHeld(activeConversation.id);',
     '  if (activeConversation) button.disabled = sendWaiting(activeConversation.id);'],
-  [ADD, 'an add beside a held PDF explains only the PDFs it brings',
-    'heldPdfs(convoId, composer.held ? passed : composer.files)',
+  [ADD, 'an add beside a held PDF does not explain it again',
+    'composer.held ? [] : heldPdfs(convoId, composer.files)',
     'heldPdfs(convoId, composer.files)'],
+  [ADD, 'a hold that begins during an add explains the PDFs it holds',
+    'composer.held ? [] : heldPdfs(convoId, composer.files).map(codexNotice)',
+    '[]'],
 
   // ===== A NAME IS TEXT =====
   [ADD, 'a message\'s title shows its file\'s name as text',
