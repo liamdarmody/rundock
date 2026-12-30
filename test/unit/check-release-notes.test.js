@@ -91,6 +91,28 @@ describe('the opening', () => {
     assert.deepStrictEqual(withOpening('One ``a ` b. c`` more', '`d. e', 'f. g`. Two. Three.'), []);
   });
 
+  test('a mark after an escaped backtick ends a sentence, so a fourth one there is a fault', () => {
+    assertOne(withOpening('One. Two. Three. \\`Four. more\\` '), 3, /opening has 4 sentences, and the limit is 3/);
+  });
+
+  test('sentences between two escaped backticks are counted with the ones around them', () => {
+    assertOne(withOpening('One. A literal \\`two. three. four.\\` appears here.'), 3, /opening has 4 sentences, and the limit is 3/);
+  });
+
+  test('a backtick opens code after an even number of backslashes, and not after an odd one', () => {
+    assert.deepStrictEqual(withOpening('One \\\\`a. b? c! d.` more. Two. Three.'), []);
+    assertOne(withOpening('One \\\\\\`a. b? c! d\\` more.'), 3, /opening has 4 sentences/);
+  });
+
+  test('a backslash inside code does not stop the next backtick from closing it', () => {
+    assert.deepStrictEqual(withOpening('One `a. b. c\\` more. Two.'), []);
+    assertOne(withOpening('One `a\\` more. Two. Three. Four `b`.'), 3, /opening has 4 sentences/);
+  });
+
+  test('an escaped backtick directly before code leaves it as code', () => {
+    assert.deepStrictEqual(withOpening('One \\``a. b? c! d.` more. Two. Three.'), []);
+  });
+
   test('all of the notes are the opening when they have no section', () => {
     assert.deepStrictEqual(faults(PATCH, 'One.', '', 'Two. Three.'), []);
     assertOne(faults(PATCH, 'One.', '', 'Two. Three.', '', 'Four.'), 3, /opening has 4 sentences/);

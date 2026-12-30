@@ -28,8 +28,11 @@ const SECTIONS = ['Added', 'Changed', 'Fixed'];
 
 const ENTRY = /^(?:[-*+]|\d+[.)])(?=\s|$)/;
 const TITLE = /^- \*\*\S(?:(?!\*\*)[^])*:\*\*\s/;
-// Code in backticks, closed by as many as opened it, within one paragraph.
-const CODE = /(?<!`)(`+)(?!`)(?:(?!\n\s*\n)[^])*?(?<!`)\1(?!`)/g;
+// Code in backticks, closed by as many as opened it, within one paragraph. A
+// backslash escapes a backtick or a backslash outside code, but not inside it.
+// Escapes and backticks that open nothing match on their own, so that no code
+// starts partway through them; they hold no sentence mark to lose.
+const CODE = /\\[\\`]|(`+)(?!`)(?:(?:(?!\n\s*\n)[^])*?(?<!`)\1(?!`))?/g;
 const SENTENCE_END = /[.?!]["'”’»)\]}]*(?=\s|$)/g;
 const UPDATING = /\bupdating[\s*_]+is[\s*_]+recommended\b/gi;
 
