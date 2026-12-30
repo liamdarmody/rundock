@@ -11,6 +11,8 @@ Claude Code blocks Write and Edit tools for files inside `.claude/`. Do NOT use 
 
 ## Create a skill
 
+Make a skill from the workspace's own files and no others, unless the user asked you to use one. To make it, never list or read anything outside the workspace, such as the home folder, other projects or the folder Rundock is installed in, except a file or folder the user asked you to use.
+
 ### 1. Understand the skill
 
 Ask the user:
