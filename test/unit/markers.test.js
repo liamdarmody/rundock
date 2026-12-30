@@ -195,7 +195,7 @@ test('a last backtick fence inside an unclosed tilde wrapper is the file\'s own 
   assert.strictEqual(savedAgent(`${fence(3, '~')}markdown\n${AGENT_ENDING_IN_FENCE}\n`), AGENT_ENDING_IN_FENCE);
 });
 
-// A WALL-CLOCK BUDGET, listed in docs/TEST-TIMING.md. The scan runs in the window
+// A WALL-CLOCK BUDGET, over 400 times what it takes. The scan runs in the window
 // as a reply arrives, so a pattern that starts again at every fence character
 // stalls it: this run took about 18 seconds, and read once it takes under 5ms.
 for (const [name, char] of [['backticks', '`'], ['tildes', '~']]) {

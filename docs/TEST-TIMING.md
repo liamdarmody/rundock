@@ -323,7 +323,7 @@ Counts with no barrier, ranked by exposure:
 
 ### Wall-clock budgets
 
-Seven places in the suite gate on elapsed real time. All seven are
+Six places in the suite gate on elapsed real time. All six are
 **accept**, with the caveats stated.
 
 - **`test/integration/workspace-rollback-poll.test.js:185`**:
@@ -356,14 +356,6 @@ Seven places in the suite gate on elapsed real time. All seven are
   10.6s for ten. A mutation row puts that pattern back and turns this red.
   If it fails, check the address pattern for a run before the "@" before
   raising the number.
-- **`test/unit/markers.test.js`**, "a save that is one long run of backticks is
-  read in well under two seconds", and the same for tildes:
-  `Date.now() - started < 2000`. A budget against observed times under 5ms, so
-  over 400x headroom. It stands for a cost rather than a behaviour: the scan
-  runs in the window as a reply arrives, and the pattern that read a wrapper's
-  opening line went over the run again from every length when no line break
-  followed, which took 18s for 200,000 characters. If it fails, check that
-  pattern for a run with more to match after it before raising the number.
 - **`test/integration/http-api.test.js:351`**:
   `Date.now() - t0 >= PERM_TIMEOUT - 50`. A lower bound proving the server did
   not short-circuit its own timeout. Correct shape; the `- 50` is a bare
