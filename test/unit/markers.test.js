@@ -215,6 +215,14 @@ test('an opening fence that is the only line of the save leaves nothing', () => 
   }
 });
 
+test('a last fence followed by white space other than spaces and tabs is the file\'s own and stays', () => {
+  for (const char of ['`', '~']) {
+    for (const space of ['\u00a0', ' \u00a0', '\f', '\u3000']) {
+      assert.strictEqual(savedAgent(`${fence(4, char)}markdown\nBody.\n${fence(4, char)}${space}\n`), `Body.\n${fence(4, char)}`, JSON.stringify(space));
+    }
+  }
+});
+
 test('SAVE_SKILL marker produces a save_skill action', () => {
   const text = '<!-- RUNDOCK:SAVE_SKILL name=my-skill -->\nSkill body.\n<!-- /RUNDOCK:SAVE_SKILL -->';
   const { actions } = scanMarkers(text);

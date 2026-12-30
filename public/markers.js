@@ -39,10 +39,13 @@
     const lineBreak = content.indexOf('\n');
     if (!opening) return content.trim();
     if (lineBreak === -1) return '';
-    const body = content.slice(lineBreak + 1).trimEnd();
-    const last = body.slice(body.lastIndexOf('\n') + 1);
-    const closes = last.startsWith(opening[0]) && last === opening[0][0].repeat(last.length);
-    return (closes ? body.slice(0, -last.length) : body).trim();
+    const body = content.slice(lineBreak + 1);
+    const lastLine = body.trimEnd().lastIndexOf('\n') + 1;
+    // Read from the untrimmed body: only spaces and tabs may follow a closing
+    // fence, and a carriage return there is part of the line ending.
+    const last = /^(`+|~+)[ \t]*\r?(?:\n|$)/.exec(body.slice(lastLine));
+    const closes = last !== null && last[1].startsWith(opening[0]);
+    return (closes ? body.slice(0, lastLine) : body).trim();
   }
 
   // Scan response text for RUNDOCK markers. Returns:
