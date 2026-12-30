@@ -121,6 +121,108 @@ test('an opening wrapper fence with no closing fence is removed and the rest of 
   assert.strictEqual(actions[0].content, '---\nname: example-helper\n---\nBody.');
 });
 
+// A wrapper is as long as whoever wrote it chose: a file that holds a fenced
+// block of its own is often wrapped in a longer fence.
+const fence = (length, char = '`') => char.repeat(length);
+const savedAgent = (inner) => scanMarkers(saveAgent(inner)).actions[0].content;
+
+for (const [kind, marker] of [['save_agent', 'SAVE_AGENT'], ['save_skill', 'SAVE_SKILL'], ['save_connector', 'SAVE_CONNECTOR']]) {
+  test(`a four-backtick wrapper loses both its lines and the file keeps its own last fence (${kind})`, () => {
+    const text = `<!-- RUNDOCK:${marker} name=example -->\n${fence(4)}markdown\n${SKILL_ENDING_IN_FENCE}\n${fence(4)}\n<!-- /RUNDOCK:${marker} -->`;
+    assert.deepStrictEqual(scanMarkers(text).actions, [{ kind, name: 'example', content: SKILL_ENDING_IN_FENCE }]);
+  });
+}
+
+test('a five-backtick wrapper loses both its lines and the file keeps its own last fence', () => {
+  assert.strictEqual(savedAgent(`${fence(5)}markdown\n${AGENT_ENDING_IN_FENCE}\n${fence(5)}\n`), AGENT_ENDING_IN_FENCE);
+});
+
+test('only the last line closes a wrapper, so a block in the middle of the file keeps its closing fence', () => {
+  const body = `Example:\n${fence(3)}yaml\nname: alpha\n${fence(3)}\nEnd.`;
+  assert.strictEqual(savedAgent(`${fence(3)}markdown\n${body}\n${fence(3)}\n`), body);
+});
+
+test('a closing fence longer than the opening one closes the wrapper', () => {
+  assert.strictEqual(savedAgent(`${fence(3)}markdown\nBody.\n${fence(4)}\n`), 'Body.');
+});
+
+test('a wrapper with nothing inside it leaves no fence behind', () => {
+  assert.strictEqual(savedAgent(`${fence(4)}\n${fence(4)}\n`), '');
+});
+
+test('a longer wrapper with Windows line endings loses both its lines', () => {
+  assert.strictEqual(savedAgent(`${fence(4)}markdown\r\nLine one.\r\nLine two.\r\n${fence(4)} \t\r\n\r\n`), 'Line one.\r\nLine two.');
+});
+
+test('a last fence shorter than the opening one is the file\'s own and stays', () => {
+  assert.strictEqual(savedAgent(`${fence(4)}markdown\n${AGENT_ENDING_IN_FENCE}\n`), AGENT_ENDING_IN_FENCE);
+});
+
+test('a last fence of the other character is the file\'s own and stays', () => {
+  const body = `Example:\n${fence(3, '~')}\nname: alpha\n${fence(3, '~')}`;
+  assert.strictEqual(savedAgent(`${fence(3)}markdown\n${body}\n`), body);
+});
+
+test('a last line with other text after its fence characters is the file\'s own and stays', () => {
+  const body = `Body.\n${fence(4)} and more`;
+  assert.strictEqual(savedAgent(`${fence(4)}markdown\n${body}\n`), body);
+});
+
+test('a save with no wrapper that ends with its own four-backtick block is only trimmed', () => {
+  const body = `Example:\n\n${fence(4)}markdown\n${fence(3)}\nname: alpha\n${fence(3)}\n${fence(4)}`;
+  assert.strictEqual(savedAgent(`\n${body}\n\n`), body);
+});
+
+test('a fence after a blank line opens no wrapper, so both its lines stay', () => {
+  const body = `${fence(4)}markdown\nBody.\n${fence(4)}`;
+  assert.strictEqual(savedAgent(`\n${body}\n`), body);
+});
+
+test('a tilde wrapper loses both its lines', () => {
+  assert.strictEqual(savedAgent(`${fence(3, '~')}markdown\nBody.\n${fence(3, '~')}\n`), 'Body.');
+});
+
+test('a four-tilde wrapper loses both its lines and the file keeps its own last fence', () => {
+  const body = `Example:\n\n${fence(3, '~')}yaml\nname: alpha\n${fence(3, '~')}`;
+  assert.strictEqual(savedAgent(`${fence(4, '~')}markdown\n${body}\n${fence(4, '~')}\n`), body);
+});
+
+test('an opening tilde fence with no closing fence is removed and the rest of the body kept', () => {
+  assert.strictEqual(savedAgent(`${fence(3, '~')}markdown\nLine one.\nLine two.\n`), 'Line one.\nLine two.');
+});
+
+test('a last backtick fence inside an unclosed tilde wrapper is the file\'s own and stays', () => {
+  assert.strictEqual(savedAgent(`${fence(3, '~')}markdown\n${AGENT_ENDING_IN_FENCE}\n`), AGENT_ENDING_IN_FENCE);
+});
+
+// A WALL-CLOCK BUDGET, over 400 times what it takes. The scan runs in the window
+// as a reply arrives, so a pattern that starts again at every fence character
+// stalls it: this run took about 18 seconds, and read once it takes under 5ms.
+for (const [name, char] of [['backticks', '`'], ['tildes', '~']]) {
+  test(`a save that is one long run of ${name} is read in well under two seconds`, () => {
+    const text = saveAgent(fence(200000, char));
+    const started = Date.now();
+    const { actions } = scanMarkers(text);
+    const ms = Date.now() - started;
+    assert.strictEqual(actions.length, 1);
+    assert.ok(ms < 2000, `${ms}ms to read a run of 200,000 ${name}`);
+  });
+}
+
+test('an opening fence that is the only line of the save leaves nothing', () => {
+  for (const only of [fence(4), `${fence(5)}markdown${fence(4)}`, fence(4, '~'), `${fence(3, '~')}markdown`]) {
+    assert.strictEqual(savedAgent(only), '', only);
+  }
+});
+
+test('a last fence followed by white space other than spaces and tabs is the file\'s own and stays', () => {
+  for (const char of ['`', '~']) {
+    for (const space of ['\u00a0', ' \u00a0', '\f', '\u3000']) {
+      assert.strictEqual(savedAgent(`${fence(4, char)}markdown\nBody.\n${fence(4, char)}${space}\n`), `Body.\n${fence(4, char)}`, JSON.stringify(space));
+    }
+  }
+});
+
 test('SAVE_SKILL marker produces a save_skill action', () => {
   const text = '<!-- RUNDOCK:SAVE_SKILL name=my-skill -->\nSkill body.\n<!-- /RUNDOCK:SAVE_SKILL -->';
   const { actions } = scanMarkers(text);

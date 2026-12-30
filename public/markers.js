@@ -11,11 +11,12 @@
 //
 // Behaviour contract (pinned by test/unit/markers.test.js):
 //   - SAVE and legacy CREATE agent markers both upsert.
-//   - Code fences directly inside a save block are cosmetic formatting and
-//     are stripped; inner fences in the body are preserved (fences are NOT
-//     parsing delimiters, so frontmatter templates with fenced examples
-//     survive intact). The closing fence goes only with an opening one, so
-//     a body that ends with its own fenced block keeps it.
+//   - Code fences directly inside a save block, of backticks or tildes, are
+//     cosmetic formatting and are stripped; inner fences in the body are
+//     preserved (fences are NOT parsing delimiters, so frontmatter templates
+//     with fenced examples survive intact). The closing fence goes
+//     only with an opening one, and only when it is the same character and at
+//     least as long, so a body that ends with its own fenced block keeps it.
 //   - Action order matches the historical scan order: agent saves, skill
 //     saves, skill deletes, agent deletes, in text order within each kind.
 //   - DELEGATE honours the FIRST marker only; RETURN is a boolean.
@@ -28,12 +29,23 @@
 
   // Strip a single cosmetic code fence wrapping a save block's content. A
   // closing fence is the wrapper's only when an opening fence starts the
-  // content: a body that ends with its own fenced block keeps its last fence.
+  // content, and only when it is the same character and at least as long: a
+  // body that ends with its own fenced block keeps its last fence.
   /** @param {string} content */
   function stripCosmeticFence(content) {
-    const opening = /^```[^\n]*\n/.exec(content);
+    // The pattern stops at the fence characters: with the rest of the line in
+    // it, a long run with no line break was read again from every length.
+    const opening = /^(?:`{3,}|~{3,})/.exec(content);
+    const lineBreak = content.indexOf('\n');
     if (!opening) return content.trim();
-    return content.slice(opening[0].length).replace(/\n```\s*$/, '').trim();
+    if (lineBreak === -1) return '';
+    const body = content.slice(lineBreak + 1);
+    const lastLine = body.trimEnd().lastIndexOf('\n') + 1;
+    // Read from the untrimmed body: only spaces and tabs may follow a closing
+    // fence, and a carriage return there is part of the line ending.
+    const last = /^(`+|~+)[ \t]*\r?(?:\n|$)/.exec(body.slice(lastLine));
+    const closes = last !== null && last[1].startsWith(opening[0]);
+    return (closes ? body.slice(0, lastLine) : body).trim();
   }
 
   // Scan response text for RUNDOCK markers. Returns:
