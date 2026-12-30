@@ -1134,31 +1134,35 @@ describe('files dropped over the conversation land in the composer, and nothing 
   });
 });
 
+// ===== AN AGENT ON CODEX, WHICH CAN'T READ A PDF =====
+
+const CODEX_PDF = 'This agent runs on Codex, which can\'t read PDFs yet. Attach a screenshot of the page or paste the text.';
+const HELD = { disabled: true, active: false };
+const LIT = { disabled: false, active: true };
+const sendState = (p) => ({ disabled: p.$('send-btn').disabled, active: p.$('send-btn').classList.contains('active') });
+const warned = (p) => [...p.doc.querySelectorAll('#composer-chips .composer-chip.warn')].map((c) => c.querySelector('.composer-chip-name').textContent);
+const frames = (p) => Array.from(p.w.ws.sent).filter((raw) => raw.startsWith('{"type":"chat"'));
+const removeNamed = (p, name) => p.doc.querySelector(`#composer-chips .composer-chip-remove[aria-label="Remove ${name}"]`).click();
+
+// The conversation handed to another agent, through the shipped header
+// effect cut out of public/app.js, as a delegation hands it.
+function handTo(p, agentId) {
+  if (!p.w.__effects) {
+    p.w.eval(`var __effects = {${between(APP, "'update-chat-header': (convoId, ef) => {", "\n  'start-streaming-bubble'", 'the delegation header effect')}}`);
+  }
+  const convoId = p.w.activeConversation.id;
+  p.w.getConvoState(convoId).activeAgentId = agentId;
+  p.w.__effects['update-chat-header'](convoId, { toAgentId: agentId });
+}
+
 describe('a PDF held for an agent on Codex holds Send until it goes', () => {
-  const CODEX_PDF = 'This agent runs on Codex, which can\'t read PDFs yet. Attach a screenshot of the page or paste the text.';
-  const HELD = { disabled: true, active: false };
-  const LIT = { disabled: false, active: true };
-  const sendState = (p) => ({ disabled: p.$('send-btn').disabled, active: p.$('send-btn').classList.contains('active') });
-  const warned = (p) => [...p.doc.querySelectorAll('#composer-chips .composer-chip.warn')].map((c) => c.querySelector('.composer-chip-name').textContent);
-  const frames = (p) => Array.from(p.w.ws.sent).filter((raw) => raw.startsWith('{"type":"chat"'));
-  const removeNamed = (p, name) => p.doc.querySelector(`#composer-chips .composer-chip-remove[aria-label="Remove ${name}"]`).click();
   const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 
-  // The conversation handed to another agent, through the shipped header
-  // effect cut out of public/app.js, as a delegation hands it.
-  function handTo(p, agentId) {
-    if (!p.w.__effects) {
-      p.w.eval(`var __effects = {${between(APP, "'update-chat-header': (convoId, ef) => {", "\n  'start-streaming-bubble'", 'the delegation header effect')}}`);
-    }
-    const convoId = p.w.activeConversation.id;
-    p.w.getConvoState(convoId).activeAgentId = agentId;
-    p.w.__effects['update-chat-header'](convoId, { toAgentId: agentId });
-  }
-
-  test('a PDF added in a Codex conversation is held, outlined and explained', async () => {
-    const p = page({ agentId: 'coder' });
+  test('a PDF added before the conversation moves to Codex is held, outlined and explained', async () => {
+    const p = page();
     needs(p, 'sendHeld');
     await pick(p, p.file('report.pdf'));
+    handTo(p, 'coder');
     assert.deepStrictEqual(p.chips(), ['report.pdf'], 'the PDF stays');
     assert.deepStrictEqual(warned(p), ['report.pdf'], 'its chip is edged');
     assert.deepStrictEqual(p.notices(), [{ title: 'report.pdf', text: CODEX_PDF }]);
@@ -1166,18 +1170,20 @@ describe('a PDF held for an agent on Codex holds Send until it goes', () => {
   });
 
   test('Send is disabled and not ready', async () => {
-    const p = page({ agentId: 'coder' });
+    const p = page();
     needs(p, 'sendHeld');
     await pick(p, p.file('report.pdf'));
+    handTo(p, 'coder');
     type(p, 'summarise this');
     assert.deepStrictEqual(sendState(p), HELD);
     assert.strictEqual(p.w.sendReady('summarise this'), false);
   });
 
   test('Enter sends nothing', async () => {
-    const p = page({ agentId: 'coder' });
+    const p = page();
     needs(p, 'sendHeld');
     await pick(p, p.file('report.pdf'));
+    handTo(p, 'coder');
     type(p, 'summarise this');
     pressEnter(p);
     p.$('send-btn').click();
@@ -1216,9 +1222,10 @@ describe('a PDF held for an agent on Codex holds Send until it goes', () => {
   });
 
   test('the PDF removed lights Send', async () => {
-    const p = page({ agentId: 'coder' });
+    const p = page();
     needs(p, 'sendHeld');
     await pick(p, p.file('report.pdf'), p.file('notes.txt'));
+    handTo(p, 'coder');
     type(p, 'summarise this');
     assert.deepStrictEqual(sendState(p), HELD);
     removeNamed(p, 'report.pdf');
@@ -1228,9 +1235,10 @@ describe('a PDF held for an agent on Codex holds Send until it goes', () => {
   });
 
   test('the agent changed away from Codex lights Send and removes the message', async () => {
-    const p = page({ agentId: 'coder' });
+    const p = page();
     needs(p, 'sendHeld');
     await pick(p, p.file('report.pdf'), p.file('photo.heic', ftyp('heic')));
+    handTo(p, 'coder');
     type(p, 'summarise this');
     assert.deepStrictEqual(p.notices(), [{ title: 'photo.heic', text: HEIC }, { title: 'report.pdf', text: CODEX_PDF }]);
     // An agent with no runtime named runs on Claude.
@@ -1261,21 +1269,23 @@ describe('a PDF held for an agent on Codex holds Send until it goes', () => {
   });
 
   test('two PDFs give two messages', async () => {
-    const p = page({ agentId: 'coder' });
+    const p = page();
     needs(p, 'sendHeld');
     await pick(p, p.file('a.pdf'), p.file('b.pdf'));
+    handTo(p, 'coder');
     const two = [{ title: 'a.pdf', text: CODEX_PDF }, { title: 'b.pdf', text: CODEX_PDF }];
     assert.deepStrictEqual([p.notices(), warned(p)], [two, ['a.pdf', 'b.pdf']]);
-    // The same two when the hold begins on a change of agent.
+    // The same two when the hold begins again.
     handTo(p, 'lead');
     handTo(p, 'coder');
     assert.deepStrictEqual([p.notices(), warned(p)], [two, ['a.pdf', 'b.pdf']]);
   });
 
   test('a Dismiss leaves Send disabled', async () => {
-    const p = page({ agentId: 'coder' });
+    const p = page();
     needs(p, 'sendHeld');
     await pick(p, p.file('report.pdf'));
+    handTo(p, 'coder');
     type(p, 'summarise this');
     p.doc.querySelector('#composer-notice .composer-notice-dismiss').click();
     assert.deepStrictEqual(p.notices(), []);
@@ -1287,17 +1297,15 @@ describe('a PDF held for an agent on Codex holds Send until it goes', () => {
   });
 
   test('an attach or a remove beside a held PDF takes the PDF\'s message, and the outline and the hold stay', async () => {
-    const p = page({ agentId: 'coder' });
+    const p = page();
     needs(p, 'sendHeld');
-    await pick(p, p.file('report.pdf'));
+    await pick(p, p.file('report.pdf'), p.file('appendix.pdf'));
+    handTo(p, 'coder');
     type(p, 'summarise this');
     await pick(p, p.file('shot.png'));
-    assert.deepStrictEqual(p.chips(), ['report.pdf', 'shot.png']);
-    assert.deepStrictEqual([p.notices(), warned(p), sendState(p)], [[], ['report.pdf'], HELD], 'after a PNG is added');
+    assert.deepStrictEqual(p.chips(), ['report.pdf', 'appendix.pdf', 'shot.png']);
+    assert.deepStrictEqual([p.notices(), warned(p), sendState(p)], [[], ['report.pdf', 'appendix.pdf'], HELD], 'after a PNG is added');
     assert.strictEqual(p.w.sendReady('summarise this'), false);
-    await pick(p, p.file('appendix.pdf'));
-    assert.deepStrictEqual(p.notices(), [{ title: 'appendix.pdf', text: CODEX_PDF }], 'a message for the new PDF only');
-    assert.deepStrictEqual([warned(p), sendState(p)], [['report.pdf', 'appendix.pdf'], HELD]);
     removeNamed(p, 'shot.png');
     assert.deepStrictEqual([p.notices(), warned(p), sendState(p)], [[], ['report.pdf', 'appendix.pdf'], HELD], 'after the PNG is removed');
     removeNamed(p, 'report.pdf');
@@ -1306,9 +1314,10 @@ describe('a PDF held for an agent on Codex holds Send until it goes', () => {
   });
 
   test('the held PDF removed after a PNG is added ends the hold and lights Send', async () => {
-    const p = page({ agentId: 'coder' });
+    const p = page();
     needs(p, 'sendHeld');
     await pick(p, p.file('report.pdf'));
+    handTo(p, 'coder');
     await pick(p, p.file('shot.png'));
     type(p, 'what is wrong here?');
     removeNamed(p, 'report.pdf');
@@ -1333,9 +1342,10 @@ describe('a PDF held for an agent on Codex holds Send until it goes', () => {
   });
 
   test('a capture pasted beside a held PDF, then the PDF removed, sends the capture alone on Enter', async () => {
-    const p = page({ agentId: 'coder' });
+    const p = page();
     needs(p, 'sendHeld');
     await pick(p, p.file('report.pdf'));
+    handTo(p, 'coder');
     paste(p, [new p.w.File([typed('image.png', 10)], 'image.png', { type: 'image/png' })]);
     await until(() => p.chips().length === 2, 'the pasted capture');
     assert.deepStrictEqual([p.chips(), p.notices(), warned(p)], [['report.pdf', 'Pasted image'], [], ['report.pdf']], 'the capture takes the message, and the PDF stays held');
@@ -1347,9 +1357,10 @@ describe('a PDF held for an agent on Codex holds Send until it goes', () => {
   });
 
   test('with a held PDF\'s message taken by an attach, Enter and Send send nothing', async () => {
-    const p = page({ agentId: 'coder' });
+    const p = page();
     needs(p, 'sendHeld');
     await pick(p, p.file('report.pdf'));
+    handTo(p, 'coder');
     await pick(p, p.file('shot.png'));
     assert.deepStrictEqual(p.notices(), [], 'the attach took the message');
     type(p, 'summarise this');
@@ -1413,7 +1424,6 @@ describe('a PDF held for an agent on Codex holds Send until it goes', () => {
 
 describe('a file\'s name is shown as text', () => {
   const NAME = '<img src=x onerror=alert(1)>.png';
-  const CODEX_PDF = 'This agent runs on Codex, which can\'t read PDFs yet. Attach a screenshot of the page or paste the text.';
   // Every element under the composer, by tag and class: the same for a file
   // named as markup as for one with a plain name, so the name drew nothing.
   const shape = (p) => [...p.doc.querySelectorAll('#view-chat .chat-input *')].map((e) => `${e.tagName.toLowerCase()}.${e.getAttribute('class') || ''}`);
