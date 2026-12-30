@@ -8,10 +8,12 @@
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
-const { LIMITS, faultsIn } = require('../../scripts/check-release-notes.js');
+const { LIMITS, faultsIn, isTagged, main } = require('../../scripts/check-release-notes.js');
 
 const ROOT = path.join(__dirname, '..', '..');
 const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
@@ -193,5 +195,103 @@ describe('finding the notes', () => {
   test('a version with no notes gives null, never an empty list of faults', () => {
     assert.strictEqual(faultsIn(changelog('1.2.30', 'One.'), '1.2.3'), null);
     assert.strictEqual(faultsIn('## Unreleased\n\nOne.\n', PATCH), null);
+  });
+});
+
+describe('whether the version is tagged', () => {
+  const answering = (stdout) => () => stdout;
+
+  test('GitHub is asked for the tag by its full name', () => {
+    const asked = [];
+    isTagged(PATCH, (args) => { asked.push(args); return ''; });
+    assert.deepStrictEqual(asked, [['ls-remote', '--tags', 'origin', 'refs/tags/v1.2.3']]);
+  });
+
+  test('the tag counts only by its full name', () => {
+    assert.strictEqual(isTagged(PATCH, answering('abc123\trefs/tags/v1.2.3\n')), true);
+    assert.strictEqual(isTagged(PATCH, answering('')), false);
+    assert.strictEqual(isTagged(PATCH, answering('abc123\trefs/tags/v1.2.30\ndef456\trefs/tags/old/refs/tags/v1.2.3\n')), false);
+  });
+});
+
+describe('the command', () => {
+  const GOOD = ['One.', '', '### Added', '', '- **Alpha:** beta.'];
+  const TAGGED = () => 'abc123\trefs/tags/v1.2.3\n';
+  const UNTAGGED = () => '';
+
+  // A folder holding a package.json and a changelog, each left out when null.
+  function folder(t, pkg, notes) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'check-release-notes-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    if (pkg !== null) fs.writeFileSync(path.join(root, 'package.json'), pkg);
+    if (notes !== null) fs.writeFileSync(path.join(root, 'CHANGELOG.md'), notes);
+    return root;
+  }
+  function run(root, git) {
+    const said = [];
+    const code = main({ root, git, log: (line) => said.push(line) });
+    return { code, said };
+  }
+  const pkg = (version) => JSON.stringify({ version });
+
+  test('an untagged version with good notes passes', (t) => {
+    const { code, said } = run(folder(t, pkg(PATCH), changelog(PATCH, ...GOOD)), UNTAGGED);
+    assert.strictEqual(code, 0, said.join('\n'));
+    assert.match(said.join('\n'), /1\.2\.3 keep to the standards/);
+  });
+
+  test('an untagged version with faults fails, with a line for each', (t) => {
+    const { code, said } = run(folder(t, pkg(PATCH), changelog(PATCH, 'One.', '', '### Removed', '', '- Alpha.')), UNTAGGED);
+    assert.strictEqual(code, 1);
+    assert.strictEqual(said.filter((l) => /^CHANGELOG\.md:7: .*"Removed"/.test(l)).length, 1);
+    assert.strictEqual(said.filter((l) => /^CHANGELOG\.md:9: .*title in bold/.test(l)).length, 1);
+  });
+
+  test('a tagged version passes whatever its notes say, and says there is nothing to check', (t) => {
+    for (const notes of [changelog(PATCH, '### Removed'), changelog('1.2.2', ...GOOD)]) {
+      const { code, said } = run(folder(t, pkg(PATCH), notes), TAGGED);
+      assert.strictEqual(code, 0);
+      assert.match(said.join('\n'), /v1\.2\.3 is already tagged on GitHub, so there is nothing to check/);
+    }
+  });
+
+  test('it fails with the reason when the tags cannot be read, however good the notes', (t) => {
+    const { code, said } = run(folder(t, pkg(PATCH), changelog(PATCH, ...GOOD)), () => { throw new Error('could not reach the host'); });
+    assert.strictEqual(code, 1);
+    assert.match(said.join('\n'), /could not read the tags on GitHub: could not reach the host/);
+  });
+
+  test('it fails with the reason when the version cannot be read, and asks GitHub nothing', (t) => {
+    for (const bad of [null, 'not json', 'null', '{}', pkg('next'), pkg('1.2'), pkg(123)]) {
+      const { code, said } = run(folder(t, bad, changelog(PATCH, ...GOOD)), () => assert.fail('GitHub was asked'));
+      assert.strictEqual(code, 1, String(bad));
+      assert.match(said.join('\n'), /could not read the version in package\.json/, String(bad));
+    }
+  });
+
+  test('it fails with the reason when an untagged version has no notes', (t) => {
+    for (const notes of [changelog('1.2.2', ...GOOD), changelog('1.2.30', ...GOOD), '']) {
+      const { code, said } = run(folder(t, pkg(PATCH), notes), UNTAGGED);
+      assert.strictEqual(code, 1);
+      assert.match(said.join('\n'), /CHANGELOG\.md has no notes for 1\.2\.3/);
+    }
+  });
+
+  test('it fails with the reason when the changelog cannot be read', (t) => {
+    const { code, said } = run(folder(t, pkg(PATCH), null), UNTAGGED);
+    assert.strictEqual(code, 1);
+    assert.match(said.join('\n'), /could not read CHANGELOG\.md/);
+  });
+
+  test('run as a command, a failure is its exit code', (t) => {
+    // A copy of the script beside a package.json with no version, so it stops
+    // before it asks GitHub anything.
+    const root = folder(t, '{}', null);
+    fs.mkdirSync(path.join(root, 'scripts'));
+    const script = path.join(root, 'scripts', 'check-release-notes.js');
+    fs.copyFileSync(path.join(ROOT, 'scripts', 'check-release-notes.js'), script);
+    const ran = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+    assert.strictEqual(ran.status, 1, ran.stderr);
+    assert.match(ran.stdout + ran.stderr, /could not read the version in package\.json/);
   });
 });

@@ -8,8 +8,19 @@
  * and the standards are "Changelog entry standards" in CONTRIBUTING.md, which
  * marks each rule as checked here or left to a reader. Once a version is
  * tagged its notes cannot change without cutting the release again, so the
- * rules are checked before that.
+ * rules are checked until then, and a tagged version passes unchecked.
+ *
+ * It fails when it cannot tell: when the version, the changelog or GitHub's
+ * tags cannot be read, or an untagged version has no notes.
+ *
+ * Usage: node scripts/check-release-notes.js
  */
+
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..');
 
 // The numbers CONTRIBUTING.md gives. A test holds the two together.
 const LIMITS = { sentences: 3, patchEntries: 10, minorEntries: 15, entryWords: 120 };
@@ -97,4 +108,57 @@ function faultsIn(changelog, version) {
   return faults.sort((a, b) => a.line - b.line);
 }
 
-module.exports = { LIMITS, SECTIONS, faultsIn };
+/** `action`'s result, or a throw that says what could not be read. */
+function reading(what, action) {
+  try {
+    return action();
+  } catch (err) {
+    throw new Error(`could not read ${what}: ${err.message}`);
+  }
+}
+
+function versionIn(root) {
+  const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('it has no version of the form 1.2.3');
+  return version;
+}
+
+const gitIn = (root) => (args) => execFileSync('git', args, {
+  cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60 * 1000,
+});
+
+/**
+ * Whether the version has its tag on GitHub. Asked there, since a CI checkout
+ * has no tags. A tag that does not exist is an empty answer; a failure to ask
+ * throws, and is never taken for either.
+ */
+function isTagged(version, git) {
+  const ref = `refs/tags/v${version}`;
+  return git(['ls-remote', '--tags', 'origin', ref]).split('\n').some((l) => l.split('\t')[1] === ref);
+}
+
+/** Check the current version's notes, say what was found, and return the exit code. */
+function main({ root = ROOT, git = gitIn(root), log = console.log } = {}) {
+  try {
+    const version = reading('the version in package.json', () => versionIn(root));
+    if (reading('the tags on GitHub', () => isTagged(version, git))) {
+      log(`check-release-notes: v${version} is already tagged on GitHub, so there is nothing to check.`);
+      return 0;
+    }
+    const changelog = reading('CHANGELOG.md', () => fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'));
+    const faults = faultsIn(changelog, version);
+    if (!faults) throw new Error(`CHANGELOG.md has no notes for ${version}, which is not tagged yet`);
+    for (const { line, message } of faults) log(`CHANGELOG.md:${line}: ${message}`);
+    log(faults.length
+      ? `check-release-notes: the notes for ${version} break the standards in CONTRIBUTING.md, "Changelog entry standards" (faults: ${faults.length}).`
+      : `check-release-notes: the notes for ${version} keep to the standards a script can check.`);
+    return faults.length ? 1 : 0;
+  } catch (err) {
+    log(`check-release-notes: ${err.message}`);
+    return 1;
+  }
+}
+
+if (require.main === module) process.exitCode = main();
+
+module.exports = { LIMITS, SECTIONS, faultsIn, isTagged, main };
