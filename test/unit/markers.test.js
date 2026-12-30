@@ -137,6 +137,11 @@ test('a five-backtick wrapper loses both its lines and the file keeps its own la
   assert.strictEqual(savedAgent(`${fence(5)}markdown\n${AGENT_ENDING_IN_FENCE}\n${fence(5)}\n`), AGENT_ENDING_IN_FENCE);
 });
 
+test('only the last line closes a wrapper, so a block in the middle of the file keeps its closing fence', () => {
+  const body = `Example:\n${fence(3)}yaml\nname: alpha\n${fence(3)}\nEnd.`;
+  assert.strictEqual(savedAgent(`${fence(3)}markdown\n${body}\n${fence(3)}\n`), body);
+});
+
 test('a closing fence longer than the opening one closes the wrapper', () => {
   assert.strictEqual(savedAgent(`${fence(3)}markdown\nBody.\n${fence(4)}\n`), 'Body.');
 });
