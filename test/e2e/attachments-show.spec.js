@@ -195,3 +195,157 @@ test('a sent PNG and PDF show in their bubble, open larger and close back to the
     fs.rmSync(files.dir, { recursive: true, force: true });
   }
 });
+
+// WHERE AN OPEN FILE SITS. Below the top bar, so its name and its X are clear
+// of the window's own buttons, and 20px from the window's other edges, on a
+// scrim that still covers the whole window.
+
+// A conversation of its own with both files sent, deleted when the test ends.
+async function withBothFiles(page, run) {
+  const files = fixtureFiles();
+  let convoId = null;
+  let workspace = null;
+  try {
+    const stored = collectStored(page);
+    await page.goto('/');
+    await expect(page.locator('.convo-item').first()).toBeVisible();
+    convoId = await page.evaluate(() => createConversation('default', 'Open file place e2e').id);
+    workspace = await page.evaluate(() => currentWorkspacePath);
+    await page.locator('#attach-input').setInputFiles([files.png, files.pdf]);
+    await expect(page.locator('#composer-chips .composer-chip')).toHaveCount(2);
+    await page.locator('#msg-input').fill(TEXT);
+    await page.locator('#send-btn').click();
+    await expect.poll(() => stored.filter((m) => m.conversationId === convoId).length).toBe(1);
+    await expect(page.locator('#send-btn')).not.toHaveClass(/\bcancel\b/);
+    await run(await expectBothFiles(page));
+  } finally {
+    if (convoId) await page.evaluate((id) => deleteConversation(id, { stopPropagation() {} }), convoId).catch(() => {});
+    if (convoId && workspace) fs.rmSync(path.join(workspace, '.rundock', 'transcripts', `${convoId}.json`), { force: true });
+    fs.rmSync(files.dir, { recursive: true, force: true });
+  }
+}
+
+async function openFile(page, button) {
+  await button.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.locator('.sent-file[role="dialog"]');
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+const edges = (locator) => locator.evaluate((node) => {
+  const { left, top, right, bottom } = node.getBoundingClientRect();
+  return { left, top, right, bottom };
+});
+
+async function expectPlace(page, dialog) {
+  const bar = await edges(page.locator('#topbar'));
+  const box = await edges(dialog);
+  const view = page.viewportSize();
+  expect(box.top - bar.bottom).toBeGreaterThanOrEqual(4);
+  expect(box.top - bar.bottom).toBeLessThanOrEqual(20);
+  expect({ left: box.left, right: view.width - box.right, bottom: view.height - box.bottom })
+    .toEqual({ left: 20, right: 20, bottom: 20 });
+  return { bar, box };
+}
+
+test('an open file starts just below the top bar, follows the bar\'s height, and keeps 20px at its other edges', async ({ page }) => {
+  await withBothFiles(page, async ({ thumb }) => {
+    const dialog = await openFile(page, thumb);
+    const before = await expectPlace(page, dialog);
+    await page.evaluate(() => document.documentElement.style.setProperty('--topbar-height', '90px'));
+    const after = await expectPlace(page, dialog);
+    expect(before.bar.bottom).toBe(50);
+    expect(after.bar.bottom).toBe(90);
+    expect(after.box.top - before.box.top).toBe(40);
+  });
+});
+
+test('the scrim of an open file covers the top bar, which stays visible, and a click on the search field does not open the search', async ({ page }) => {
+  await withBothFiles(page, async ({ thumb }) => {
+    const search = await page.locator('#tb-search').boundingBox();
+    const middle = [search.x + search.width / 2, search.y + search.height / 2];
+    await openFile(page, thumb);
+    const scrim = page.locator('.palette-overlay:has(> .sent-file)');
+    const view = page.viewportSize();
+    expect(await edges(scrim)).toEqual({ left: 0, top: 0, right: view.width, bottom: view.height });
+    // Dimmed and still seen through: a color that is neither clear nor solid.
+    const alpha = await scrim.evaluate((node) => Number(/^rgba\(.*, ([\d.]+)\)$/.exec(getComputedStyle(node).backgroundColor)?.[1]));
+    expect(alpha).toBeGreaterThan(0);
+    expect(alpha).toBeLessThan(1);
+    await expect(page.locator('#topbar')).toBeVisible();
+    await expect(page.locator('#tb-search')).toBeVisible();
+    // Every part of the bar a pointer could land on is under the scrim.
+    const bar = await edges(page.locator('#topbar'));
+    const uncovered = await scrim.evaluate((node, { right, bottom }) => {
+      const out = [];
+      for (let x = 1; x < right; x += 20) {
+        for (const y of [1, bottom / 2, bottom - 1]) if (document.elementFromPoint(x, y) !== node) out.push([x, y]);
+      }
+      return out;
+    }, bar);
+    expect(uncovered).toEqual([]);
+    await page.mouse.click(...middle);
+    await expect(page.locator('#palette-overlay')).toBeHidden();
+    // The same click opens the search once no file is open.
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.sent-file')).toHaveCount(0);
+    await page.mouse.click(...middle);
+    await expect(page.locator('#palette-overlay')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#palette-overlay')).toBeHidden();
+  });
+});
+
+test('a click near any corner of the X closes an open file', async ({ page }) => {
+  await withBothFiles(page, async ({ thumb }) => {
+    for (const [right, bottom] of [[false, false], [true, false], [false, true], [true, true]]) {
+      const dialog = await openFile(page, thumb);
+      const x = await edges(dialog.getByRole('button', { name: 'Close' }));
+      await page.mouse.click(right ? x.right - 3 : x.left + 3, bottom ? x.bottom - 3 : x.top + 3);
+      await expect(dialog).toHaveCount(0);
+    }
+  });
+});
+
+test('Escape and a click on the scrim beside or below an open file close it, back to the button that opened it', async ({ page }) => {
+  await withBothFiles(page, async ({ thumb, chip }) => {
+    const { width, height } = page.viewportSize();
+    const ways = [
+      () => page.keyboard.press('Escape'),
+      () => page.mouse.click(10, height / 2),
+      () => page.mouse.click(width - 10, height / 2),
+      () => page.mouse.click(width / 2, height - 10),
+    ];
+    for (const button of [thumb, chip]) {
+      for (const close of ways) {
+        const dialog = await openFile(page, button);
+        await close();
+        await expect(dialog).toHaveCount(0);
+        await expect(button).toBeFocused();
+      }
+    }
+  });
+});
+
+test('in a 900 by 600 window an open image and an open PDF keep their place, with the name, the X and the file inside', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await withBothFiles(page, async ({ thumb, chip }) => {
+    for (const [button, file] of [[thumb, 'img'], [chip, 'iframe']]) {
+      const dialog = await openFile(page, button);
+      await expect(dialog.locator(file)).toBeVisible();
+      const { box } = await expectPlace(page, dialog);
+      for (const part of ['.sent-file-name', '.sent-file-close', '.sent-file-body']) {
+        const inner = await edges(dialog.locator(part));
+        expect(inner.right - inner.left, part).toBeGreaterThan(0);
+        expect(inner.bottom - inner.top, part).toBeGreaterThan(0);
+        expect(inner.left, part).toBeGreaterThanOrEqual(box.left);
+        expect(inner.top, part).toBeGreaterThanOrEqual(box.top);
+        expect(inner.right, part).toBeLessThanOrEqual(box.right);
+        expect(inner.bottom, part).toBeLessThanOrEqual(box.bottom);
+      }
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+    }
+  });
+});
