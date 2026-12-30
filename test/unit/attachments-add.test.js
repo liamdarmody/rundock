@@ -1155,6 +1155,194 @@ function handTo(p, agentId) {
   p.w.__effects['update-chat-header'](convoId, { toAgentId: agentId });
 }
 
+describe('a PDF is refused as it is added for an agent on Codex', () => {
+  const refusal = (name) => ({ title: name, text: CODEX_PDF });
+
+  // An add of `files` through the picker, begun and not awaited.
+  function beginPick(p, ...files) {
+    const input = p.$('attach-input');
+    Object.defineProperty(input, 'files', { value: files, configurable: true });
+    input.dispatchEvent(new p.w.Event('change'));
+    return p.added();
+  }
+
+  test('a PDF picked with the + button gets its message and no chip', async () => {
+    const p = page({ agentId: 'coder' });
+    await pick(p, p.file('report.pdf'));
+    assert.deepStrictEqual([p.notices(), p.chips()], [[refusal('report.pdf')], []]);
+    assert.strictEqual(p.w.sendHeld('c1'), false, 'nothing is held');
+  });
+
+  test('a pasted PDF gets its message and no chip', async () => {
+    const p = page({ agentId: 'coder' });
+    paste(p, [p.file('report.pdf')]);
+    await until(() => p.notices().length === 1, 'the message');
+    assert.deepStrictEqual([p.notices(), p.chips()], [[refusal('report.pdf')], []]);
+  });
+
+  test('a dropped PDF gets its message and no chip', async () => {
+    const p = page({ agentId: 'coder' });
+    drag(p, p.$('messages'), 'drop', { files: [p.file('report.pdf')] });
+    await until(() => p.notices().length === 1, 'the message');
+    assert.deepStrictEqual([p.notices(), p.chips()], [[refusal('report.pdf')], []]);
+  });
+
+  test('the text, the files and the messages already there stay, and Enter sends them without the PDF', async () => {
+    const p = page({ agentId: 'coder' });
+    await pick(p, p.file('notes.txt'));
+    await pick(p, p.file('photo.heic', ftyp('heic')));
+    type(p, 'summarise this');
+    await pick(p, p.file('report.pdf'));
+    assert.deepStrictEqual([p.chips(), p.$('msg-input').value], [['notes.txt'], 'summarise this']);
+    assert.deepStrictEqual(p.notices(), [{ title: 'photo.heic', text: HEIC }, refusal('report.pdf')]);
+    assert.deepStrictEqual(sendState(p), LIT);
+    pressEnter(p);
+    await until(() => frames(p).length === 1, 'the chat frame');
+    const frame = JSON.parse(frames(p)[0]);
+    assert.deepStrictEqual([frame.content, frame.attachments.map((a) => a.name)], ['summarise this', ['notes.txt']]);
+  });
+
+  test('typed text alone goes on Enter after the PDF is refused', async () => {
+    const p = page({ agentId: 'coder' });
+    type(p, 'summarise this');
+    await pick(p, p.file('report.pdf'));
+    assert.deepStrictEqual(sendState(p), LIT);
+    pressEnter(p);
+    assert.strictEqual(frames(p).length, 1, 'the message went');
+    const frame = JSON.parse(frames(p)[0]);
+    assert.deepStrictEqual([frame.content, frame.agent, 'attachments' in frame], ['summarise this', 'coder', false]);
+  });
+
+  test('after a refused PDF, Send is ready for a file alone and not ready for nothing', async () => {
+    const p = page({ agentId: 'coder' });
+    await pick(p, p.file('report.pdf'));
+    assert.deepStrictEqual([sendState(p).active, p.w.sendReady('')], [false, false], 'neither text nor a file');
+    pressEnter(p);
+    assert.deepStrictEqual(frames(p), []);
+    await pick(p, p.file('notes.txt'));
+    await pick(p, p.file('report.pdf'));
+    assert.deepStrictEqual([p.chips(), sendState(p)], [['notes.txt'], LIT], 'a file alone');
+  });
+
+  test('a PDF added with other files is refused alone', async () => {
+    const p = page({ agentId: 'coder' });
+    await pick(p, p.file('a.png'), p.file('report.pdf'), p.file('notes.txt'));
+    assert.deepStrictEqual([p.chips(), p.notices()], [['a.png', 'notes.txt'], [refusal('report.pdf')]]);
+    assert.deepStrictEqual(sendState(p), LIT);
+  });
+
+  test('two PDFs added together are refused with two messages', async () => {
+    const p = page({ agentId: 'coder' });
+    await pick(p, p.file('a.pdf'), p.file('b.pdf'));
+    assert.deepStrictEqual([p.chips(), p.notices()], [[], [refusal('a.pdf'), refusal('b.pdf')]]);
+  });
+
+  test('a refused PDF\'s bytes are not counted towards the message\'s total', async () => {
+    const p = page({ agentId: 'coder' });
+    const shots = ['a.png', 'b.png', 'c.png', 'd.png'];
+    await pick(p, ...shots.map((n) => p.file(n, 3500000)), p.file('report.pdf', 9000000));
+    assert.deepStrictEqual([p.chips(), p.notices()], [shots, [refusal('report.pdf')]], '14 MB joins, where 23 MB would not');
+  });
+
+  test('a PDF counts among the files of an add that would pass five', async () => {
+    const p = page({ agentId: 'coder' });
+    const held = ['a.txt', 'b.txt', 'c.txt', 'd.txt'];
+    await pick(p, ...held.map((n) => p.file(n)));
+    await pick(p, p.file('e.txt'), p.file('report.pdf'));
+    assert.deepStrictEqual(p.chips(), held);
+    assert.deepStrictEqual(p.notices(), [{ title: '2 files not added', text: 'That would make 6 files; the limit is 5 per message' }]);
+  });
+
+  test('a PDF over its own limit gets the size message alone', async () => {
+    const p = page({ agentId: 'coder' });
+    await pick(p, p.file('big.pdf', 10000001));
+    assert.deepStrictEqual([p.chips(), p.notices()], [[], [{ title: 'big.pdf', text: 'This file is 11 MB; the limit is 10 MB per file' }]]);
+  });
+
+  test('a second PDF added beside a held one is refused, and the first stays held', async () => {
+    const p = page();
+    await pick(p, p.file('first.pdf'));
+    type(p, 'summarise this');
+    handTo(p, 'coder');
+    await pick(p, p.file('second.pdf'));
+    assert.deepStrictEqual([p.chips(), warned(p), sendState(p)], [['first.pdf'], ['first.pdf'], HELD]);
+    assert.deepStrictEqual(p.notices(), [refusal('first.pdf'), refusal('second.pdf')]);
+    // With a file that joins: it brings the refused PDF's message alone.
+    await pick(p, p.file('third.pdf'), p.file('shot.png'));
+    assert.deepStrictEqual([p.chips(), warned(p), sendState(p)], [['first.pdf', 'shot.png'], ['first.pdf'], HELD]);
+    assert.deepStrictEqual(p.notices(), [refusal('third.pdf')]);
+    // The hold ends with the agent, and the refused PDF's message, like any
+    // refused file's, stays.
+    handTo(p, 'lead');
+    assert.deepStrictEqual([p.chips(), warned(p), sendState(p)], [['first.pdf', 'shot.png'], [], LIT]);
+    assert.deepStrictEqual(p.notices(), [refusal('third.pdf')]);
+  });
+
+  test('a PDF still being read when the conversation moves to Codex is refused', async () => {
+    const p = page();
+    type(p, 'summarise this');
+    const { file, release } = heldRead(p, 'report.pdf');
+    const adding = beginPick(p, file);
+    handTo(p, 'coder');
+    release();
+    await adding;
+    assert.deepStrictEqual([p.chips(), p.notices(), sendState(p)], [[], [refusal('report.pdf')], LIT]);
+  });
+
+  test('a PDF still being read when the conversation moves away from Codex is added', async () => {
+    const p = page({ agentId: 'coder' });
+    type(p, 'summarise this');
+    const { file, release } = heldRead(p, 'report.pdf');
+    const adding = beginPick(p, file);
+    handTo(p, 'helper');
+    release();
+    await adding;
+    assert.deepStrictEqual([p.chips(), p.notices(), sendState(p)], [['report.pdf'], [], LIT]);
+  });
+
+  test('a PDF already added is explained when the conversation moves to Codex, off screen, during an add', async () => {
+    const p = page();
+    await pick(p, p.file('report.pdf'));
+    const { file, release } = heldRead(p, 'notes.txt');
+    const adding = beginPick(p, file);
+    p.open('c2');
+    p.w.getConvoState('c1').activeAgentId = 'coder';
+    release();
+    await adding;
+    p.open('c1');
+    assert.deepStrictEqual([p.chips(), warned(p), p.notices()], [['report.pdf', 'notes.txt'], ['report.pdf'], [refusal('report.pdf')]]);
+  });
+
+  test('an agent not on Codex takes a PDF with no message, and Send is ready', async () => {
+    for (const agentId of ['lead', 'helper']) {
+      const p = page({ agentId });
+      await pick(p, p.file('report.pdf'));
+      assert.deepStrictEqual([p.chips(), p.notices(), sendState(p)], [['report.pdf'], [], LIT], agentId);
+    }
+  });
+
+  test('a refused PDF is accepted when added again after the conversation moves away from Codex', async () => {
+    const p = page({ agentId: 'coder' });
+    const pdfFile = p.file('report.pdf');
+    await pick(p, pdfFile);
+    assert.deepStrictEqual([p.chips(), p.notices()], [[], [refusal('report.pdf')]]);
+    handTo(p, 'lead');
+    assert.deepStrictEqual(p.notices(), [refusal('report.pdf')], 'the message stays, as any refused file\'s does');
+    await pick(p, pdfFile);
+    assert.deepStrictEqual([p.chips(), p.notices(), sendState(p)], [['report.pdf'], [], LIT]);
+  });
+
+  test('a refused PDF added again to an agent on Codex is refused again with its message', async () => {
+    const p = page({ agentId: 'coder' });
+    const pdfFile = p.file('report.pdf');
+    await pick(p, pdfFile);
+    p.doc.querySelector('#composer-notice .composer-notice-dismiss').click();
+    assert.deepStrictEqual(p.notices(), []);
+    await pick(p, pdfFile);
+    assert.deepStrictEqual([p.chips(), p.notices()], [[], [refusal('report.pdf')]]);
+  });
+});
+
 describe('a PDF held for an agent on Codex holds Send until it goes', () => {
   const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -1326,19 +1514,22 @@ describe('a PDF held for an agent on Codex holds Send until it goes', () => {
     assert.deepStrictEqual(sendState(p), LIT);
   });
 
-  test('a PDF removed beside a PNG and added again is held again, with its own message', async () => {
-    const p = page({ agentId: 'coder' });
+  // Once removed, the PDF can't be held again while the agent is on Codex:
+  // the add refuses it, so what is asserted is that no hold comes back.
+  test('a held PDF removed beside a PNG and added again is refused with its own message, and the hold stays ended', async () => {
+    const p = page();
     needs(p, 'sendHeld');
     const pdf = p.file('report.pdf');
     await pick(p, pdf);
+    handTo(p, 'coder');
     await pick(p, p.file('shot.png'));
     type(p, 'summarise this');
     removeNamed(p, 'report.pdf');
     assert.deepStrictEqual(sendState(p), LIT, 'the hold ended');
     await pick(p, pdf);
-    assert.deepStrictEqual([p.chips(), warned(p)], [['shot.png', 'report.pdf'], ['report.pdf']]);
+    assert.deepStrictEqual([p.chips(), warned(p)], [['shot.png'], []]);
     assert.deepStrictEqual(p.notices(), [{ title: 'report.pdf', text: CODEX_PDF }]);
-    assert.deepStrictEqual(sendState(p), HELD);
+    assert.deepStrictEqual(sendState(p), LIT);
   });
 
   test('a capture pasted beside a held PDF, then the PDF removed, sends the capture alone on Enter', async () => {
@@ -1485,9 +1676,21 @@ describe('a file\'s name is shown as text', () => {
     const p = page({ agentId: 'coder' });
     needs(p, 'sendHeld');
     await pick(p, p.file(NAME, pdf()));
-    assert.deepStrictEqual(p.notices(), [{ title: NAME, text: CODEX_PDF }]);
+    assert.deepStrictEqual([p.chips(), p.notices()], [[], [{ title: NAME, text: CODEX_PDF }]]);
     const twin = page({ agentId: 'coder' });
     await pick(twin, twin.file('plain.png', pdf()));
+    assert.strictEqual(p.doc.querySelectorAll('img, [onerror]').length, 0, 'no element from the name');
+    assert.deepStrictEqual(shape(p), shape(twin));
+  });
+
+  test('a held PDF named as markup shows the name in its message and its chip', async () => {
+    const p = page();
+    await pick(p, p.file(NAME, pdf()));
+    handTo(p, 'coder');
+    assert.deepStrictEqual(p.notices(), [{ title: NAME, text: CODEX_PDF }]);
+    const twin = page();
+    await pick(twin, twin.file('plain.png', pdf()));
+    handTo(twin, 'coder');
     shownAsText(p, twin);
   });
 });

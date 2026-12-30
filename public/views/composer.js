@@ -364,11 +364,13 @@ function composersWorkspaceChanged() {
 //      pasted image is named "Pasted image", then "Pasted image 2" and on.
 //      Each image is fitted to the limits, one at a time (fitImage), and the
 //      steps after this take it as it will be sent.
-//   3. Each refused file gets its own message.
+//   3. Each refused file gets its own message, a PDF for an agent on Codex
+//      included. The agent is read here, once every file has been read and
+//      fitted, so it is the one the message would go to as the files join.
 //   4. The total: bytes held plus the passing files' bytes over
 //      LIMITS.messageBytes refuses every passing file, with one message.
-//   5. The passing files are appended in the order given, and a PDF in a
-//      conversation on Codex gets its message (THE CODEX HOLD).
+//   5. The passing files are appended in the order given, and a PDF already
+//      held gets its message if a hold begins here (THE CODEX HOLD).
 // An add that attaches files replaces the messages showing with its own; one
 // that attaches none adds its messages after them. An add belongs to the
 // conversation shown when it began, and adds run one after another, so each
@@ -417,6 +419,7 @@ async function addInTurn(convoId, composer, added, source) {
   const passed = [];
   added.forEach((file, i) => {
     if (checked[i].code) { own.push(refusalWording(checked[i], 1)); return; }
+    if (checked[i].type === 'pdf' && onCodex(convoId)) { own.push(refusalWording({ code: 'codex-pdf', name: file.name }, 1)); return; }
     // An image's answer carries its size.
     const kept = source === 'paste' && checked[i].width ? pastedImage(file, composer.files.concat(passed)) : file;
     kinds.set(kept, checked[i]);
@@ -432,9 +435,9 @@ async function addInTurn(convoId, composer, added, source) {
     return;
   }
   composer.files = composer.files.concat(passed);
-  // A hold that begins here explains each PDF it holds; one already on, each
-  // PDF this add brings.
-  composer.notices = own.concat(heldPdfs(convoId, composer.held ? passed : composer.files).map(codexNotice));
+  // A hold that begins here explains each PDF it holds; one already on has
+  // explained them.
+  composer.notices = own.concat(composer.held ? [] : heldPdfs(convoId, composer.files).map(codexNotice));
   composer.held = sendHeld(convoId);
 }
 
@@ -660,8 +663,9 @@ if (typeof document !== 'undefined') {
 
 // ===== THE CODEX HOLD =====
 //
-// An agent on Codex can't read a PDF. While a PDF is held in a conversation
-// whose agent runs on Codex, the PDF stays, its chip is edged, a message
+// An agent on Codex can't read a PDF, and one added for it is refused
+// (addInTurn). A PDF accepted before the conversation moved to an agent on
+// Codex is held instead: the PDF stays, its chip is edged, a message
 // names it, and Send is off (sendHeld) everywhere Send is lit or turned on,
 // unless it is the Stop button. The message has any message's lifetime (an
 // attach, a remove or a Dismiss takes it) while the hold stays, and goes when

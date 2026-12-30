@@ -2,7 +2,7 @@
 // Pasting and dropping files into the composer in the real client against the
 // real server: two screenshots pasted with text beside them, files dropped on
 // the field and over the messages, a file let go on the sidebar, the messages
-// for files Rundock can't take, a PDF held for an agent on Codex, and the
+// for files Rundock can't take, a PDF refused for an agent on Codex, and the
 // stored name of a pasted image.
 //
 // IN CONVERSATIONS OF THEIR OWN, created here and deleted afterwards: the
@@ -239,25 +239,22 @@ test('a HEIC photo is refused as it is added, two refusals stack, and each is di
   }
 });
 
-test('a PDF for an agent on Codex holds Send disabled until it is removed', async ({ page }) => {
+test('a PDF for an agent on Codex is refused as it is added, and Send stays ready for the text', async ({ page }) => {
   expect(workspace, 'the server must resolve the stub runtime, or nothing may be written').toBeTruthy();
   fs.writeFileSync(readerPath(), READER_FILE);
   await expect.poll(rosterRuntime, { timeout: 15000 }).toBe('codex');
-  const convoId = await openNewConversation(page, 'Codex hold e2e', READER);
+  const convoId = await openNewConversation(page, 'Codex PDF e2e', READER);
   try {
     const sendBtn = page.locator('#send-btn');
     const chip = page.locator('#composer-chips .composer-chip');
     await page.locator('#msg-input').fill('read this');
     await page.locator('#attach-input').setInputFiles([asUpload('brief.pdf', typed('brief.pdf', 64))]);
-    await expect(chip).toHaveCount(1);
-    await expect(chip).toHaveClass(/\bwarn\b/);
-    await expect(sendBtn).toBeDisabled();
+    await expect(page.locator('#composer-notice .composer-notice-title')).toHaveText('brief.pdf');
     await expect(page.locator('#composer-notice .composer-notice-text')).toHaveText(CODEX_PDF);
-
-    await chip.locator('.composer-chip-remove').click();
     await expect(chip).toHaveCount(0);
     await expect(sendBtn).toBeEnabled();
-    await expect(page.locator('#composer-notice .composer-notice-item')).toHaveCount(0);
+    await expect(sendBtn).toHaveClass(/\bactive\b/);
+    await expect(page.locator('#msg-input')).toHaveValue('read this');
   } finally {
     await deleteConvo(page, convoId);
   }
