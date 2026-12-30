@@ -195,6 +195,20 @@ test('a last backtick fence inside an unclosed tilde wrapper is the file\'s own 
   assert.strictEqual(savedAgent(`${fence(3, '~')}markdown\n${AGENT_ENDING_IN_FENCE}\n`), AGENT_ENDING_IN_FENCE);
 });
 
+// A WALL-CLOCK BUDGET, listed in docs/TEST-TIMING.md. The scan runs in the window
+// as a reply arrives, so a pattern that starts again at every fence character
+// stalls it: this run took about 18 seconds, and read once it takes under 5ms.
+for (const [name, char] of [['backticks', '`'], ['tildes', '~']]) {
+  test(`a save that is one long run of ${name} is read in well under two seconds`, () => {
+    const text = saveAgent(fence(200000, char));
+    const started = Date.now();
+    const { actions } = scanMarkers(text);
+    const ms = Date.now() - started;
+    assert.strictEqual(actions.length, 1);
+    assert.ok(ms < 2000, `${ms}ms to read a run of 200,000 ${name}`);
+  });
+}
+
 test('SAVE_SKILL marker produces a save_skill action', () => {
   const text = '<!-- RUNDOCK:SAVE_SKILL name=my-skill -->\nSkill body.\n<!-- /RUNDOCK:SAVE_SKILL -->';
   const { actions } = scanMarkers(text);

@@ -33,11 +33,14 @@
   // body that ends with its own fenced block keeps its last fence.
   /** @param {string} content */
   function stripCosmeticFence(content) {
-    const opening = /^(`{3,}|~{3,})[^\n]*\n/.exec(content);
-    if (!opening) return content.trim();
-    const body = content.slice(opening[0].length).trimEnd();
+    // The pattern stops at the fence characters: with the rest of the line in
+    // it, a long run with no line break was read again from every length.
+    const opening = /^(?:`{3,}|~{3,})/.exec(content);
+    const lineBreak = content.indexOf('\n');
+    if (!opening || lineBreak === -1) return content.trim();
+    const body = content.slice(lineBreak + 1).trimEnd();
     const last = body.slice(body.lastIndexOf('\n') + 1);
-    const closes = last.startsWith(opening[1]) && last === opening[1][0].repeat(last.length);
+    const closes = last.startsWith(opening[0]) && last === opening[0][0].repeat(last.length);
     return (closes ? body.slice(0, -last.length) : body).trim();
   }
 
