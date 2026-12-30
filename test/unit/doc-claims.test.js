@@ -3129,3 +3129,98 @@ describe('the changelog names the change to approval cards', () => {
     assert.strictEqual(heading, '### Changed', 'under the Changed heading');
   });
 });
+
+// ---------------------------------------------------------------------------
+// scaffold/rundock-guide.md and scaffold/rundock-skills.md: a hint to list
+// files says where
+// ---------------------------------------------------------------------------
+
+describe('Doc\'s guide and skill steps: every hint to run ls names a place in the workspace', () => {
+  // A bare "Run `ls`" leaves Doc to pick the folder, and a folder outside the
+  // workspace shows the person a card asking for access.
+  const read = (name) => fs.readFileSync(path.join(ROOT, 'scaffold', name), 'utf-8');
+  const codeSpans = (line) => [...line.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  const listingLines = (text) => text.split('\n').filter((line) => codeSpans(line).some((span) => /(?:^|[\s;&|])ls(?=\s|$)/.test(span)));
+  // The workspace's own .claude folder, so never one under another path.
+  const namesPlace = (line) => line.includes('workspace root') || /(?:^|[\s`(])(?:\.\/)?\.claude(?=[/\s`)]|$)/.test(line);
+  const placeless = (text) => listingLines(text).filter((line) => !namesPlace(line));
+
+  for (const name of ['rundock-guide.md', 'rundock-skills.md']) {
+    test(`${name}: each line holding the command says where to run it`, () => {
+      const text = read(name);
+      assert.ok(listingLines(text).length >= 2, 'the hints are found, so the check has lines to read');
+      assert.deepStrictEqual(placeless(text), [], 'no hint leaves the place out');
+    });
+
+    test(`${name}: a planted hint that names no place is caught`, () => {
+      const planted = [
+        'Run `ls`',
+        '- [ ] The paths are real (verify with `ls`)',
+        'Run `ls -la` if unsure what exists.',
+        'Run `ls ~/.claude/skills/` to see them.',
+        'Run `ls ../other/.claude/` to see them.',
+      ];
+      const before = placeless(read(name));
+      assert.deepStrictEqual(placeless(`${read(name)}\n${planted.join('\n')}\n`), [...before, ...planted], 'each planted line is reported');
+    });
+  }
+
+  test('a hint that names the workspace root or its .claude folder passes', () => {
+    const fine = ['Run `ls` on the workspace root.', 'Run `ls .claude/skills/` first.', 'Run `ls` on `.claude/`.'];
+    assert.deepStrictEqual(listingLines(fine.join('\n')), fine, 'each is seen as a hint');
+    assert.deepStrictEqual(placeless(fine.join('\n')), [], 'and none is reported');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// scaffold/rundock-guide.md and scaffold/rundock-skills.md: a skill is made
+// from the workspace's own files
+// ---------------------------------------------------------------------------
+
+describe('Doc\'s guide and skill steps: a skill is made from the workspace\'s own files', () => {
+  // Asked for a small skill, Doc listed the person's other folders, and each
+  // look showed a card asking for access the task did not need. That an
+  // existing workspace is given the words when it is opened is proven in
+  // test/integration/skill-words-on-open.test.js.
+  const sectionOf = (text, heading, next) => {
+    const from = text.indexOf(`\n${heading}\n`);
+    const to = text.indexOf(next, from + 1 + heading.length);
+    return from < 0 ? '' : text.slice(from, to < 0 ? undefined : to);
+  };
+  const files = [
+    { name: 'rundock-guide.md', heading: '### Creating and editing skills', next: '\n#' },
+    { name: 'rundock-skills.md', heading: '## Create a skill', next: '\n## ' },
+  ].map((file) => {
+    const text = fs.readFileSync(path.join(ROOT, 'scaffold', file.name), 'utf-8');
+    return { ...file, section: sectionOf(text, file.heading, file.next) };
+  });
+
+  for (const { name, heading, section } of files) {
+    const flat = section.replace(/\s+/g, ' ');
+    const where = `${name}, under "${heading}"`;
+
+    test(`${where}: a skill is made from the workspace's own files and no others, unless the user asked`, () => {
+      assert.ok(flat.includes('Make a skill from the workspace\'s own files and no others, unless the user asked you to use one.'));
+    });
+
+    test(`${where}: nothing outside the workspace is listed or read to make one, and the places are named`, () => {
+      const rule = flat.match(/To make it, never list or read anything outside the workspace, such as ([^.]*)\./);
+      assert.ok(rule, 'the rule is there, and is about making the skill');
+      for (const place of ['the home folder', 'other projects', 'the folder Rundock is installed in']) {
+        assert.ok(rule[1].includes(place), `it names ${place}`);
+      }
+    });
+
+    test(`${where}: a file or folder the user asked Doc to use is allowed, in the same sentence as the rule`, () => {
+      assert.match(flat, /never list or read anything outside the workspace[^.]*, except a file or folder the user asked you to use\./);
+    });
+
+    test(`${where}: the words are in UK spelling, with no em or en dashes`, () => {
+      const line = section.split('\n').find((l) => l.includes('outside the workspace')) || '';
+      assert.ok(line, 'the line is there to check');
+      const dashes = [0x2013, 0x2014].map((c) => String.fromCharCode(c));
+      assert.ok(!dashes.some((d) => line.includes(d)), 'no em or en dashes');
+      assert.doesNotMatch(line, /iz(?:e|es|ed|ing|ation)\b|yz(?:e|es|ed|ing)\b|\b(?:color|behavior|favor|honor|center|catalog|canceled|traveled|license)\b/i, 'UK spelling');
+    });
+  }
+});

@@ -352,6 +352,8 @@ Skills live in `.claude/skills/{skill-slug}/SKILL.md`. A skill is assigned to an
 
 ### Creating and editing skills
 
+Make a skill from the workspace's own files and no others, unless the user asked you to use one. To make it, never list or read anything outside the workspace, such as the home folder, other projects or the folder Rundock is installed in, except a file or folder the user asked you to use.
+
 **Important:** Do NOT use the Write or Edit tool for `.claude/skills/` files. Claude Code blocks writes to `.claude/` directories. When a user asks you to create or edit a skill, follow the `rundock-skills` skill for the full guided flow, including the marker format and quality rules it specifies. Writing a SKILL.md file in prose without the marker wrapper will not register the skill.
 
 ## Auditing agents and skills
