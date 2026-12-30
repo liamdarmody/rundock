@@ -31,6 +31,8 @@ const path = require('node:path');
 const http = require('node:http');
 const { execFileSync, spawn } = require('node:child_process');
 
+const { holdPort } = require('./held-port.js');
+
 const HOOK = path.join(__dirname, '..', '..', 'scripts', 'permission-hook.js');
 
 const GIT_ENV = {
@@ -351,5 +353,5 @@ function classOf(live, dead, payload) {
 
 module.exports = {
   HOOK, GIT_ENV, git, write, real, outsideTempRoot, NO_ROOT, buildWorld, STATES, withState, withStateAsync, cwdFor, expand,
-  startCaptureServer, closedPort, hookEnv, runHook, judge, classOf, ASKS_ONCE_REFUSAL,
+  startCaptureServer, closedPort, holdPort, hookEnv, runHook, judge, classOf, ASKS_ONCE_REFUSAL,
 };
