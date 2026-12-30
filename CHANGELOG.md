@@ -4,7 +4,9 @@ All notable changes to Rundock are documented here. Format follows [Keep a Chang
 
 > Versions prior to 0.7.1 used minor bumps for all changes. From 0.7.1 onward, minor = new capabilities, patch = refinements and fixes.
 
-## Unreleased
+## 0.16.0: Teammates at Once (2026-12-29)
+
+An agent that leads others can now start up to five teammates and helpers at once, in a panel that shows who is working on what, with Stop on each. You can attach images, PDFs and text files to a message, and each reply says how long the agent worked on it and the tokens it used. Handovers and approval cards now name the agents involved. Agents can no longer change your permission answers or workspace settings by editing Rundock's own files, a connector card shows what it would replace, and a command you approve to run outside the sandbox now runs. Updating is recommended.
 
 ### Added
 
