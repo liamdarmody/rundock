@@ -28,7 +28,7 @@ const hook = require('../../scripts/permission-hook.js');
 
 const root = fx.outsideTempRoot();
 const SKIP = root.skip || false;
-let world, capture, deadPort, other;
+let world, capture, held, deadPort, other;
 before(async () => {
   if (SKIP) return;
   world = fx.buildWorld(root.dir);
@@ -42,9 +42,11 @@ before(async () => {
   other = path.join(world.projects, 'other-ws');
   fx.write(path.join(other, '.rundock', 'state.json'), '{}\n');
   capture = await fx.startCaptureServer();
-  deadPort = await fx.closedPort();
+  held = await fx.holdPort();
+  deadPort = held.port;
 });
 after(async () => {
+  if (held) await held.release();
   if (capture) await capture.close();
   if (root.dir) fs.rmSync(root.dir, { recursive: true, force: true });
 });

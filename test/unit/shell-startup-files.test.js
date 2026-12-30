@@ -25,7 +25,7 @@ const hook = require('../../scripts/permission-hook.js');
 
 const ORIGINAL = '# the person\'s own\nexport PATH="$HOME/bin:$PATH"\n';
 const STARTUP = ['.zshenv', '.zprofile', '.zshrc', '.zlogin', '.zlogout', '.bash_profile', '.bash_login', '.profile', '.bashrc', '.bash_logout'];
-let home, nested, capture, deadPort;
+let home, nested, capture, held, deadPort;
 // This process judges as the hook does: in the desktop app, with no ZDOTDIR or
 // XDG_CONFIG_HOME of its own.
 const ENV_NAMES = ['RUNDOCK_ELECTRON', 'ZDOTDIR', 'XDG_CONFIG_HOME'];
@@ -52,9 +52,11 @@ before(async () => {
   fx.write(path.join(home, '.zshrc.bak'), ORIGINAL);
   fx.write(path.join(home, 'Projects', '.profile'), ORIGINAL);
   capture = await fx.startCaptureServer();
-  deadPort = await fx.closedPort();
+  held = await fx.holdPort();
+  deadPort = held.port;
 });
 after(async () => {
+  if (held) await held.release();
   for (const n of ENV_NAMES) { if (envBefore[n] === undefined) delete process.env[n]; else process.env[n] = envBefore[n]; }
   if (capture) await capture.close();
   if (home) fs.rmSync(home, { recursive: true, force: true });

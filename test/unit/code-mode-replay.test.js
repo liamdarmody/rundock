@@ -178,11 +178,12 @@ function cardFor(payload, allowed) {
 }
 
 describe('the session, replayed for Claude Code', { skip: SKIP }, () => {
-  let capture, deadPort, results;
+  let capture, held, deadPort, results;
 
   before(async () => {
     capture = await fx.startCaptureServer();
-    deadPort = await fx.closedPort();
+    held = await fx.holdPort();
+    deadPort = held.port;
     results = {};
     const claudeRt = require('../../lib/runtime/claude.js');
     const boundary = require('../../lib/workspace/boundary.js');
@@ -247,7 +248,10 @@ describe('the session, replayed for Claude Code', { skip: SKIP }, () => {
       }
     } finally { process.env.HOME = savedHome; }
   });
-  after(async () => { if (capture) await capture.close(); });
+  after(async () => {
+    if (held) await held.release();
+    if (capture) await capture.close();
+  });
 
   test('every path spelling gives identical decisions, row for row', () => {
     const names = Object.keys(W.VARIANTS);

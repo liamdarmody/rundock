@@ -135,7 +135,7 @@ const SKIP = WINDOWS ? 'on Windows the bash an agent runs is Git Bash, the GNU b
   : !bash.bin ? 'bash is not on PATH' : (root.skip || false);
 if (SKIP) process.stderr.write(`shell-view-shells: skipped: ${SKIP}\n`);
 
-let world, capture, deadPort, settings, scratch;
+let world, capture, held, deadPort, settings, scratch;
 // Shell name -> the lines it ran the marker in.
 const ran = new Map();
 
@@ -161,7 +161,8 @@ before(async () => {
   fs.mkdirSync(scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, 'g1'), '');
   capture = await fx.startCaptureServer();
-  deadPort = await fx.closedPort();
+  held = await fx.holdPort();
+  deadPort = held.port;
   const told = [];
   for (const shell of SHELLS) {
     if (!shell.bin) { told.push(`${shell.name} not installed, its half skipped`); continue; }
@@ -174,6 +175,7 @@ before(async () => {
   process.stderr.write(`shell-view-shells: ${told.join('; ')}\n`);
 });
 after(async () => {
+  if (held) await held.release();
   if (capture) await capture.close();
   if (root.dir) fs.rmSync(root.dir, { recursive: true, force: true });
 });

@@ -42,7 +42,7 @@ async function main() {
   if (root.skip) { console.error(root.skip); process.exit(2); }
   const world = fx.buildWorld(root.dir);
   const capture = await fx.startCaptureServer();
-  const dead = await fx.closedPort();
+  const held = await fx.holdPort();
   const rows = [];
   try {
     for (const row of ROWS) {
@@ -50,7 +50,7 @@ async function main() {
         if (sp.win) continue;
         const input = sp.command !== undefined ? { command: fx.expand(world, sp.command) }
           : Object.fromEntries(Object.entries(sp.input).map(([k, v]) => [k, typeof v === 'string' ? fx.expand(world, v) : v]));
-        const r = await fx.withStateAsync(world, sp.state, () => fx.judge(world, capture, dead, { tool: sp.tool, input, cwd: fx.cwdFor(world, sp.at), codeMode: false }));
+        const r = await fx.withStateAsync(world, sp.state, () => fx.judge(world, capture, held.port, { tool: sp.tool, input, cwd: fx.cwdFor(world, sp.at), codeMode: false }));
         const risk = RP.classifyRisk(sp.tool, input);
         const p = r.payload;
         rows.push({
@@ -70,6 +70,7 @@ async function main() {
       }
     }
   } finally {
+    await held.release();
     await capture.close();
     fs.rmSync(root.dir, { recursive: true, force: true });
   }

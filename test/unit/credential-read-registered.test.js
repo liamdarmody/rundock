@@ -16,8 +16,9 @@
 // those files. The entries that carry those tools block the call when the hook
 // itself fails, so a hook that cannot answer refuses too.
 //
-// Everything here uses a made-up home folder and a port nothing listens on.
-const { test, describe, before, beforeEach, afterEach } = require('node:test');
+// Everything here uses a made-up home folder and a held port nobody
+// answers on.
+const { test, describe, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -26,7 +27,7 @@ const { spawnSync } = require('node:child_process');
 const scaffold = require('../../lib/workspace/scaffold.js');
 const { secretsRegistry } = require('../../scripts/permission-hook.js');
 const { makeTempDir } = require('../helpers/workspace.js');
-const { closedPort } = require('../helpers/code-mode-fixture.js');
+const { holdPort } = require('../helpers/code-mode-fixture.js');
 
 const HOOK = path.join(__dirname, '..', '..', 'scripts', 'permission-hook.js');
 const FILE_TOOLS = 'Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep';
@@ -40,6 +41,7 @@ beforeEach(() => { prevDeps = scaffold.wireScaffoldDeps({ invalidateAgentCache()
 afterEach(() => { scaffold.wireScaffoldDeps(prevDeps); });
 
 let home;
+let held;
 let port;
 before(async () => {
   home = fs.realpathSync(makeTempDir('credential-read-registered-home-'));
@@ -47,8 +49,10 @@ before(async () => {
     fs.mkdirSync(path.dirname(f), { recursive: true });
     fs.writeFileSync(f, '{}\n');
   }
-  port = await closedPort();
+  held = await holdPort();
+  port = held.port;
 });
+after(async () => { if (held) await held.release(); });
 
 // A workspace opened the way Rundock opens one, at `dir`.
 function opened(dir) {

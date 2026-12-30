@@ -34,7 +34,7 @@ const { JSDOM } = require('jsdom');
 const h = require('../helpers/harness.js');
 const { secretsRegistry, canonicalize } = require('../../scripts/permission-hook.js');
 const { unansweredNotice } = require('../../scripts/refusal-notice.js');
-const { closedPort } = require('../helpers/code-mode-fixture.js');
+const { holdPort } = require('../helpers/code-mode-fixture.js');
 
 const RECORD = process.env.RUNDOCK_RECORD_HOOK || '';
 const HOOK = RECORD || path.join(__dirname, '..', '..', 'scripts', 'permission-hook.js');
@@ -54,6 +54,7 @@ let client;
 let chat;
 let dom;
 let home;
+let held;
 let closed;
 let boundary;
 let workingFolders;
@@ -71,7 +72,8 @@ before(async () => {
     fs.mkdirSync(path.dirname(f), { recursive: true });
     fs.writeFileSync(f, '{}\n');
   }
-  closed = await closedPort();
+  held = await holdPort();
+  closed = held.port;
   boundary = require('../../lib/workspace/boundary.js');
   workingFolders = require('../../lib/workspace/working-folders.js');
   // Every request the hook sends, as the server receives it, by conversation.
@@ -106,6 +108,7 @@ before(async () => {
   chat = require('../../public/views/chat.js');
 });
 after(async () => {
+  if (held) await held.release();
   if (RECORD) fs.writeFileSync(FIXTURE, JSON.stringify(Object.fromEntries(Object.keys(recorded).sort().map(k => [k, recorded[k]])), null, 1) + '\n');
   if (dom) dom.window.close();
   await h.shutdown();

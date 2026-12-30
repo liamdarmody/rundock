@@ -28,14 +28,16 @@ const GOLDEN = require('../fixtures/code-mode/notes-golden.json');
 
 const root = fx.outsideTempRoot();
 const SKIP = root.skip || false;
-let world, capture, deadPort;
+let world, capture, held, deadPort;
 before(async () => {
   if (SKIP) return;
   world = fx.buildWorld(root.dir);
   capture = await fx.startCaptureServer();
-  deadPort = await fx.closedPort();
+  held = await fx.holdPort();
+  deadPort = held.port;
 });
 after(async () => {
+  if (held) await held.release();
   if (capture) await capture.close();
   if (root.dir) fs.rmSync(root.dir, { recursive: true, force: true });
 });

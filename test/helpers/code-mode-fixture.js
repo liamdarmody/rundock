@@ -281,14 +281,6 @@ async function startCaptureServer() {
   return { port: server.address().port, posted, close: () => new Promise(r => server.close(r)) };
 }
 
-async function closedPort() {
-  const s = http.createServer();
-  await new Promise(r => s.listen(0, '127.0.0.1', r));
-  const p = s.address().port;
-  await new Promise(r => s.close(r));
-  return p;
-}
-
 function hookEnv(world, { port, codeMode = true, extraDirs, home } = {}) {
   const env = {
     ...process.env,
@@ -328,8 +320,8 @@ function runHook(env, input) {
 
 let seq = 0;
 // One call judged twice: once against a capture server (did the hook ask, and
-// with what), once against a closed port (what happens when nobody can be
-// asked). The class follows from those two observations alone.
+// with what), once against a held port nobody answers on (what happens when
+// nobody can be asked). The class follows from those two observations alone.
 async function judge(world, capture, deadPort, { tool, input, cwd, codeMode = true, extraDirs, home }) {
   const sid = `cm-${process.pid}-${++seq}`;
   const base = { session_id: sid, transcript_path: '', permission_mode: 'acceptEdits', hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input };
@@ -353,5 +345,5 @@ function classOf(live, dead, payload) {
 
 module.exports = {
   HOOK, GIT_ENV, git, write, real, outsideTempRoot, NO_ROOT, buildWorld, STATES, withState, withStateAsync, cwdFor, expand,
-  startCaptureServer, closedPort, holdPort, hookEnv, runHook, judge, classOf, ASKS_ONCE_REFUSAL,
+  startCaptureServer, holdPort, hookEnv, runHook, judge, classOf, ASKS_ONCE_REFUSAL,
 };
