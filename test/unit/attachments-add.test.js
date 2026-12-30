@@ -135,14 +135,17 @@ function type(p, text) {
   p.$('msg-input').dispatchEvent(new p.w.Event('input'));
 }
 
-// A file whose read waits until `release` is called.
+// A file whose read waits until `release` is called. `reading` resolves once
+// the add has asked for its bytes.
 function heldRead(p, name) {
   const file = p.file(name);
   const read = file.arrayBuffer.bind(file);
   let release;
+  let asked;
   const gate = new Promise((resolve) => { release = resolve; });
-  file.arrayBuffer = () => gate.then(read);
-  return { file, release };
+  const reading = new Promise((resolve) => { asked = resolve; });
+  file.arrayBuffer = () => { asked(); return gate.then(read); };
+  return { file, release, reading };
 }
 
 function pressEnter(p) {
@@ -1281,8 +1284,9 @@ describe('a PDF is refused as it is added for an agent on Codex', () => {
   test('a PDF still being read when the conversation moves to Codex is refused', async () => {
     const p = page();
     type(p, 'summarise this');
-    const { file, release } = heldRead(p, 'report.pdf');
+    const { file, release, reading } = heldRead(p, 'report.pdf');
     const adding = beginPick(p, file);
+    await reading;
     handTo(p, 'coder');
     release();
     await adding;
@@ -1292,8 +1296,9 @@ describe('a PDF is refused as it is added for an agent on Codex', () => {
   test('a PDF still being read when the conversation moves away from Codex is added', async () => {
     const p = page({ agentId: 'coder' });
     type(p, 'summarise this');
-    const { file, release } = heldRead(p, 'report.pdf');
+    const { file, release, reading } = heldRead(p, 'report.pdf');
     const adding = beginPick(p, file);
+    await reading;
     handTo(p, 'helper');
     release();
     await adding;
@@ -1303,8 +1308,9 @@ describe('a PDF is refused as it is added for an agent on Codex', () => {
   test('a PDF already added is explained when the conversation moves to Codex, off screen, during an add', async () => {
     const p = page();
     await pick(p, p.file('report.pdf'));
-    const { file, release } = heldRead(p, 'notes.txt');
+    const { file, release, reading } = heldRead(p, 'notes.txt');
     const adding = beginPick(p, file);
+    await reading;
     p.open('c2');
     p.w.getConvoState('c1').activeAgentId = 'coder';
     release();
