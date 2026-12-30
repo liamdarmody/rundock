@@ -37,7 +37,8 @@
     // it, a long run with no line break was read again from every length.
     const opening = /^(?:`{3,}|~{3,})/.exec(content);
     const lineBreak = content.indexOf('\n');
-    if (!opening || lineBreak === -1) return content.trim();
+    if (!opening) return content.trim();
+    if (lineBreak === -1) return '';
     const body = content.slice(lineBreak + 1).trimEnd();
     const last = body.slice(body.lastIndexOf('\n') + 1);
     const closes = last.startsWith(opening[0]) && last === opening[0][0].repeat(last.length);

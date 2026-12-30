@@ -209,6 +209,12 @@ for (const [name, char] of [['backticks', '`'], ['tildes', '~']]) {
   });
 }
 
+test('an opening fence that is the only line of the save leaves nothing', () => {
+  for (const only of [fence(4), `${fence(5)}markdown${fence(4)}`, fence(4, '~'), `${fence(3, '~')}markdown`]) {
+    assert.strictEqual(savedAgent(only), '', only);
+  }
+});
+
 test('SAVE_SKILL marker produces a save_skill action', () => {
   const text = '<!-- RUNDOCK:SAVE_SKILL name=my-skill -->\nSkill body.\n<!-- /RUNDOCK:SAVE_SKILL -->';
   const { actions } = scanMarkers(text);
