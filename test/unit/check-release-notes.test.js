@@ -13,7 +13,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { LIMITS, faultsIn, isTagged, main } = require('../../scripts/check-release-notes.js');
+const { LIMITS, SECTIONS, faultsIn, isTagged, main } = require('../../scripts/check-release-notes.js');
 
 const { REQUIRED_CI_CHECKS } = require('../../scripts/release-ci.js');
 const { readWorkflow } = require('../helpers/workflow-text.js');
@@ -315,5 +315,71 @@ describe('the CI job that runs it', () => {
     const on = read('.github', 'workflows', 'ci.yml').split('\non:\n')[1].split('\npermissions:')[0];
     assert.ok(on.includes('  push:\n    branches: [main]\n'));
     assert.ok(/^ {2}pull_request:\n(?! {4})/m.test(on));
+  });
+});
+
+describe('the written standards', () => {
+  const standards = () => {
+    const section = read('CONTRIBUTING.md').split('\n### Changelog entry standards\n')[1];
+    assert.ok(section, 'CONTRIBUTING.md no longer has its changelog standards');
+    return section.split(/\n#{1,3} /)[0];
+  };
+
+  // The number each limit is written with, refusing one not written once.
+  const PATTERNS = {
+    sentences: /at most (\d+) sentences/gi,
+    patchEntries: /at most (\d+) entries for a patch release/gi,
+    minorEntries: /at most \d+ entries for a patch release and (\d+) for a minor release/gi,
+    entryWords: /at most (\d+) words an entry/gi,
+  };
+  const limitsWritten = (text) => Object.fromEntries(Object.entries(PATTERNS).map(([limit, pattern]) => {
+    const found = [...text.matchAll(pattern)];
+    assert.strictEqual(found.length, 1, `the standards must give the limit "${limit}" once`);
+    return [limit, Number(found[0][1])];
+  }));
+
+  test('each limit is the one the script holds notes to', () => {
+    assert.deepStrictEqual(limitsWritten(standards()), LIMITS);
+  });
+
+  test('a limit that differs, or is missing, is noticed', () => {
+    const text = standards();
+    for (const limit of Object.keys(PATTERNS)) {
+      const other = text.replace(PATTERNS[limit], (all, n) => all.replace(new RegExp(`${n}(?!.*\\b${n}\\b)`), String(Number(n) + 1)));
+      assert.notDeepStrictEqual(limitsWritten(other), LIMITS, limit);
+      assert.throws(() => limitsWritten(text.replace(PATTERNS[limit], '')), /must give the limit/, limit);
+    }
+  });
+
+  test('5 and 10 stay the fewest entries to aim for', () => {
+    assert.match(standards(), /aim for at least 5 and 10/i);
+  });
+
+  test('the sections and the words the script looks for are written there', () => {
+    assert.ok(standards().includes(SECTIONS.map((s) => `\`### ${s}\``).join(', ').replace(/, (?=[^,]*$)/, ', and ')));
+    assert.ok(standards().includes('"Updating is recommended"'));
+  });
+
+  test('each rule says what the script checks and what is left to a reader', () => {
+    const marks = Object.fromEntries(standards().split('\n').filter((l) => l.startsWith('- **')).map((rule) => [
+      rule.split('**')[1],
+      [/\*Checked by the script/.test(rule) && 'script', /\*Left to a reader|; left to a reader/.test(rule) && 'reader'].filter(Boolean).join(' and '),
+    ]));
+    assert.deepStrictEqual(marks, {
+      'Opening paragraph.': 'script and reader',
+      'Sections.': 'script',
+      'Bullets.': 'script and reader',
+      'Bullet body.': 'script and reader',
+      'Voice.': 'reader',
+      'Granularity.': 'reader',
+      'Internal changes.': 'reader',
+      'Volume.': 'script and reader',
+    });
+  });
+
+  test('the release guide lists the notes among the checks that come from CI', () => {
+    const section = read('docs', 'RELEASING.md').split('\n## Which checks come from CI\n')[1].split('\n## ')[0];
+    assert.match(section, /release's notes/);
+    assert.match(section, /scripts\/check-release-notes\.js/);
   });
 });

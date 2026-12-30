@@ -51,7 +51,10 @@ deleting it here and on the remote first.
 ## Which checks come from CI
 
 CI runs the suite on Node 22 and 24, coverage with its floors, the browser
-suite (E2E), typecheck and hygiene as required checks on the pull request. The
+suite (E2E), typecheck and hygiene as required checks on the pull request.
+Hygiene includes the release's notes: until the version is tagged,
+`scripts/check-release-notes.js` checks them against the limits in
+[Changelog entry standards](../CONTRIBUTING.md#changelog-entry-standards). The
 release gate does not run them again. It asks GitHub for CI's results on the
 exact tree it gates and refuses, naming the check, unless each of those jobs
 passed there. A push or dispatched run counts for the tree of its commit; a
