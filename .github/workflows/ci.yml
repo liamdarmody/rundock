@@ -75,6 +75,11 @@ jobs:
       # Neither needs dependencies: both read the repo's own files.
       - name: Check for style drift
         run: node test/tools/style-drift.js
+      # Notes can't be corrected once their version is tagged, so they are
+      # checked until it is, and then this step passes with nothing to check.
+      # It asks GitHub for the tag, since this checkout has none.
+      - name: Check the release's notes against the changelog standards
+        run: node scripts/check-release-notes.js
 
   test:
     name: Test (Node ${{ matrix.node }})

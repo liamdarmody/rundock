@@ -151,6 +151,9 @@ const REGISTRY_SUITES = [
   // A reader that joins Claude Code's folder onto home instead of asking where
   // it is; runs against a made-up home in a fraction of a second.
   'test/unit/claude-home.test.js',
+  // The changelog limits CONTRIBUTING.md gives, held to the ones the release
+  // notes check uses; GitHub is a fake, so nothing leaves the machine.
+  'test/unit/check-release-notes.test.js',
 ];
 
 /**
