@@ -147,6 +147,13 @@ describe('the tokens the line under a reply reads', () => {
   });
 });
 
+describe('the panel Details opens', () => {
+  test('its outline, and the line between the steps and the token sentence, are --border', () => {
+    assert.strictEqual(declared('.turn-tokens', 'border'), '1px solid var(--border)');
+    assert.strictEqual(declared('.activity-list + .turn-tokens-line', 'border-top'), '1px solid var(--border)');
+  });
+});
+
 describe('each rule clears 4.5:1 on the surfaces a reply sits on, in both themes', () => {
   for (const selector of LINE_RULES) {
     test(`${selector} on ${SURFACES.join(' and ')}`, () => {
