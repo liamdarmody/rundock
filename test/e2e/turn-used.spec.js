@@ -13,7 +13,8 @@
 // stays as it was, the panel is as wide as it needs up to the message's own
 // limit, and the rest of the conversation is laid out as before. Those replies
 // are given to the page as the server sends them, so no runtime starts. In a
-// 1280px window and with the conversation itself 360px wide.
+// 1280px window and with the conversation itself 360px wide, and with the
+// scrollbars showing, as they do in the desktop app.
 //
 // IN CONVERSATIONS OF THEIR OWN, deleted afterwards, never a seeded one: the
 // specs share one server and one workspace. The Codex agent and both scenario
@@ -23,6 +24,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const WebSocket = require('ws');
 const credentials = require('./credentials.js');
+
+// Playwright hides Chromium's scrollbars, and then they take no space.
+test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
 const PORT = Number(process.env.E2E_PORT || 34517);
 const STUB_VERSION = '2.1.318-stub';
@@ -231,7 +235,18 @@ const MOST = Number.MAX_SAFE_INTEGER;
 const LONG_USAGE = { usage: { input_tokens: MOST, output_tokens: MOST, cache_read_input_tokens: MOST, cache_creation_input_tokens: MOST } };
 const SHORT_USAGE = { usage: { input_tokens: 12, output_tokens: 3 } };
 
-// The page at a size, with nothing in it moving.
+// The space the page's scrollbar takes, on a box of its own that always has
+// one, so it says nothing about the conversation's rules.
+const scrollbarWidth = (page) => page.evaluate(() => {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position: fixed; width: 100px; height: 100px; overflow-y: scroll;';
+  document.body.append(probe);
+  const width = probe.offsetWidth - probe.clientWidth;
+  probe.remove();
+  return width;
+});
+
+// The page at a size, with nothing in it moving and its scrollbars showing.
 async function openAt(page, size) {
   await page.setViewportSize(SIZES[size]);
   await page.goto('/');
@@ -240,6 +255,7 @@ async function openAt(page, size) {
   await expect.poll(() => page.evaluate(() => agents.some((a) => a.id === 'wren')), { message: 'the page knows its agents' }).toBe(true);
   const hidden = size === NARROW ? '.nav-rail, .sidebar { display: none !important; }' : '';
   await page.addStyleTag({ content: `*, *::before, *::after { animation: none !important; transition: none !important; } ${hidden}` });
+  expect(await scrollbarWidth(page), 'the scrollbar takes 6px: at 0 the browser is hiding it, and these measurements mean nothing').toBe(6);
 }
 
 // One finished reply in a conversation of its own, from its result message.
@@ -265,6 +281,7 @@ const measureReply = (page) => page.evaluate(() => {
   };
   const messages = document.getElementById('messages');
   const style = getComputedStyle(messages);
+  const inside = messages.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const reply = messages.querySelector('.msg-agent:has(.turn-used)');
   const find = (selector) => reply.querySelector(selector);
   const panel = find('.turn-tokens');
@@ -275,8 +292,11 @@ const measureReply = (page) => page.evaluate(() => {
     row: box(find('.turn-used-row')), panel: box(panel),
     steps: rows.map((r) => ({ row: box(r), left: box(r.querySelector('.activity-time')).left, right: box(r.querySelector('.activity-tool')).right, name: lines(r.querySelector('.activity-tool')) })),
     sentence: sentence && box(sentence), sentenceLines: sentence ? new Set(lines(sentence).map((r) => Math.round(r.top))).size : 0,
-    limit: (messages.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) * 0.85,
-    conversation: messages.clientWidth, sideways: messages.scrollWidth - messages.clientWidth, scrolled: messages.scrollHeight - messages.clientHeight,
+    inside, limit: inside * 0.85,
+    // The whole box, the scrollbar's space included.
+    conversation: box(messages).width, sideways: messages.scrollWidth - messages.clientWidth,
+    // How much taller than its window it is, and how far down it is scrolled.
+    over: messages.scrollHeight - messages.clientHeight, scrollTop: messages.scrollTop,
   };
 });
 
@@ -303,7 +323,7 @@ for (const size of Object.keys(SIZES)) {
         await details.click();
         await expect(panel, 'Details opens the panel').toBeVisible();
         const open = await measureReply(page);
-        expect(open.scrolled, 'it all fits, so nothing scrolled').toBeLessThanOrEqual(0);
+        expect(open.over, 'it all fits, so nothing scrolled').toBeLessThanOrEqual(0);
         unmoved(open.still, before.still, 'open');
         near(open.panel.left, open.still.message.left, 'the panel starts at the bubble\'s left edge');
         near(open.panel.top - open.row.bottom, 8, 'the panel is 8px below the line\'s row');
@@ -315,6 +335,46 @@ for (const size of Object.keys(SIZES)) {
       } finally { await cleanUp(page, [id]); }
     });
   }
+
+  test(`${size}: a reply of several paragraphs doesn't move when opening its Details makes the conversation scroll`, async ({ page }) => {
+    await openAt(page, size);
+    const id = await drawReply(page, REPLIES['a reply of several paragraphs'], { ...STEPS, ...LONG_USAGE });
+    try {
+      const details = page.locator('#messages .turn-details');
+      const panel = page.locator('#messages .turn-tokens');
+      // A window 20px taller than the conversation needs with the panel shut,
+      // which is less than the panel's own padding, gap and text take.
+      const spare = 20;
+      const room = () => page.evaluate(() => {
+        const messages = document.getElementById('messages');
+        const bottom = Math.max(...[...messages.children].map((n) => n.getBoundingClientRect().bottom));
+        return messages.getBoundingClientRect().bottom - bottom - parseFloat(getComputedStyle(messages).paddingBottom);
+      });
+      const height = SIZES[size].height - Math.round(await room() - spare);
+      await page.setViewportSize({ width: SIZES[size].width, height });
+      await expect.poll(async () => Math.abs(await room() - spare), { message: 'the window is just taller than the conversation' }).toBeLessThanOrEqual(1);
+
+      const before = await measureReply(page);
+      expect(before.over, 'shut, the conversation fits').toBeLessThanOrEqual(0);
+      expect(before.scrollTop, 'and is not scrolled').toBe(0);
+      if (size === NARROW) expect(before.conversation, 'the conversation is 360px wide').toBe(360);
+
+      await details.click();
+      await expect(panel, 'Details opens the panel').toBeVisible();
+      const open = await measureReply(page);
+      expect(open.over, 'open, it is taller than its window').toBeGreaterThan(0);
+      expect(open.scrollTop, 'and still not scrolled').toBe(0);
+      unmoved(open.still, before.still, 'open');
+      expect(open.sideways, 'the conversation does not scroll sideways').toBeLessThanOrEqual(0);
+
+      await details.click();
+      await expect(panel, 'Details shuts the panel').toBeHidden();
+      const shut = await measureReply(page);
+      expect(shut.over, 'shut again, the conversation fits').toBeLessThanOrEqual(0);
+      expect(shut.scrollTop, 'and is not scrolled').toBe(0);
+      unmoved(shut.still, before.still, 'shut');
+    } finally { await cleanUp(page, [id]); }
+  });
 
   test(`${size}: a panel with one short step is as wide as that step`, async ({ page }) => {
     await openAt(page, size);
@@ -419,11 +479,29 @@ for (const theme of ['dark', 'light']) {
 }
 
 // ===== THE REST OF THE CONVERSATION =====
-// The panel is measured against the conversation, which needs a rule on the
-// conversation itself. Undone in the page, nothing else may change.
+// The panel is measured against the conversation, and the scrollbar's space is
+// kept in it, which takes rules on the conversation itself. Undone together in
+// the page, nothing else may change while the conversation fits; while it
+// scrolls, it is 6px wider inside than it was, and nothing more.
+const UNDONE = { containerType: 'normal', scrollbarGutter: 'auto', paddingRight: '24px' };
+const setOnConversation = (page, values) => page.evaluate((want) => {
+  const messages = document.getElementById('messages');
+  const read = () => Object.fromEntries(Object.keys(want).map((p) => [p, getComputedStyle(messages)[p]]));
+  const had = read();
+  Object.assign(messages.style, want);
+  return { had, has: read() };
+}, values);
+const undoRules = async (page) => {
+  const { had, has } = await setOnConversation(page, UNDONE);
+  expect(had, 'the rules were there').toEqual({ containerType: 'inline-size', scrollbarGutter: 'stable', paddingRight: '18px' });
+  expect(has, 'and are undone').toEqual(UNDONE);
+};
+
 for (const size of Object.keys(SIZES)) {
-  test(`${size}: a reply with no Details, an approval card and the message field are where they were without the conversation's new rule`, async ({ page }) => {
+  test(`${size}: a reply with no Details, an approval card and the message field are where they were without the conversation's new rules`, async ({ page }) => {
     await openAt(page, size);
+    // Tall enough for the reply and the card together at either width.
+    await page.setViewportSize({ width: SIZES[size].width, height: 1200 });
     const id = await drawReply(page, REPLIES['a reply of several paragraphs'], {});
     try {
       await expect(page.locator('#messages .turn-details'), 'the reply has no Details').toHaveCount(0);
@@ -439,19 +517,47 @@ for (const size of Object.keys(SIZES)) {
         const r = document.querySelector(selector).getBoundingClientRect();
         return [selector, [r.left, r.top, r.width, r.height]];
       })));
-      const undo = (property, value) => page.evaluate(([p, v]) => {
-        const messages = document.getElementById('messages');
-        const had = getComputedStyle(messages)[p];
-        messages.style[p] = v;
-        return [had, getComputedStyle(messages)[p]];
-      }, [property, value]);
+      const over = () => page.evaluate(() => { const m = document.getElementById('messages'); return m.scrollHeight - m.clientHeight; });
 
+      expect(await over(), 'the conversation fits').toBeLessThanOrEqual(0);
       const now = await places();
-      expect(await undo('containerType', 'normal'), 'the rule was there, and is undone').toEqual(['inline-size', 'normal']);
+      await undoRules(page);
+      expect(await over(), 'and still fits').toBeLessThanOrEqual(0);
       expect(await places(), 'and nothing is anywhere else').toEqual(now);
       // A rule that did move them would be seen.
-      await undo('paddingLeft', '25px');
+      await setOnConversation(page, { paddingLeft: '25px' });
       expect(await places(), 'one pixel of padding is noticed').not.toEqual(now);
+    } finally { await cleanUp(page, [id]); }
+  });
+
+  test(`${size}: a conversation that scrolls is as wide inside as one that fits, 6px more than without the new rules, and the message field stays put`, async ({ page }) => {
+    await openAt(page, size);
+    const id = await drawReply(page, REPLIES['a reply of several paragraphs'], STEPS);
+    try {
+      const field = () => page.evaluate(() => ['.composer-field', '#msg-input'].map((selector) => {
+        const r = document.querySelector(selector).getBoundingClientRect();
+        return [selector, [r.left, r.top, r.width, r.height]];
+      }));
+      const fits = await measureReply(page);
+      const fieldWas = await field();
+      expect(fits.over, 'with one reply the conversation fits').toBeLessThanOrEqual(0);
+
+      // The same reply again and again, until it is taller than its window.
+      await page.evaluate(() => {
+        const messages = document.getElementById('messages');
+        const reply = messages.querySelector('.msg-agent:has(.turn-used)');
+        for (let i = 0; i < 50 && messages.scrollHeight <= messages.clientHeight; i += 1) messages.append(reply.cloneNode(true));
+      });
+      const scrolls = await measureReply(page);
+      expect(scrolls.over, 'with more of them it scrolls').toBeGreaterThan(0);
+      near(scrolls.inside, fits.inside, 'it is as wide inside its padding as when it fits');
+      expect(await field(), 'and the message field has not moved').toEqual(fieldWas);
+
+      await undoRules(page);
+      const without = await measureReply(page);
+      expect(without.over, 'it scrolls without the rules too').toBeGreaterThan(0);
+      near(scrolls.inside - without.inside, 6, 'the rules make it 6px wider inside');
+      expect(await field(), 'and the message field is where it was without them').toEqual(fieldWas);
     } finally { await cleanUp(page, [id]); }
   });
 }
