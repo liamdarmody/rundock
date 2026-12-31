@@ -160,3 +160,26 @@ describe('each rule clears 4.5:1 on the surfaces a reply sits on, in both themes
     });
   }
 });
+
+// The step names read on whatever is behind the panel, so what is behind it is
+// settled here too: the conversation's surface, with nothing filled between.
+describe('the step names on the surface behind the panel', () => {
+  const BEHIND = ['.messages', '.msg', '.msg-agent', '.activity-summary', '.turn-used', '.turn-tokens', '.activity-list', '.activity-row', '.activity-tool'];
+
+  // Passes with the styles as they were, by design: the panel must not gain a
+  // fill, and the names must stay readable where they are.
+  test('.activity-tool clears 4.5:1 on the conversation, in both themes, and nothing between them has a fill', () => {
+    const surface = topRules('public/styles/base.css').get('.main').get('background');
+    assert.strictEqual(surface, 'var(--elevated)', 'the surface a conversation is drawn on');
+    for (const rule of CHAT_RULES.filter((r) => r.selectors.some((s) => BEHIND.includes(s)))) {
+      for (const property of rule.decls.keys()) {
+        assert.ok(!property.startsWith('background'), `${rule.selectors.join(', ')} declares ${property}`);
+      }
+    }
+    for (const theme of ['dark', 'light']) {
+      const where = `.activity-tool on ${surface} (${theme})`;
+      const measured = ratio(resolve(declared('.activity-tool', 'color'), theme, where), resolve(surface, theme, where));
+      assert.ok(measured >= 4.5, `${where} measures ${measured.toFixed(2)}:1, under 4.5:1`);
+    }
+  });
+});
