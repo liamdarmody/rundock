@@ -104,7 +104,7 @@ const measure = (page) => page.evaluate(() => {
     icon: box(card.querySelector('.permission-header > .permission-icon')),
     people: !!card.querySelector('.permission-header > .room-people'),
     originLines: lines(origin.querySelector(':scope > span:not(.avatar)')), titleLines: lines(card.querySelector('.permission-summary')),
-    card: box(card), conversation: scroller.clientWidth,
+    card: box(card), conversation: scroller.offsetWidth,
     sideways: Math.max(scroller.scrollWidth - scroller.clientWidth, card.scrollWidth - card.clientWidth),
   };
 });
