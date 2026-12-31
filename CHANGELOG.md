@@ -4,6 +4,22 @@ All notable changes to Rundock are documented here. Format follows [Keep a Chang
 
 > Versions prior to 0.7.1 used minor bumps for all changes. From 0.7.1 onward, minor = new capabilities, patch = refinements and fixes.
 
+## 0.16.1: Tidier Replies and Attachments (2026-12-31)
+
+Opening a reply's Details no longer moves the reply: the steps and token counts now open in a panel of their own underneath. If you add a PDF for an agent on Codex, Rundock now says why it can't be used and leaves it out, so you can still send your message. An image or PDF you open larger now sits below the top bar, so the whole of its X works.
+
+### Changed
+
+- **Opening Details no longer moves the reply:** before, a short reply could widen when you opened its Details, and the time at its top right moved. Now the steps and the token counts open in an outlined panel under the reply, and the reply stays where it was.
+
+### Fixed
+
+- **A PDF no longer holds up your message to an agent on Codex:** Codex can't read PDFs yet. Before, a PDF was added to your message anyway, and you couldn't send until you removed it. Now Rundock leaves it out as you add it and tells you why, so you can send your text and your other files.
+- **You can close an enlarged attachment with any part of its X:** before, its name and its X sat across the top bar, where the desktop app has the window's own buttons, so clicking part of the X might do nothing. Now both sit below the bar.
+- **Approval cards line up:** before, parts of a card started at three different distances from the left, the "Asked by" line included. Now the icons sit in one column and the words in another, with the agent's avatar above the warning icon.
+- **Skills and agents saved by Doc no longer end with stray backticks:** before, a file that ended with a code example could be saved with an extra line of backticks at the bottom. Now that line is left out.
+- **Doc works from your workspace when it makes a skill:** before, when you asked for a simple skill, Doc could go looking in your other folders, with a card asking for access each time. Now Doc's instructions tell it to use the workspace's own files, and to look elsewhere only when you ask.
+
 ## 0.16.0: Teammates at Once (2026-12-29)
 
 An agent that leads others can now start up to five teammates and helpers at once, and a panel shows who is working on what, with Stop on each. You can attach images, PDFs and text files to a message, and see how long each reply took and the tokens it used. Agents can no longer change your permission answers or workspace settings by editing Rundock's own files.
