@@ -535,12 +535,14 @@ test(`a run that falls back after a switch runs its plain session in its own wor
   await choose(a.dir);
   clock.at = dayAt(14, 9, 30);
   tick(t);
-  await h.waitUntil(() => invocationsIn(a.dir).length === 1);
+  // Two starts before the refusal: the first, whose prompt is held, is stopped
+  // without it because the agent is not listed, and the second is refused.
+  await h.waitUntil(() => invocationsIn(a.dir).length === 2);
   await choose(b.dir);
   fs.writeFileSync(refusal, '');
   await h.waitUntil(() => closedIn(a.dir) === 1);
 
-  const [asAgent, plain] = invocationsIn(a.dir);
+  const [, asAgent, plain] = invocationsIn(a.dir);
   assert.strictEqual(argAfter(asAgent.argv, '--agent'), AGENT, 'the run started as its agent, and was refused');
   assert.ok(plain && !plain.argv.includes('--agent'), `the plain session started, and it started in A: ${JSON.stringify(invocationsIn(b.dir))}`);
   assert.strictEqual(real(plain.cwd), real(a.dir), 'its working folder is the workspace the run started in');

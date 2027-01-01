@@ -238,7 +238,7 @@ describe('spawn argv freeze', () => {
     h.reapConvo(convoId);
   });
 
-  test('routine spawn: full argv frozen (print mode, prompt as positional)', async () => {
+  test('routine spawn: full argv frozen (print mode, prompt held for stdin)', async () => {
     h.clearInvocations();
     h.writeScenario([{ match: {}, turn: [{ text: 'routine frozen.' }] }]);
 
@@ -259,7 +259,8 @@ describe('spawn argv freeze', () => {
       '--settings', '<settings>',
       // The workspace mode's list, as a conversation gets it, and BEFORE
       // --print: the flag takes every argument up to the next flag, so after
-      // the last one it would take the prompt below as one more tool.
+      // the last one it would take a prompt on the command line, as the
+      // routine's second start has it, as one more tool.
       '--disallowed-tools', DISALLOWED_TOOLS_KNOWLEDGE,
       '--print',
       '--output-format', 'stream-json',
@@ -272,11 +273,13 @@ describe('spawn argv freeze', () => {
       '--append-system-prompt', '<append-system-prompt>',
       // The run names the session it will run under, which is the only way
       // anything can find the transcript it leaves afterwards: the run's own
-      // output is discarded at the spawn and never read. An identity on the
+      // output is discarded. An identity on the
       // invocation, not a change to what the child says or where it says it.
       '--session-id', '<session-id>',
       '--agent', 'content-lead',
-      'freeze routine path',
+      // In place of the prompt, which is held for stdin: the two differences
+      // between this and the start with the prompt on the command line.
+      '--input-format', 'stream-json',
     ]);
     const argv = inv[0].argv;
     assert.strictEqual(argv[argv.indexOf('--append-system-prompt') + 1], require('../../scripts/refusal-notice.js').UNATTENDED_RUN);

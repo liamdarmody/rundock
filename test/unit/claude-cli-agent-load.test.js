@@ -21,6 +21,7 @@ const { readAgentFile } = require('../../lib/agents/claude-code-load.js');
 const { loadableAgentNames, agentNotFoundLine } = require('../helpers/claude-code-agents.js');
 const { appendRoutineBlock } = require('../../lib/agents/routines.js');
 const { EventEmitter } = require('node:events');
+const { answering } = require('../helpers/routine-child.js');
 const { spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 
@@ -179,7 +180,7 @@ test('the plain session a fallback starts runs without the file\'s tools line, w
 // folder: Code mode, no settings or MCP file, no model. A scheduler that
 // starts routines differently fails here until the probe is changed and run
 // again.
-test('the probe starts Claude Code exactly as the scheduler starts a routine, and the plain session after it', async () => {
+test('the probe starts Claude Code exactly as the scheduler starts a routine whose agent was not listed, and the plain session after it', async () => {
   const { routineArgv, PROMPT } = require('../tools/claude-cli-agent-load-probe.js');
   const config = require('../../lib/config.js');
   const claude = require('../../lib/runtime/claude.js');
@@ -195,14 +196,16 @@ test('the probe starts Claude Code exactly as the scheduler starts a routine, an
     // As spawnClaude hands them to the CLI: its internal model marker, which
     // asks for no --model at all, never reaches the binary. The first child
     // refuses the agent as Claude Code does, so the scheduler starts the
-    // plain session; that one finishes.
-    claude.spawnClaude = (args, options) => {
+    // plain session; that one finishes. The record is of a prompt on the
+    // command line, so the start before these, which holds the prompt and
+    // does not find its agent loaded, is not one of them.
+    claude.spawnClaude = answering((args, options) => {
       spawns.push(args.filter(a => a !== claude.INHERIT_MARKER));
       const child = new EventEmitter();
       if (spawns.length === 1) fs.writeSync(options.stdio[2], `${byName('no name line').observed.stderr}\n`);
       setImmediate(() => child.emit('close', spawns.length === 1 ? 1 : 0));
       return child;
-    };
+    }, { loads: false });
     delete require.cache[SCHEDULER_KEY];
     const sched = require(SCHEDULER_KEY);
     sched.wireSchedulerDeps({ getWssClients: () => [], getDisallowedTools: () => '' });
