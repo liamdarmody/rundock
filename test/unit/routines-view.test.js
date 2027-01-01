@@ -754,6 +754,8 @@ describe('the ruling, against what the page resolves', () => {
       'a slot nobody served must not read as a run that happened');
     assert.notStrictEqual(tone['neutral'].colour, tone['failed'].colour,
       'the machine being off is not the routine failing');
+    // Nor to another of the danger tokens, which are all a red.
+    assert.doesNotMatch(tone['neutral'].colour, /danger/, 'the machine being off is not an error');
   });
 
   test('a failure resolves to something neither success wears', () => {
