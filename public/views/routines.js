@@ -1189,9 +1189,9 @@ function failingNotice(failing, words) {
   icon.setAttribute('aria-hidden', 'true');
   icon.innerHTML = iconSvg(WARNING);
   const reason = part('div', '-reason', words.said);
-  reason.append(part('span', '-said', words.reason));
+  if (words.reason) reason.append(part('span', '-said', words.reason));
   const text = part('div', '-text');
-  text.append(part('div', '-title', words.title), ...(words.detail ? [part('div', '-detail', words.detail)] : []), reason);
+  text.append(part('div', '-title', words.title), ...(words.detail ? [part('div', '-detail', words.detail)] : []), ...(words.reason ? [reason] : []));
   const body = part('div', '-body');
   body.append(text, button('-view', words.viewLabel, `${words.viewLabel} of ${failing.routine}`,
     () => openRunDetail(failing.agentId, failing.routine, failing.runId)));

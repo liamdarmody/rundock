@@ -66,7 +66,7 @@ describe('what failing means', () => {
     assert.deepStrictEqual(rest, []);
     assert.deepStrictEqual(streak, {
       agentId: 'wren', agent: 'Wren', routine: 'Inbox Triage', streak: idOf(2), runId: idOf(3),
-      count: 2, since: day(3), last: day(4), reason: null, dismissed: false,
+      count: 2, since: day(3), last: day(4), reason: null, connector: null, dismissed: false,
     });
   });
 
@@ -114,6 +114,12 @@ describe('what failing means', () => {
     assert.strictEqual(reasonOf({ declared: true, error: 'Fernmail was shut' }), 'Fernmail was shut');
     assert.strictEqual(reasonOf({ declared: true, error: SILENT }), null, 'the fixed sentence is not a reason');
     assert.strictEqual(reasonOf({ error: 'spawn ENOENT' }), null, 'a failure the agent did not declare has none');
+  });
+
+  test('the connector is the latest run\'s, and only a name', () => {
+    const connectorOf = (fields) => told(run(1, 'failed', { connector: 'claude.ai Larkbook' }), run(2, 'failed', fields))[0].connector;
+    assert.strictEqual(connectorOf({ connector: 'claude.ai Fernmail' }), 'claude.ai Fernmail');
+    for (const none of [{}, { connector: '' }, { connector: 7 }, { connector: ['claude.ai Fernmail'] }]) assert.strictEqual(connectorOf(none), null, JSON.stringify(none));
   });
 
   test('a routine that is gone from the workspace, or whose agent is, is not listed', () => {
@@ -217,6 +223,36 @@ describe('the words of a notice', () => {
   test('the reason is the agent\'s, by its display name and in quotation marks, or that it gave none', () => {
     assert.deepStrictEqual([words(TEN).said, words(TEN).reason], ['Wren said: ', '\u201cFernmail was shut\u201d']);
     assert.deepStrictEqual([words().said, words().reason], ['', 'It stopped early and gave no reason.']);
+  });
+
+  test('a lapsed sign-in is named in place of the reason, by the connector\'s name without its prefix', () => {
+    const lapsed = { connector: 'claude.ai Fernmail' };
+    const all = ({ title, detail, said, reason, buttons, viewLabel }) => [title, detail, said, reason, buttons, viewLabel];
+    const rest = ['', '', [['Reconnect Fernmail', 'open']], 'View run'];
+    assert.deepStrictEqual(all(words({ ...TEN, ...lapsed })), ["Inbox Triage can't use Fernmail",
+      "Fernmail's sign-in has lapsed. 10 runs in a row have failed since 7 December, the last one today at 9:00am.", ...rest]);
+    assert.deepStrictEqual(all(words({ reason: 'Fernmail was shut', ...lapsed })), ["Inbox Triage can't use Fernmail",
+      "Fernmail's sign-in has lapsed. Inbox Triage failed today at 9:00am.", ...rest]);
+    const nowhere = { serverZone: 'Nowhere/Unknown' };
+    assert.strictEqual(words({ ...TEN, ...lapsed }, nowhere).detail, "Fernmail's sign-in has lapsed. 10 runs in a row have failed.");
+    assert.strictEqual(words(lapsed, nowhere).detail, "Fernmail's sign-in has lapsed. Inbox Triage failed.");
+    assert.strictEqual(words({ connector: 'my claude.ai notes' }).title, "Inbox Triage can't use my claude.ai notes");
+    assert.deepStrictEqual(words(TEN).buttons, [], 'and with no connector there is nothing to reconnect');
+  });
+
+  test('once connected it says when the routine next runs, as its row does', () => {
+    const LAST = 'This notice goes when a run works.';
+    const next = (over, clock = {}) => require('../../public/failing-routines-model.js').connectedWords(entry({ connector: 'claude.ai Fernmail' }),
+      { now: NOW, zone: 'Europe/London', serverZone: 'Europe/London', enabled: true, prompt: 'p', nextRun: day(21), ...over, ...clock });
+    assert.strictEqual(next({}).title, 'Fernmail is connected again');
+    for (const [nextRun, when] of [[day(16, 16), 'today at 4:00pm'], [day(17), 'tomorrow at 9:00am'], [day(21), 'on Monday at 9:00am'],
+      [day(22), 'on Tuesday at 9:00am'], [day(23), 'on 23 December at 9:00am'], [day(16), 'shortly']]) {
+      assert.strictEqual(next({ nextRun }).detail, `Inbox Triage next runs ${when}. ${LAST}`);
+    }
+    assert.strictEqual(next({ nextRun: day(21, 23) }, { serverZone: 'Pacific/Auckland' }).detail, `Inbox Triage next runs on Tuesday at 12:00pm. ${LAST}`, "on the server's clock");
+    for (const none of [{ paused: true }, { enabled: false }, { refusal: 'approval' }, { scheduleReadable: false }, { prompt: null }, { nextRun: null }, { offHere: true }, { serverZone: 'Nowhere/Unknown' }]) {
+      assert.strictEqual(next(none).detail, LAST, JSON.stringify(none));
+    }
   });
 
   test('times are on the server\'s clock, as the row\'s are, and name no zone', () => {
