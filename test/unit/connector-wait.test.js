@@ -4,7 +4,8 @@
 // spawnClaude itself is driven, with a stand-in for the process: what reaches
 // its stdin is read back, and its answers to `mcp_status` are given by hand.
 // The limits are shortened in-process, and every timer the wait sets is
-// counted, so one left running shows.
+// counted, so one left running shows. A test of when a limit falls moves the
+// clock by hand, so that the moment is exact however loaded the machine is.
 const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const { EventEmitter } = require('node:events');
@@ -30,9 +31,15 @@ afterEach(() => {
   prev = null;
 });
 
+// A clock that moves only when told: the timers `start` puts its count around.
+function byHand(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  return { tick: (ms) => t.mock.timers.tick(ms), setTimeout: global.setTimeout, clearTimeout: global.clearTimeout };
+}
+
 // One process as spawnClaude starts it. `wrote` is what reached its stdin,
 // bar the declaration; `asks` the requests among it, `messages` the rest.
-function start({ convoId = 'c1', stdout = new EventEmitter(), onConnectorsWaiting = () => {} } = {}) {
+function start({ convoId = 'c1', stdout = new EventEmitter(), onConnectorsWaiting = () => {}, clock = real } = {}) {
   const proc = Object.assign(new EventEmitter(), { stdout, exitCode: null });
   proc.wrote = [];
   proc.stdin = Object.assign(new EventEmitter(), {
@@ -45,8 +52,8 @@ function start({ convoId = 'c1', stdout = new EventEmitter(), onConnectorsWaitin
     spawn: () => proc, onClaudeSpawn: () => {}, onConnectorsWaiting, lookupPlatform: () => 'linux', execSync: () => '/nonexistent/example/claude',
   });
   prev = prev || before;
-  global.setTimeout = /** @type {any} */ ((fn, ms, ...a) => { const t = real.setTimeout(() => { running.delete(t); fn(...a); }, ms); running.add(t); return t; });
-  global.clearTimeout = /** @type {any} */ ((t) => { running.delete(t); real.clearTimeout(t); });
+  global.setTimeout = /** @type {any} */ ((fn, ms, ...a) => { const t = clock.setTimeout(() => { running.delete(t); fn(...a); }, ms); running.add(t); return t; });
+  global.clearTimeout = /** @type {any} */ ((t) => { running.delete(t); clock.clearTimeout(t); });
   const log = console.warn;
   console.warn = () => {};
   try { rt.spawnClaude(['--agent', 'wren'], { env: convoId ? { RUNDOCK_CONVO_ID: convoId } : {} }); } finally {
@@ -96,25 +103,31 @@ test('the limits are 8 seconds from the first answer and 20 seconds from the sta
   assert.deepStrictEqual([shipped.LOADING_LIMIT_MS, shipped.ANSWER_LIMIT_MS], [8000, 20000]);
 });
 
-test('a connector still pending at the limit after the first answer holds the message no longer', async () => {
+test('a connector still pending at the limit after the first answer holds the message no longer', (t) => {
   wait.LOADING_LIMIT_MS = 80;
-  const proc = start();
+  const clock = byHand(t);
+  const proc = start({ clock });
   proc.stdin.write(ONE);
+  clock.tick(1000);
   proc.lists('pending');
-  assert.deepStrictEqual(proc.messages(), []);
-  for (let i = 0; i < 20; i++) { await delay(10); proc.lists('pending'); }
+  for (let i = 0; i < 7; i++) { clock.tick(10); proc.lists('pending'); }
+  clock.tick(9);
+  assert.deepStrictEqual(proc.messages(), [], 'held until just before the limit from the first answer');
+  clock.tick(1);
   assert.deepStrictEqual(proc.messages(), [ONE], 'later answers start no new limit');
   assert.strictEqual(running.size, 0);
 });
 
-test('with no answer, the message goes at the limit from the start', async () => {
+test('with no answer, the message goes at the limit from the start', (t) => {
   wait.ANSWER_LIMIT_MS = 80;
-  const proc = start();
+  const clock = byHand(t);
+  const proc = start({ clock });
+  clock.tick(30);
   proc.stdin.write(ONE);
-  await delay(20);
-  assert.deepStrictEqual(proc.messages(), []);
-  await delay(200);
-  assert.deepStrictEqual(proc.messages(), [ONE]);
+  clock.tick(49);
+  assert.deepStrictEqual(proc.messages(), [], 'held until just before the limit');
+  clock.tick(1);
+  assert.deepStrictEqual(proc.messages(), [ONE], 'counted from the start, not from the message');
 });
 
 test('a question that cannot be written neither stops the start nor loses the message', async () => {
