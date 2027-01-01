@@ -835,7 +835,7 @@ function replayConversationInto(el, c) {
     const m = c.messages[i];
     if (m.role === 'user') addUserMsg(m.content, false, c.id);
     else if (m.role === 'agent') addAgentMsg(m.content, m.agentId, false, m.timestamp || null);
-    else if (m.type === 'compaction') { if (typeof m.key === 'string' && m.key) el.appendChild(createSummarisedDivider({ key: m.key })); }
+    else if (m.type === 'compaction') appendSummarised(el, m.key);
     else if (m.type === 'delegation') { const n = buildDelegateStoppedNotice(m.content || ''); n.style.animation = 'none'; el.appendChild(n); }
     else if (m.type === 'overlap') { const n = buildOverlapNotice(m.content || ''); n.style.animation = 'none'; el.appendChild(n); }
     else if (m.type === 'helpers') { const p = typeof RundockRoomPanel !== 'undefined' && RundockRoomPanel.recorded(c.id, m.helpers, m.agentId); if (p) el.appendChild(p); }
