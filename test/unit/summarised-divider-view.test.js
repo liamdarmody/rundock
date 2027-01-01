@@ -566,6 +566,128 @@ describe('while the runtime summarises', () => {
   });
 });
 
+// Summaries one after another, with nothing drawn between them, are one line
+// that says how many: live, and every way a conversation is drawn again.
+describe('summaries one after another', () => {
+  const CONVO = 'convo-run';
+  const HIDDEN = CHAT_CSS.split('\n').find((l) => l.startsWith('.msg-agent.summarised-continuation:has(')).replace(' { display: none; }', '');
+  const one = WORDS;
+  const times = (n) => `${WORDS} (${n} times)`;
+  let state;
+  let convo;
+  const lines = () => [...messages().querySelectorAll('.msg-summarised')];
+  // What the thread holds, in order, each line by its words without the button's.
+  const thread = () => [...messages().children].map((el) => {
+    if (el.classList.contains('summarising')) return 'summarising';
+    if (el.classList.contains('msg-summarised')) return el.querySelector('.summarised-label').textContent.replace(/Why\?$/, '');
+    if (el.id === 'history-divider') return 'previous-session';
+    if (el.id === 'thinking-indicator') return 'thinking';
+    if (el.matches(HIDDEN)) return 'hidden';
+    return el.classList.contains('msg-user') ? 'user' : 'agent';
+  });
+  const thinking = () => {
+    const el = document.createElement('div');
+    el.className = 'msg msg-agent';
+    el.id = 'thinking-indicator';
+    el.innerHTML = global.RundockChatMarkup.thinkingIndicatorHtml(global.agents[0]);
+    messages().appendChild(el);
+  };
+  const stream = (full) => {
+    if (!state.currentStreamingMsg) {
+      const el = document.createElement('div');
+      el.className = 'msg msg-agent';
+      el.innerHTML = global.RundockChatMarkup.agentStreamingMessageHtml(global.agents[0], '', '');
+      messages().appendChild(el);
+      state.currentStreamingMsg = el;
+    }
+    state.streamedText = full;
+    state.currentStreamingMsg.querySelector('.streaming-text').textContent = chat.streamTextAfterCut(state, full);
+  };
+  const summarised = (...keys) => keys.map((key) => chat.drawCompactionDivider(CONVO, key));
+  beforeEach(() => {
+    messages().replaceChildren();
+    state = { currentStreamingMsg: null, isProcessing: true, streamedText: '', streamPrefix: '' };
+    global.getConvoState = () => state;
+    convo = { id: CONVO, agentId: 'example-writer', agent: global.agents[0], messages: [] };
+    global.conversations = [convo];
+    global.activeConversation = convo;
+  });
+
+  describe('live', () => {
+    test('one summary has no count: its label is exactly the words and the button', () => {
+      summarised('k1');
+      assert.strictEqual(parts(lines()[0]).label.textContent, 'Earlier messages were summarised to make roomWhy?');
+    });
+
+    test('between replies: the second and the third raise the count on the line that is there', () => {
+      chat.addUserMsg('A question');
+      thinking();
+      const [first, second] = summarised('k1', 'k2');
+      assert.strictEqual(second, first, 'the same line');
+      assert.deepStrictEqual(thread(), ['user', times(2), 'thinking']);
+      assert.strictEqual(parts(first).label.textContent, 'Earlier messages were summarised to make room (2 times)Why?');
+      summarised('k3');
+      assert.deepStrictEqual(thread(), ['user', times(3), 'thinking']);
+    });
+
+    test('in the middle of a reply: one line, one empty bubble below it, and the rest of the reply goes into that bubble', () => {
+      stream('Before.');
+      thinking();
+      summarised('k1');
+      const rest = state.currentStreamingMsg;
+      assert.deepStrictEqual(thread(), ['agent', one, 'hidden', 'thinking']);
+      for (const [key, n] of [['k2', 2], ['k3', 3]]) {
+        summarised(key);
+        assert.deepStrictEqual(thread(), ['agent', times(n), 'hidden', 'thinking']);
+        assert.strictEqual(state.currentStreamingMsg, rest);
+      }
+      stream('Before. After.');
+      assert.deepStrictEqual(thread(), ['agent', times(3), 'agent', 'thinking']);
+      assert.strictEqual(rest.querySelector('.streaming-text').textContent, ' After.');
+    });
+
+    test('an agent\'s words between two summaries keep two lines, each with its own count', () => {
+      stream('One.');
+      summarised('k1', 'k2');
+      stream('One. Two.');
+      summarised('k3');
+      assert.deepStrictEqual(thread(), ['agent', times(2), 'agent', one, 'hidden']);
+      summarised('k4', 'k5');
+      assert.deepStrictEqual(thread(), ['agent', times(2), 'agent', times(3), 'hidden']);
+    });
+
+    test('the person\'s message between two summaries keeps two lines', () => {
+      summarised('k1');
+      chat.addUserMsg('The next question');
+      summarised('k2', 'k3');
+      assert.deepStrictEqual(thread(), [one, 'user', times(2)]);
+    });
+
+    test('a repeat draws nothing and leaves every count as it was, for the first key of a line and for a later one', () => {
+      summarised('k1', 'k2', 'k3');
+      chat.addUserMsg('The next question');
+      summarised('k4');
+      const before = thread();
+      assert.deepStrictEqual(before, [times(3), 'user', one]);
+      for (const key of ['k1', 'k2', 'k3', 'k4']) {
+        assert.deepStrictEqual(summarised(key), [null], key);
+        assert.deepStrictEqual(thread(), before, key);
+      }
+    });
+
+    test('each summary keeps an entry with its own key in the messages the window holds', () => {
+      const app = read('public', 'app.js');
+      const at = app.indexOf('const EFFECT_EXECUTORS = {');
+      const run = new Function(`${app.slice(at, app.indexOf('\n};', at) + 3)} return EFFECT_EXECUTORS;`)()['insert-compaction-divider'];
+      convo.messages.push({ role: 'user', content: 'A question' });
+      for (const key of ['k1', 'k2', 'k3']) run(CONVO, { key });
+      assert.deepStrictEqual(thread(), [times(3)]);
+      assert.deepStrictEqual(convo.messages.slice(1).map((m) => [m.role, m.type, m.key, m.content]),
+        ['k1', 'k2', 'k3'].map((k) => ['system', 'compaction', k, '']));
+    });
+  });
+});
+
 describe('the message count', () => {
   test('a conversation\'s count on the agent profile leaves the divider out', () => {
     const dom = new JSDOM('<!doctype html><html><body><div id="view-profile"><div id="profile-content"></div></div></body></html>', { runScripts: 'dangerously' });

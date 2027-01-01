@@ -2126,7 +2126,8 @@ function scrollBottom(force) {
 // summary of the turns above and carries on from it. Drawn only from a
 // compaction entry, live or stored, never from any text. The row holds a
 // button, so it is not marked as a separator. "Why?" opens the explanation
-// beneath, in place, and closes it again.
+// beneath, in place, and closes it again. Summaries with nothing drawn between
+// them are one line with a count (joinSummarised).
 let summarisedExplainSeq = 0;
 const SUMMARISED_EXPLANATION = 'Long conversations are summarised so the agent can carry on. It keeps a summary of everything above, and may not recall every detail. For a new topic, start a new conversation.';
 
@@ -2170,7 +2171,10 @@ function fillSummarisedLabel(divider) {
     e.stopPropagation();
     setOpen(false);
   });
-  label.replaceChildren(summarisedNowrap(summarisedGlyph(), 'Earlier'), ' messages were summarised to make ', summarisedNowrap('room', why));
+  const last = document.createElement('span');
+  last.className = 'summarised-last';
+  last.textContent = 'room';
+  label.replaceChildren(summarisedNowrap(summarisedGlyph(), 'Earlier'), ' messages were summarised to make ', summarisedNowrap(last, why));
 }
 
 function createSummarisedDivider(opts) {
@@ -2194,6 +2198,34 @@ function createSummarisedDivider(opts) {
   return divider;
 }
 
+// Every summary a line stands for: the one it was drawn for, then each that
+// joined it. summariesIn reads them from all the lines drawn in a container.
+function summarisedKeys(line) {
+  return [line.dataset.compactionKey, ...JSON.parse(line.dataset.joinedKeys || '[]')].filter(Boolean);
+}
+
+function summariesIn(box) {
+  return [...box.children].filter(el => el.classList.contains('msg-summarised')).flatMap(summarisedKeys);
+}
+
+// The summary line directly above an element, or null when anything the person
+// can see is between them. The rest of a cut reply is out of sight until it
+// has words, by the same test as the stylesheet's.
+function summarisedLineAbove(el) {
+  let at = el.previousElementSibling;
+  while (at && at.matches('.msg-agent.summarised-continuation:has(.streaming-text:empty):not(:has(.activity-summary))')) at = at.previousElementSibling;
+  return at && at.matches('.msg-summarised:not(.summarising)') ? at : null;
+}
+
+// Two lines with nothing between them become one: `kept` counts what `gone`
+// counted, and `gone` leaves the page. The "Why?" button is never moved or
+// redrawn, so it keeps its focus and its explanation stays as it was.
+function joinSummarised(kept, gone) {
+  kept.dataset.joinedKeys = JSON.stringify([...summarisedKeys(kept).slice(1), ...summarisedKeys(gone)]);
+  gone.remove();
+  kept.querySelector('.summarised-last').textContent = `room (${summarisedKeys(kept).length} times)`;
+}
+
 // Where a row goes in the conversation on screen: after what the agent has
 // said so far, and before the thinking indicator, which stays last while the
 // agent works.
@@ -2204,17 +2236,21 @@ function placeSummarisedRow(m, row) {
 }
 
 // A summary the runtime finished, drawn in the conversation on screen and
-// nowhere else. One divider per key, whatever is already drawn. A summary in
+// nowhere else. Each key is counted once, whatever is already drawn. With
+// nothing between it and the line above, it joins that line, and a reply cut
+// there already goes on below it. Otherwise it has its own, and one in
 // the middle of a reply ends that reply's bubble here: the divider follows it,
 // and the rest of the reply starts a new bubble below with its own sender
 // line. streamTextAfterCut keeps the two apart, as it does for a put-back card.
 function drawCompactionDivider(convoId, key) {
   const m = document.getElementById('messages');
   if (!m || typeof key !== 'string' || !key || activeConversation?.id !== convoId) return null;
-  if ([...m.querySelectorAll('.msg-summarised')].some(el => el.dataset.compactionKey === key)) { clearSummarising(convoId); return null; }
+  if (summariesIn(m).includes(key)) { clearSummarising(convoId); return null; }
   const settling = summarisingRow(m, convoId);
   const divider = settling ? settleSummarising(settling, key) : createSummarisedDivider({ key });
   if (!settling) placeSummarisedRow(m, divider);
+  const above = summarisedLineAbove(divider);
+  if (above) { joinSummarised(above, divider); scrollBottom(); return above; }
   let state = null;
   try { state = typeof getConvoState === 'function' ? getConvoState(convoId) : null; } catch (e) { state = null; }
   const live = state && state.currentStreamingMsg && state.currentStreamingMsg.parentNode === m ? state.currentStreamingMsg : null;
