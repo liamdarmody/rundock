@@ -12,7 +12,6 @@ const { EventEmitter } = require('node:events');
 const { spawn } = require('node:child_process');
 const config = require('../../lib/config.js');
 const claude = require('../../lib/runtime/claude.js');
-const { dropHeld } = require('../../lib/runtime/connector-wait.js');
 const { makeTempDir, cleanup } = require('../helpers/workspace.js');
 const { routineArgv } = require('../tools/claude-cli-agent-load-probe.js');
 const MEASURED = require('../fixtures/claude-cli-agent-load.json').cases.filter((c) => c.agent !== null);
@@ -42,7 +41,9 @@ beforeEach(() => {
     return child;
   };
   claude.spawnClaude = (args, options) => { const child = makeChild(options); children.push(Object.assign(child, { args })); return child; };
-  claude.killProcessTree = (child, signal) => { dropHeld(child); signals.push([children.indexOf(child), signal]); };
+  // Only recorded. The real one drops a held prompt too, and a fake that did
+  // would hide a scheduler that doesn't.
+  claude.killProcessTree = (child, signal) => { signals.push([children.indexOf(child), signal]); };
   global.setTimeout = /** @type {any} */ ((fn, ms) => { const t = { ms, fn, unref() {} }; timers.set(t, t); return t; });
   global.clearTimeout = /** @type {any} */ ((t) => { timers.delete(t); });
   delete require.cache[SCHEDULER_KEY];
@@ -60,6 +61,8 @@ afterEach(() => {
 
 const start = (agent = AGENT) => { sched.executeRoutine(agent, { name: 'r', prompt: 'do the work' }, KEY); return children[0]; };
 const fire = (ms) => { const [t] = [...timers.values()].filter((x) => x.ms === ms).slice(-1); assert.ok(t, `a timer of ${ms} ms`); timers.delete(t); t.fn(); };
+// Every timer set so far of up to `ms`.
+const pass = (ms) => { for (const t of [...timers.values()]) if (t.ms <= ms && timers.delete(t)) t.fn(); };
 const delays = () => [...timers.values()].map((t) => t.ms);
 const asked = (child, subtype) => child.wrote.find((l) => l.request && l.request.subtype === subtype).request_id;
 const line = (child, subtype, response) => Buffer.from(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: asked(child, subtype), response } }) + '\n');
@@ -156,14 +159,24 @@ for (const [when, reach, signal, left] of [
     assert.strictEqual(sched.cancelRun(sched.runningRuns()[0].id), true);
     // The one timer left forces the end, and goes with the process.
     assert.deepStrictEqual([signals.at(-1), delays()], [[0, signal], left]);
-    // Answers already on their way.
+    // The process lives on past every limit, and its answers come late.
+    pass(20000);
     lists(child, NAME);
     connectors(child, 'connected');
+    assert.deepStrictEqual([prompts(child), children.length, timers.size], [[], 1, 0]);
+    assert.deepStrictEqual(signals.at(-1), [0, 'SIGKILL']);
     child.emit('exit', null);
     child.emit('close', null);
     assert.deepStrictEqual([prompts(child), children.length, timers.size, record().status], [[], 1, 0, 'cancelled']);
   });
 }
+
+test('a process that goes when it is asked leaves no timer', () => {
+  const child = start();
+  sched.cancelRun(sched.runningRuns()[0].id);
+  child.emit('exit', null);
+  assert.deepStrictEqual([signals, timers.size, record().status], [[[0, 'SIGTERM']], 0, 'cancelled']);
+});
 
 test('a process that ignores a stop while its prompt is held is ended by force, with no second request', () => {
   const child = start();
