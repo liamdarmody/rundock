@@ -156,7 +156,7 @@ describe('the wiring', () => {
     const i = src.indexOf('onClaudeSpawn:');
     assert.ok(i >= 0);
     const wiring = src.slice(i, src.indexOf('}),', i));
-    assert.match(wiring, /watchClaudeTurns\(proc, \{[^}]*\bconvoId,/);
+    assert.match(wiring, /watchClaudeTurns\(proc, \{[^}]*[{,]\s*convoId,/);
   });
 });
 

@@ -753,7 +753,8 @@ const { makeTempDir } = require('../helpers/workspace.js');
 
 // The first Rundock: starts the run in A, switches to B as the open path does
 // (stop the conversation children, set the workspace, clean up orphans), says
-// so, and waits to be stopped.
+// so, and waits to be stopped. It switches once the run has its prompt: a run
+// still waiting for one ends with the Rundock that holds it, and is no orphan.
 const FIRST_RUNDOCK = `
 const fs = require('fs');
 const path = require('path');
@@ -763,7 +764,7 @@ srv.setWorkspace(a);
 const keeper = srv.discoverAgents().find(agent => agent.id === ${JSON.stringify(AGENT)});
 srv.executeRoutine(keeper, keeper.routines.find(r => r.name === ${JSON.stringify(ROUTINE)}), ${JSON.stringify(KEY)});
 const started = setInterval(() => {
-  if (!fs.existsSync(path.join(a, 'stub-invocations.jsonl'))) return;
+  if (!fs.existsSync(path.join(a, 'stub-prompts.jsonl'))) return;
   clearInterval(started);
   srv.killAllChildren();
   srv.setWorkspace(b);
