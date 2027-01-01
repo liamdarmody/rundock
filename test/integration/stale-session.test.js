@@ -1055,6 +1055,17 @@ describe('a refusal that reaches the pipe in pieces', () => {
     h.reapConvo(r.convoId);
   });
 
+  test('an ordinary warning, the no stdin warning and the refusal in one write: recognized, nothing shown, forgotten once', async () => {
+    for (const [tag, ordinary, grouping] of [
+      ['n1', '\u26a0 The notes folder is nearly full\n', {}],
+      ['n2', 'Warning: the notes folder is nearly full\n', { refusalSplitAt: 12 }],
+    ]) {
+      const r = await refusedDelegate(tag, { refusalPreamble: ordinary + WARNING, refusalPreambleJoined: true, ...grouping });
+      assertRefusalHandled(r);
+      h.reapConvo(r.convoId);
+    }
+  });
+
   test('the refusal with no warning: recognized, nothing shown, forgotten once', async () => {
     const r = await refusedDelegate('g4', {});
     assertRefusalHandled(r);

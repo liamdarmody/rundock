@@ -497,6 +497,62 @@ describe('a warning on stderr is a notice, not an error', () => {
       ['notice', SIGN], ['error', 'helper failed\n'], ['notice', WORDS], ['error', 'No connection to the service\n'],
     ]);
   });
+
+  // WHAT RUNDOCK ALREADY HANDLES COMES FIRST, an ordinary warning beside it.
+  for (const [name, line] of [
+    ['whole', 'Warning: no stdin data received in 3s, proceeding without it\n'],
+    ['whole, in other words', 'Warning: proceeding without input\n'],
+    ['after a color code', `${YELLOW}Warning: no stdin data received in 3s${RESET}\n`],
+    ['unfinished', 'Warning: no stdin da'],
+    ['unfinished just after "Warning:"', 'Warning:'],
+    ['unfinished after a color code', `${YELLOW}Warning: no std`],
+  ]) {
+    test(`the no stdin warning, ${name}, is never shown, and the warning beside it is a notice`, () => {
+      running(`${SIGN}\n${line}`).end();
+      assert.deepStrictEqual(inOrder(), [['notice', SIGN]]);
+    });
+  }
+
+  const SIGN_IN = 'OAuth token has expired';
+  const MODEL = 'There is an issue with the selected model';
+  const signInCard = (m) => m.subtype === 'auth_error';
+  const modelCard = (m) => m.type === 'error' && !m.content.includes(MODEL);
+  for (const [name, words, isCard] of [['a sign-in failure', SIGN_IN, signInCard], ['a wrong model', MODEL, modelCard]]) {
+    const onlyTheCard = () => {
+      assert.strictEqual(captured.length, 1, `the card and nothing beside it: ${JSON.stringify(captured)}`);
+      assert.ok(isCard(captured[0]), JSON.stringify(captured[0]));
+    };
+
+    test(`${name} gives its card, and no warning from the same write is shown beside it`, () => {
+      running(`${SIGN}\n${words}\n${WORDS}\n`).end();
+      onlyTheCard();
+    });
+
+    test(`${name} in a warning line gives its card, and nothing is shown beside it`, () => {
+      running(`${SIGN}\nWarning: ${words}\n`).end();
+      onlyTheCard();
+    });
+
+    test(`${name} in a warning line that is not finished gives its card at once, and no piece of the line is shown`, () => {
+      const p = running(`${SIGN}\nWarning: ${words}`);
+      onlyTheCard();
+      p.write(', see the notes\n');
+      p.end();
+      onlyTheCard();
+    });
+
+    test(`a warning left unfinished in the write that showed ${name} is not shown when the stream ends`, () => {
+      running(`${words}\n${WORDS}`).end();
+      onlyTheCard();
+    });
+
+    test(`after the card for ${name}, a later warning is a notice, and an error begun beside the card is shown whole`, () => {
+      const p = running(`${words}\nW`, 'riting notes failed\n', `${WORDS}\n`);
+      p.end();
+      assert.ok(isCard(captured[0]));
+      assert.deepStrictEqual(inOrder().slice(1), [['error', 'Writing notes failed\n'], ['notice', WORDS]]);
+    });
+  }
 });
 
 describe('safeSend buffering', () => {
