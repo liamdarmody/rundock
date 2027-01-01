@@ -356,6 +356,7 @@ test('createState returns the initial per-conversation fields', () => {
     isProcessing: false, hasStreamingBubble: false, latestText: '',
     streamingRawText: '', latestAgentId: null, activeProcessId: null,
     silentTurn: false, afterToolUse: false, activeAgentId: null, delegationActive: false,
+    gettingReady: false,
   });
 });
 

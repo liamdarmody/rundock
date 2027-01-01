@@ -936,7 +936,7 @@ function openConversation(id, withAnchor) {
       // shows a bare "Thinking", and the activity can land in the wrong one.
       const stale2 = document.getElementById('thinking-indicator'); if (stale2) stale2.remove();
       const d=document.createElement('div'); d.className='msg msg-agent'; d.id='thinking-indicator';
-      d.innerHTML=RundockChatMarkup.thinkingIndicatorHtml(a);
+      d.innerHTML=RundockChatMarkup.thinkingIndicatorHtml(a, state.gettingReady);
       m2.appendChild(d);
     }
   } else {

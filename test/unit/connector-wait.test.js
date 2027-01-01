@@ -117,6 +117,16 @@ test('with no answer, the message goes at the limit from the start', async () =>
   assert.deepStrictEqual(proc.messages(), [ONE]);
 });
 
+test('a question that cannot be written neither stops the start nor loses the message', async () => {
+  wait.ANSWER_LIMIT_MS = 30;
+  const stdin = Object.assign(new EventEmitter(), { wrote: [], write(chunk) { if (chunk.includes('mcp_status')) throw new Error('closed'); stdin.wrote.push(chunk); return true; } });
+  const proc = Object.assign(new EventEmitter(), { stdin, stdout: new EventEmitter() });
+  wait.waitForConnectors(proc);
+  stdin.write(ONE);
+  await delay(120);
+  assert.deepStrictEqual(stdin.wrote, [ONE]);
+});
+
 for (const [when, limits, answer] of [
   ['after the first answer', { LOADING_LIMIT_MS: 30 }, true],
   ['with no answer', { ANSWER_LIMIT_MS: 30 }, false],

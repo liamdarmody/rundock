@@ -196,11 +196,20 @@
   // it is replaced by a real bubble the moment the first token arrives, so a
   // time on it would be the time the agent started thinking rather than the
   // time it answered.
-  /** @param {AgentLike} agent */
-  function thinkingIndicatorHtml(agent) {
+  // While the turn's message waits for the agent's connectors it says so in
+  // place of "Thinking" (thinkingWords).
+  /** @param {AgentLike} agent @param {boolean} [gettingReady] */
+  function thinkingIndicatorHtml(agent, gettingReady) {
     const { colour } = identity(agent);
+    const { label, status } = thinkingWords(gettingReady);
     return agentSenderHtml(agent, '') +
-      `<div class="msg-bubble thinking-bubble"><div class="thinking-pulse" style="background:${colour}"></div><div><div class="thinking-label">Thinking</div><div class="thinking-status" id="thinking-status"></div></div></div>`;
+      `<div class="msg-bubble thinking-bubble"><div class="thinking-pulse" style="background:${colour}"></div><div><div class="thinking-label">${label}</div><div class="thinking-status" id="thinking-status">${status}</div></div></div>`;
+  }
+
+  // The indicator's two lines, as fixed words.
+  /** @param {boolean} [gettingReady] */
+  function thinkingWords(gettingReady) {
+    return gettingReady ? { label: 'Getting ready', status: 'Waiting for connectors to load' } : { label: 'Thinking', status: '' };
   }
 
   // A user message: bubble only, no sender line, because the thread already
@@ -262,6 +271,7 @@
     agentMessageHtml,
     agentStreamingMessageHtml,
     thinkingIndicatorHtml,
+    thinkingWords,
     userBubbleHtml,
     delegationDividerHtml,
     askedByHtml,
