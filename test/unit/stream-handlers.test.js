@@ -510,10 +510,27 @@ describe('a warning on stderr is a notice, not an error', () => {
     ['unfinished', 'Warning: no stdin da'],
     ['unfinished just after "Warning:"', 'Warning:'],
     ['unfinished after a color code', `${YELLOW}Warning: no std`],
+    ['in other words, unfinished early', 'Warning: pro'],
+    ['in other words, unfinished inside "without"', 'Warning: proceeding withou'],
+    ['in other words, unfinished after a color code', `${YELLOW}Warning: proceeding with`],
   ]) {
     test(`the no stdin warning, ${name}, is never shown, and the warning beside it is a notice`, () => {
       running(`${SIGN}\n${line}`).end();
       assert.deepStrictEqual(inOrder(), [['notice', SIGN]]);
+    });
+  }
+
+  for (const line of ['Warn', 'Warning: proceeding with']) {
+    test(`a stream that ends after "${line}", which could still be the no stdin warning, shows nothing`, () => {
+      running(line).end();
+      assert.deepStrictEqual(captured, []);
+    });
+  }
+
+  for (const line of ['Warning: processing the notes', 'Warning: proceeding to the next note']) {
+    test(`"${line}", which only begins like the no stdin warning, is a notice when the stream ends`, () => {
+      running(line).end();
+      assert.deepStrictEqual(inOrder(), [['notice', line]]);
     });
   }
 
