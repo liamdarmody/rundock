@@ -435,3 +435,30 @@ describe('how the notice looks', () => {
     assert.strictEqual(value('.failing-notices', 'flex-shrink'), '0');
   });
 });
+
+describe('the routine\'s row on the Routines screen', () => {
+  const NAME = 'Inbox Triage';
+  const row = (status, over = {}) => ({ name: NAME, schedule: 'every day at 09:00', prompt: 'p', enabled: true,
+    workspace: HERE, state: { status }, lastStart: day(16), lastSlot: day(16), missedSlot: null, ...over });
+  async function lineOf(routine, list) {
+    const p = await page();
+    p.roster(list, { routines: [routine] });
+    p.w.renderRoutines();
+    return p.doc.querySelector('.run-status').textContent;
+  }
+
+  test('from the second failure on it adds the count and the day, dismissed or not', async () => {
+    const failed = 'Failed: today, 9:00am, London time';
+    assert.strictEqual(await lineOf(row('failed'), [entry()]), failed);
+    assert.strictEqual(await lineOf(row('failed'), [entry(TEN)]), `${failed}. 10 in a row since 7 December`);
+    assert.strictEqual(await lineOf(row('failed'), [entry({ ...TEN, dismissed: true })]), `${failed}. 10 in a row since 7 December`);
+    assert.strictEqual(await lineOf(row('failed'), [entry({ ...TEN, routine: 'Invoice Check' })]), failed, 'another routine\'s count');
+  });
+
+  test('a row in any other state is unchanged by it', async () => {
+    for (const other of [row('completed'), row('cancelled'), row('completed', { lastStart: day(16, 11) }),
+      row('failed', { missedSlot: day(16, 11) }), row('running', { running: { trigger: 'manual' } })]) {
+      assert.strictEqual(await lineOf(other, [entry(TEN)]), await lineOf(other, []));
+    }
+  });
+});

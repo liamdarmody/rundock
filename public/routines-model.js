@@ -862,6 +862,9 @@
       text = `Ran late: ${timeWords(input.lastStart, now, null, inZone)}. Due ${due}.`;
     } else if (kind === 'failed') {
       text = `Failed: ${timeWords(input.lastStart, now, zone, inZone)}`;
+      // From the second in a row, how many and since when, as the notice says.
+      const streak = input.streak;
+      if (streak && streak.count > 1) text += `. ${streak.count} in a row since ${dateWords(streak.since, inZone)}`;
     } else if (kind === 'stopped') {
       text = `Stopped ${timeWords(input.lastStart, now, zone, inZone)}`;
     } else {

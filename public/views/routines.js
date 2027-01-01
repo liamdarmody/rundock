@@ -345,6 +345,9 @@ function rowHtml(entry, index, withActions) {
     // r.state.lastRun, which is when a finished run ENDED.
     lastStart: r.lastStart,
     lastRunStatus: r.state ? r.state.status : null,
+    // Its failures in a row, kept here when its notice has been dismissed.
+    streak: typeof rosterFailing === 'undefined' ? null
+      : rosterFailing.find((f) => f.agentId === a.id && f.routine === r.name),
     lastSlot: r.lastSlot,
     missedSlot: r.missedSlot,
     nextRun: r.nextRun,
