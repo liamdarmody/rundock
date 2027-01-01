@@ -270,8 +270,8 @@ for (const on of [true, false]) {
     const was = helpers.HELPERS_ENABLED;
     helpers.HELPERS_ENABLED = on;
     const watching = await h.connect();
+    const convo = `wait-planted-${on}`;
     try {
-      const convo = `wait-planted-${on}`;
       scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: issues('notes') }] }], [LOADING, LOADING, LOADED, { servers: [connector('needs-auth')] }]);
       await result(convo, say(convo, 'hello there'));
       await until(() => cards(convo).length === 1, 'and its card came');
@@ -281,12 +281,17 @@ for (const on of [true, false]) {
         await client.waitForEvent('system', 'done', ending, { since: say(ending, 'end with it') });
       }
     } finally { helpers.HELPERS_ENABLED = was; }
+    // Each look is after the card, which only the last answer, its settings with it, calls for.
+    for (const { messages } of [client, watching]) {
+      assert.deepStrictEqual(messages.filter((m) => m.subtype === 'connector_issue' && m._conversationId === convo),
+        [{ type: 'system', subtype: 'connector_issue', name: 'notes', lapsed: true, _agent: COS, _conversationId: convo }]);
+    }
     const seen = JSON.stringify([client.messages, watching.messages]);
     assert.ok(!seen.includes(PLANTED) && !/control_response|mcpServers/.test(seen), 'no window');
     assert.ok(logged.length > 0 && !logged.join('\n').includes(PLANTED), 'no log');
     const files = [h.workspaceDir, process.env.HOME].flatMap((dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true })
       .filter((e) => e.isFile() && !e.name.startsWith('stub-')).map((e) => path.join(e.parentPath, e.name)));
-    assert.ok(files.length > 0);
+    assert.ok(files.some((f) => f.includes(convo) && fs.readFileSync(f, 'utf8').includes(issues('notes'))), 'the reply is stored');
     assert.deepStrictEqual(files.filter((f) => fs.readFileSync(f, 'utf8').includes(PLANTED)), [], 'no stored file');
   });
 }
