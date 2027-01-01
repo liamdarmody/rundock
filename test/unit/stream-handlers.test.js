@@ -458,6 +458,10 @@ describe('a warning on stderr is a notice, not an error', () => {
       p.end();
       assert.deepStrictEqual(inOrder(), [['notice', text]]);
       assert.strictEqual(p.buf.value, `${line}\n`, 'what callers read holds the whole line, its characters unbroken');
+
+      captured = [];
+      running(bytes.subarray(0, at), bytes.subarray(at));
+      assert.deepStrictEqual(inOrder(), [['notice', text]], 'and the same when its second write ends the line');
     });
   }
 
