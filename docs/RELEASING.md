@@ -20,6 +20,24 @@ git push origin refs/tags/v<version>    # push the tag, as its own bare command:
 npm run release -- publish <version> --confirm <version>   # publish the reviewed draft
 ```
 
+## Steps that run outside the sandbox
+
+An agent's commands usually run in a sandbox, and four of the steps cannot
+work in there:
+
+- `npm run walk`: it starts a browser.
+- `npm run release:gate`: it starts a browser and reads the real runtime.
+- `git push origin refs/tags/v<version>`: it needs the GitHub sign-in.
+- `npm run release -- publish`: it starts `gh`, which cannot check GitHub's
+  certificate in there.
+
+`bump`, `signoff` and `tag` do not need to run outside it.
+
+Run each of the four as one bare command. The sandbox leaves it outside when
+its exclusions name it; otherwise it needs the person's approval to run
+outside. An agent running the release gives the person this list at the start,
+before the first step, so that each approval is expected.
+
 ## Tagging and the push
 
 `release -- tag` checks the merged commit (on main, clean, the same as
