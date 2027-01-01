@@ -35,6 +35,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const h = require('../helpers/harness.js');
+const connectorWait = require('../../lib/runtime/connector-wait.js');
 const { startingFresh } = require('../../lib/runtime/missing-session.js');
 
 // The guard's logging seam, where it exists.
@@ -292,6 +293,15 @@ describe('a message written to a conversation whose process has just stopped', (
   });
 });
 
+// A refused delegate never says its connectors have loaded, so its brief is
+// held and then never written. These tests are of a write that fails, so the
+// limit on that wait is cut short and the brief is written at once.
+function briefGoesAtOnce(t) {
+  const shipped = connectorWait.ANSWER_LIMIT_MS;
+  connectorWait.ANSWER_LIMIT_MS = 1;
+  t.after(() => { connectorWait.ANSWER_LIMIT_MS = shipped; });
+}
+
 describe('a delegate whose resume is refused before it reads its brief', () => {
   // The brief is still being written when Claude Code refuses the resume and
   // the delegate exits, which is the write that took the server down.
@@ -346,9 +356,11 @@ describe('a delegate whose resume is refused before it reads its brief', () => {
   }
 
   // With helpers on, a conversation's process is first sent a line of
-  // Rundock's own, and then its brief. The refused delegate lingers here, so
-  // that line always reaches the pipe, and the brief is the one write to fail.
-  test('the failed write is logged once, the delegate starts fresh once, and the orchestrator hears of it once and carries on', LIMIT, async () => {
+  // Rundock's own and asked about its connectors, and then sent its brief. The
+  // refused delegate lingers here, so both always reach the pipe, and the brief
+  // is the one write to fail.
+  test('the failed write is logged once, the delegate starts fresh once, and the orchestrator hears of it once and carries on', LIMIT, async (t) => {
+    briefGoesAtOnce(t);
     await startsFreshOnce(delegation('refused', { refusalExitMs: 1000 }), 'a brief written to a delegate that was refused and exited');
     assert.strictEqual(stdinLines.length, 1, `one line, for the one failed write: ${JSON.stringify(stdinLines)}`);
     assert.match(stdinLines[0], /content-lead/, 'naming the delegate');
@@ -361,7 +373,7 @@ describe('a delegate whose resume is refused before it reads its brief', () => {
       'and the error: refused by the pipe, or cancelled by the close on exit');
   });
 
-  test('a delegate gone before anything is written to it: Rundock\'s own line and the brief both fail, each is logged once, and it starts fresh once', LIMIT, async (t) => {
+  test('a delegate gone before anything is written to it: Rundock\'s own two lines fail, each is logged once, its held brief is never written, and it starts fresh once', LIMIT, async (t) => {
     // The server does other work between starting a process and writing to
     // it, so on a slow machine a refused delegate is gone by then. The server
     // is held here, just before its first write, until the delegate has gone.
@@ -375,8 +387,8 @@ describe('a delegate whose resume is refused before it reads its brief', () => {
       return declaration(proc);
     };
     await startsFreshOnce(setup, 'a delegate gone before its first write');
-    assert.strictEqual(held.length, 1, 'the refused delegate was sent Rundock\'s own line, once');
-    assert.strictEqual(stdinLines.length, 2, `one line per failed write, Rundock's own and the brief: ${JSON.stringify(stdinLines)}`);
+    assert.strictEqual(held.length, 1, 'the refused delegate was declared to once');
+    assert.strictEqual(stdinLines.length, 2, `one line per failed write, the declaration and the question about its connectors: ${JSON.stringify(stdinLines)}`);
     for (const line of stdinLines) {
       assert.match(line, new RegExp(`^\\[Stdin\\] claude \\(agent content-lead, conversation ${setup.convoId}\\) pid=${held[0]}: a write failed `), 'each naming the delegate and its process');
     }
@@ -384,7 +396,8 @@ describe('a delegate whose resume is refused before it reads its brief', () => {
     assert.match(stdinLines[1], HELD_BEHIND_FAILED, 'the second refused as well, or failed by the stream the first failure closed');
   });
 
-  test('the retry: a second write to the same refused delegate is logged once more and ends nothing a second time', LIMIT, async () => {
+  test('the retry: a second write to the same refused delegate is logged once more and ends nothing a second time', LIMIT, async (t) => {
+    briefGoesAtOnce(t);
     // Two writes made after the refused delegate has stopped, before the
     // server has heard: the delegate is ended and gone, and the person's two
     // messages are handed to the server in that same tick. Its brief is still

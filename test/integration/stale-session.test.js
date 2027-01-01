@@ -398,7 +398,12 @@ describe('a message that reaches a refused delegate the moment after it stopped'
     assert.fail('the child did not stop within ten seconds of SIGKILL');
   }
 
-  test('is logged in one line, the server stays up, and the fresh delegate answers it', { timeout: 60000 }, async () => {
+  test('is logged in one line, the server stays up, and the fresh delegate answers it', { timeout: 60000 }, async (t) => {
+    // Held for its connectors, the message would never be written here.
+    const connectorWait = require('../../lib/runtime/connector-wait.js');
+    const shipped = connectorWait.ANSWER_LIMIT_MS;
+    connectorWait.ANSWER_LIMIT_MS = 1;
+    t.after(() => { connectorWait.ANSWER_LIMIT_MS = shipped; });
     const convoId = h.freshConvoId('stale-follow-stopped');
     const record = seed(convoId, {
       agentId: 'chief-of-staff', sessionId: 'live-orch-w',

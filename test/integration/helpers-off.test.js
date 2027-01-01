@@ -446,7 +446,8 @@ test('with helpers off, no spawn sets a helper depth or refuses SendMessage', as
 // WHAT EACH PROCESS IS STARTED WITH AND READS, WITH HELPERS OFF: a lead, the
 // teammate it hands over to, the lead started again, a resumed lead and one
 // started for a single message. The arguments are the ones each always had, and
-// nothing but the messages reaches its stdin.
+// nothing but the messages reaches its stdin, apart from the question every
+// conversation's process is asked first: whether its connectors have loaded.
 //
 // By design this passes before a process was told anything. Its siblings in
 // helpers-reply-stop.test.js, "a lead, the teammate it hands over to and the
@@ -461,7 +462,7 @@ const STARTED = [
   ['a resumed lead', ['--add-dir', '--settings', ...STREAMED, '--resume']],
   ['a lead for one message', ['--add-dir', '--settings', '--print', ...STREAMED, '--agent']],
 ];
-test('with helpers off, each process of a conversation is started with the arguments it always was, and reads only the messages it is sent', async () => {
+test('with helpers off, each process of a conversation is started with the arguments it always was, and reads only the messages it is sent, after the question whether its connectors have loaded', async () => {
   assert.strictEqual(helpers().HELPERS_ENABLED, false);
   const chain = open('off-stdin-chain');
   const back = `handed back ${++seq}`;
@@ -475,8 +476,9 @@ test('with helpers off, each process of a conversation is started with the argum
   const flags = (i) => i.argv.filter((a) => a.startsWith('--'));
   const read = (i) => h.readStdinLines().filter((l) => l.pid === i.pid).map((l) => { const line = JSON.parse(l.line); return [Object.keys(line), line.type]; });
   const MESSAGE = [['type', 'message'], 'user'];
+  const CONNECTORS = [['type', 'request_id', 'request'], 'control_request'];
   say(chain, 'off stdin chain');
-  assert.ok(await h.waitUntil(() => started(chain).length === 3 && started(chain).every((i) => read(i).length > 0), { timeout: 20000 }), 'Wren, Ash and Wren again each read a message');
+  assert.ok(await h.waitUntil(() => started(chain).length === 3 && started(chain).every((i) => read(i).length > 1), { timeout: 20000 }), 'Wren, Ash and Wren again each read a message');
   const resumed = open('off-stdin-resumed');
   const since = client.messages.length;
   client.send({ type: 'chat', conversationId: resumed, agent: 'wren', content: 'off stdin carry on', sessionId: 'stub-prior-session' });
@@ -485,7 +487,7 @@ test('with helpers off, each process of a conversation is started with the argum
   process.env.RUNDOCK_LEGACY_SPAWN = '1';
   try { await turnDone(single, say(single, 'off stdin carry on')); } finally { delete process.env.RUNDOCK_LEGACY_SPAWN; }
   const all = [...started(chain), ...started(resumed), ...started(single)];
-  assert.deepStrictEqual(all.map(read), Array(5).fill([MESSAGE]), 'each reads its one message');
+  assert.deepStrictEqual(all.map(read), Array(5).fill([CONNECTORS, MESSAGE]), 'each is asked once, then reads its one message');
   assert.deepStrictEqual(all.map((i, n) => [(STARTED[n] || [])[0], flags(i)]), STARTED);
 });
 
