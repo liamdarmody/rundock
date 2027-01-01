@@ -233,6 +233,7 @@ test('the card signs in, waits, checks and says it is connected again, each step
   const checking = () => {
     assert.deepStrictEqual(now(), STATES.checking);
     assert.ok(card().querySelector('button').disabled);
+    assert.ok(card().querySelector('button .auth-pulse[aria-hidden="true"]'), 'its dot pulses while it checks');
   };
   checking();
   leaveAndReturn();

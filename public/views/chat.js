@@ -520,7 +520,11 @@ function drawConnectorCard(el, m) {
   el.querySelectorAll('button').forEach((b, i) => {
     const [label, action] = buttons[i];
     b.textContent = label;
-    if (!action) { b.disabled = true; b.setAttribute('aria-busy', 'true'); }
+    if (!action) {
+      b.disabled = true;
+      b.setAttribute('aria-busy', 'true');
+      b.prepend(el.querySelector('.auth-pulse').cloneNode());
+    }
     b.addEventListener('click', () => {
       if (action === 'connectors') { showView('settings'); showSettingsSection('connectors'); } else connectorCardAction(el, m, action);
     });
