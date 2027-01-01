@@ -380,6 +380,66 @@ describe('stderr handling', () => {
   });
 });
 
+// Claude Code writes its warnings and its errors to the same stream. A line
+// that opens as a warning is a notice; every other line is still an error.
+describe('a warning on stderr is a notice, not an error', () => {
+  const YELLOW = '\x1b[33m';
+  const RESET = '\x1b[39m';
+  const SIGN = '\u26a0 Sandboxed commands can\'t read some files by default';
+  const WORDS = 'Warning: the notes folder is nearly full';
+
+  /** A process whose stderr is written as given, each write a string or bytes. */
+  function running(...writes) {
+    const entry = makeEntry();
+    const buf = srv.wireProcessHandlers(entry, 'convo-1', null, {});
+    const write = (...more) => { for (const w of more) entry.process.stderr.emit('data', Buffer.from(w)); };
+    write(...writes);
+    return { buf, write, end: () => entry.process.stderr.emit('end') };
+  }
+  const shown = (kind) => captured.filter(m => (kind === 'error' ? m.type === 'error' : m.type === 'system' && m.subtype === 'notice')).map(m => m.content);
+  const inOrder = () => captured.map(m => [m.type === 'error' ? 'error' : m.subtype, m.content]);
+
+  for (const [name, line, text] of [
+    ['the warning sign', SIGN, SIGN],
+    ['"Warning:"', WORDS, WORDS],
+    ['the warning sign after a color code', `${YELLOW}${SIGN}${RESET}`, SIGN],
+    ['"Warning:" after a color code', `\x1b[1;33mWarning:\x1b[0m the notes folder is nearly full`, WORDS],
+    ['"Warning:" after spaces and a color code', `  ${YELLOW} ${WORDS}`, `   ${WORDS}`],
+  ]) {
+    test(`a line that opens with ${name} is one notice with the whole line, and no error`, () => {
+      running(`${line}\n`);
+      assert.deepStrictEqual(captured, [{ type: 'system', subtype: 'notice', content: text, _conversationId: 'convo-1' }]);
+    });
+  }
+
+  test('color codes and blank lines around a warning add no empty error', () => {
+    running(`\n${YELLOW}${SIGN}${RESET}\n${YELLOW}${RESET}\n\n${WORDS}\n`);
+    assert.deepStrictEqual(inOrder(), [['notice', SIGN], ['notice', WORDS]]);
+  });
+
+  test('an error alone is an error, its blank lines and color codes kept', () => {
+    const text = `${YELLOW}Error: helper failed${RESET}\n\n    at notes.js:1\n`;
+    running(text);
+    assert.deepStrictEqual(inOrder(), [['error', text]]);
+  });
+
+  test('an error before a warning in the same write is an error, and the warning a notice', () => {
+    running(`helper failed\n${WORDS}\n`);
+    assert.deepStrictEqual(inOrder(), [['error', 'helper failed\n'], ['notice', WORDS]]);
+  });
+
+  test('an error after a warning in the same write is an error, and the warning a notice', () => {
+    running(`${SIGN}\nhelper failed\nat notes.js:1\n`);
+    assert.deepStrictEqual(inOrder(), [['notice', SIGN], ['error', 'helper failed\nat notes.js:1\n']]);
+  });
+
+  test('an error with "Warning:" or the warning sign later in its line is an error', () => {
+    const text = `helper failed: ${WORDS}\nnotes lost ${SIGN}\n`;
+    running(text);
+    assert.deepStrictEqual(inOrder(), [['error', text]]);
+  });
+});
+
 describe('safeSend buffering', () => {
   test('disconnectBuffer is a newest-500 ring so terminal signals survive when full', () => {
     srv.connectedClients.clear();
