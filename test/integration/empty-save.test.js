@@ -164,3 +164,36 @@ describe('An empty save refused for another reason keeps that reason\'s line', (
     }
   });
 });
+
+describe('In a hand-off, an empty save raises no card', () => {
+  const isCard = (convoId) => (m) => m.type === 'control_request' && m._conversationId === convoId;
+  for (const kind of ['agent', 'skill']) {
+    test(`${kind}: nothing is changed or made, the person is told, and so is the agent handed the conversation back`, async () => {
+      const convoId = h.freshConvoId('handoff');
+      const before = seed(kind, 'helper');
+      h.writeScenario([
+        { match: { agent: 'chief-of-staff', promptIncludes: 'HANDOFF-ASK' },
+          turn: [{ agentTool: { subagent_type: 'rundock-guide', prompt: 'HANDOFF-BRIEF change the team' } }] },
+        { match: { agent: 'rundock-guide', promptIncludes: 'HANDOFF-BRIEF' },
+          turn: [{ text: `HANDOFF-DONE updated them.\n${save(kind, 'helper', '')}\n${save(kind, 'notes', NOTHING['an empty code fence'])}` }] },
+        { match: { agent: 'chief-of-staff', promptIncludes: '[SYSTEM: pipeline-complete]' }, turn: [{ text: '<silent>' }] },
+      ]);
+      const cards = () => client.messages.filter(isCard(convoId));
+      const handBacks = () => promptWith('HANDOFF-DONE').filter((p) => p.includes('[SYSTEM: pipeline-complete]'));
+      try {
+        client.send({ type: 'chat', conversationId: convoId, agent: 'chief-of-staff', content: 'HANDOFF-ASK change the team' });
+        assert.ok(await h.waitUntil(() => cards().length > 0 || handBacks().length > 0, { timeout: 15000 }), 'Doc\'s reply was acted on');
+        assert.deepStrictEqual(cards(), [], 'no card was raised');
+        const lines = [line(kind, 'helper'), line(kind, 'notes')];
+        assert.deepStrictEqual(await sent(convoId, 2), lines.map((l) => error(kind, convoId, l)), 'one line for each, to this conversation');
+        assert.deepStrictEqual(storedLines(convoId), lines, 'and the history keeps both');
+        assert.ok(handBacks()[0].startsWith(note(failed(kind, 'helper'), failed(kind, 'notes'))), `the hand-back opens with both (got ${JSON.stringify(handBacks()[0].slice(0, 400))})`);
+        assert.deepStrictEqual(fs.readFileSync(KINDS[kind].file('helper')), before, 'the file is byte for byte as it was');
+        assert.strictEqual(fs.existsSync(KINDS[kind].root('notes')), false, 'and nothing was made');
+      } finally {
+        clear(convoId, kind, 'helper', 'notes');
+        h.clearPrompts();
+      }
+    });
+  }
+});
