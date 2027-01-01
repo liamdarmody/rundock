@@ -728,6 +728,103 @@ describe('a batch of helpers kept in the transcript, in history', () => {
   });
 });
 
+// Every time here is seconds from one moment, so a test reads as an order.
+describe('a message the person sent more than once', () => {
+  const at = (s) => new Date(Date.parse('2026-09-01T09:00:00.000Z') + s * 1000).toISOString();
+  const sent = (text, s) => ({ role: 'user', agent: 'user', text, ...(s !== undefined && { timestamp: at(s) }) });
+  const answered = (text, s) => ({ role: 'agent', agent: 'helper', text, timestamp: at(s) });
+  const shown = (res) => res.messages.map((m) => [m.content, m.timestamp]);
+  // Writes each session file, and the transcript when there is one, and opens
+  // the conversation.
+  function open(convoId, files, transcript, page = {}) {
+    const sessionIds = Object.entries(files).map(([name, lines]) => {
+      writeSession(`${convoId}-${name}`, lines);
+      return { sessionId: `${convoId}-${name}` };
+    });
+    if (transcript) writeTranscript(convoId, transcript);
+    return getHistory({ conversationId: convoId, sessionIds, ...page });
+  }
+  // Two messages that share far more than their first 200 characters.
+  const opening = 'Compare the two notes line by line and list what changed. '.repeat(5);
+  const one = `${opening}Start with the budget.`;
+  const two = `${opening}Start with the dates.`;
+
+  test('from the transcript, each shows in its place before the reply that followed it', async () => {
+    const res = await open('sh-twice', { notes: [
+      userLine('continue', at(0.1)), assistantLine('Part one.', at(5)),
+      userLine('continue', at(10.1)), assistantLine('Part two.', at(15)),
+    ] }, [sent('continue', 0), answered('Part one.', 5), sent('continue', 10), answered('Part two.', 15)]);
+    assert.deepStrictEqual(shown(res), [
+      ['continue', at(0.1)], ['Part one.', at(5)], ['continue', at(10.1)], ['Part two.', at(15)],
+    ]);
+  });
+
+  test('from the transcript, two sent one straight after the other both show', async () => {
+    const res = await open('sh-back-to-back', { notes: [
+      userLine('yes', at(0.1)), userLine('yes', at(2.1)), assistantLine('Done.', at(5)),
+    ] }, [sent('yes', 0), sent('yes', 2), answered('Done.', 5)]);
+    assert.deepStrictEqual(shown(res), [['yes', at(0.1)], ['yes', at(2.1)], ['Done.', at(5)]]);
+  });
+
+  test('two that open alike each show their own words and time, whatever order the session file holds them in', async () => {
+    const transcript = [sent(one, 0), answered('Budget first.', 5), sent(two, 10), answered('Dates first.', 15)];
+    const res = await open('sh-alike', { notes: [
+      userLine(two, at(10.1)), userLine(one, at(0.1)),
+      assistantLine('Budget first.', at(5)), assistantLine('Dates first.', at(15)),
+    ] }, transcript);
+    assert.deepStrictEqual(shown(res), [
+      [one, at(0.1)], ['Budget first.', at(5)], [two, at(10.1)], ['Dates first.', at(15)],
+    ]);
+    // With no line of its own, the first shows what the transcript holds,
+    // never the second's words.
+    const missing = await open('sh-alike-missing', { notes: [userLine(two, at(10.1))] }, transcript);
+    assert.deepStrictEqual(shown(missing).filter(([text]) => text.startsWith(opening)), [[one, at(0)], [two, at(10.1)]]);
+  });
+
+  test('each keeps its own time when the later one\'s file is listed first, and when the earlier has no line', async () => {
+    const transcript = [sent('yes', 0), answered('Saved.', 5), sent('yes', 10), answered('Sent.', 15)];
+    const later = [userLine('yes', at(10.1)), assistantLine('Sent.', at(15))];
+    const both = await open('sh-file-order', {
+      lead: later, helper: [userLine('yes', at(0.1)), assistantLine('Saved.', at(5))],
+    }, transcript);
+    assert.deepStrictEqual(shown(both), [['yes', at(0.1)], ['Saved.', at(5)], ['yes', at(10.1)], ['Sent.', at(15)]]);
+    const missing = await open('sh-no-line', { lead: later }, transcript);
+    assert.deepStrictEqual(shown(missing), [['yes', at(0)], ['Saved.', at(5)], ['yes', at(10.1)], ['Sent.', at(15)]]);
+  });
+
+  test('a line left by a message the transcript no longer holds is not taken for a later one', async () => {
+    // A long transcript drops its oldest entries after the first.
+    const res = await open('sh-dropped', { notes: [
+      userLine('Start.', at(0.1)), userLine('yes', at(10.1)), userLine('yes', at(20.1)),
+    ] }, [sent('Start.', 0), sent('yes', 20)]);
+    assert.deepStrictEqual(shown(res), [['Start.', at(0.1)], ['yes', at(20.1)]]);
+  });
+
+  test('transcript entries with no time: twice with a reply between, and each matched after the earlier history', async () => {
+    const res = await open('sh-untimed-reply', { notes: [
+      userLine('yes', at(-900)), assistantLine('Noted.', at(-890)),
+      userLine('Start.', at(0.1)), assistantLine('Started.', at(5)),
+      userLine('yes', at(10.1)), assistantLine('Saved.', at(15)),
+      userLine('yes', at(20.1)), assistantLine('Sent.', at(25)),
+    ] }, [sent('Start.', 0), answered('Started.', 5), sent('yes'), answered('Saved.', 15), sent('yes'), answered('Sent.', 25)]);
+    assert.deepStrictEqual(shown(res), [
+      ['yes', at(-900)], ['Noted.', at(-890)], ['Start.', at(0.1)], ['Started.', at(5)],
+      ['yes', at(10.1)], ['Saved.', at(15)], ['yes', at(20.1)], ['Sent.', at(25)],
+    ]);
+  });
+
+  test('transcript entries with no time that only open alike both show', async () => {
+    const res = await open('sh-untimed-alike', { notes: [userLine(one), userLine(two)] }, [sent(one), sent(two)]);
+    assert.deepStrictEqual(shown(res), [[one, null], [two, null]]);
+  });
+
+  test('a shortened entry from an old transcript shows the whole message, and never takes another entry\'s exact line', async () => {
+    const res = await open('sh-shortened', { notes: [userLine(one, at(0)), userLine(opening, at(10))] },
+      [sent(opening), answered('Which part?', 5), sent(opening.slice(0, 250))]);
+    assert.deepStrictEqual(shown(res), [[opening, at(10)], ['Which part?', at(5)], [one, at(0)]]);
+  });
+});
+
 describe('get_session_history: single-session fallback', () => {
   test('without sessionIds, the named session is read directly with limit and offset', async () => {
     const convoId = 'sh-single-1';

@@ -96,9 +96,9 @@ const MUTATIONS = [
   // ===== MATCHING THE TRANSCRIPT'S TURNS =====
   // Matched among the earlier lines too, a turn said in the same words as an
   // earlier one takes the earlier lines, and its own vanish.
-  [MERGE, 'a turn\'s message is matched among the earlier lines too',
-    "const match = pool.find(m => !m._used && m.role === 'user' &&",
-    "const match = jsonlPool.find(m => !m._used && m.role === 'user' &&"],
+  [MERGE_SERVER, 'a turn\'s message is matched among the earlier lines too',
+    'const match = lineFor(pool, transcript, i);',
+    'const match = lineFor(jsonlPool, transcript, i);'],
   [MERGE, 'a turn\'s reply is matched among the earlier lines too',
     "const match = pool.find(m => !m._used && m.role === 'assistant' &&",
     "const match = jsonlPool.find(m => !m._used && m.role === 'assistant' &&"],
