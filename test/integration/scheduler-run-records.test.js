@@ -138,12 +138,12 @@ before(async () => {
           { name: 'check', schedule: 'every day at 09:00', prompt: TWIN_LATE, enabled: true },
         ],
       }),
-      // The thrower. Its prompt reaches spawn as an argument Node refuses, so
+      // The thrower. Its model reaches spawn as an argument Node refuses, so
       // the start throws synchronously through the whole production path with
       // nothing stood in for.
       faulty: agentFile({
-        name: 'faulty', type: 'specialist', order: 3,
-        routines: [{ name: 'faulty-check', schedule: 'every day at 05:00', prompt: `bad${NUL}body`, enabled: true }],
+        name: 'faulty', type: 'specialist', order: 3, model: `bad${NUL}model`,
+        routines: [{ name: 'faulty-check', schedule: 'every day at 05:00', prompt: 'faulty body', enabled: true }],
       }),
       // A run whose CHILD fails, which is the only way a routine fails in the
       // field: the CLI crashing, running out of memory, an expired login, the
@@ -1064,9 +1064,10 @@ test('a run that outlives a workspace switch closes its record where it began', 
 // lib/agents/claude-code-load.js, held to a record of the real CLI), and
 // refuses as Claude Code refuses.
 
-// Every child a routine with this prompt started, in order.
+// Every child that was given this prompt, in order. One started with it held,
+// whose agent did not load, is never given it and is not one of them.
 function spawnsFor(prompt) {
-  return h.readInvocations().filter(i => i.print && Array.isArray(i.argv) && i.argv[i.argv.length - 1] === prompt);
+  return h.readInvocations().filter(i => i.print && h.askedFor(i) === prompt);
 }
 const agentOf = (spawn) => (spawn.argv.includes('--agent') ? spawn.argv[spawn.argv.indexOf('--agent') + 1] : null);
 function capturesLeft() {

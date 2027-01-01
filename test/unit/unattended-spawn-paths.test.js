@@ -42,7 +42,7 @@ const rel = (p) => path.relative(ROOT, p).split(path.sep).join('/');
 // also names the agent it starts); `conversation` is what the agent is started
 // with, as the driving tests assert it.
 const AGENT_SPAWNS = [
-  { at: 'lib/scheduler.js | beginRun | spawnClaude(argsFor(asAgent))', passes: 'null, run.hookToken', notice: 'unattended',
+  { at: 'lib/scheduler.js | beginRun | spawnClaude(argsFor(asAgent, held))', passes: 'null, run.hookToken', notice: 'unattended',
     what: "a routine's run, started by the scheduler",
     conversation: 'none',
     drivenBy: ["lib/scheduler.js beginRun: a routine's run is started with no conversation, and told to carry on or say it failed"] },
@@ -270,7 +270,7 @@ describe('every process the app starts is in the inventory, with its case', () =
       assert.strictEqual(env[1].trim(), entry.passes, `${s.at} passes ${entry.passes}`);
       assert.strictEqual(entry.notice, entry.passes.split(',')[0] === 'null' ? 'unattended' : 'attended');
     }
-    assert.deepStrictEqual(AGENT_SPAWNS.filter((e) => e.notice === 'unattended').map((e) => e.at), ['lib/scheduler.js | beginRun | spawnClaude(argsFor(asAgent))'],
+    assert.deepStrictEqual(AGENT_SPAWNS.filter((e) => e.notice === 'unattended').map((e) => e.at), ['lib/scheduler.js | beginRun | spawnClaude(argsFor(asAgent, held))'],
       'only the scheduler starts an agent with no conversation');
   });
 

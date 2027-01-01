@@ -17,7 +17,7 @@ const credentials = require('./credentials.js');
 
 // What the stub answers `--version` with, as the server's probe reads it.
 const STUB_VERSION = '2.1.318-stub';
-const PORT = Number(process.env.E2E_PORT || 34517);
+const { PORT } = credentials;
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const SCHEDULE = `every ${WEEKDAYS[(new Date().getDay() + 3) % 7]} at 07:00`;
 

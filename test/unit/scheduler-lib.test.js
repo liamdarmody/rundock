@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
+const { answering } = require('../helpers/routine-child.js');
 
 const SCHEDULER_KEY = require.resolve('../../lib/scheduler.js');
 const CLAUDE_KEY = require.resolve('../../lib/runtime/claude.js');
@@ -167,7 +168,11 @@ async function until(predicate, tries = 200) {
 // Deliberately checked after the restore rather than thrown from inside the
 // signaller: a stop swallows what its signaller throws, on purpose, so a throw
 // raised there would be logged and the test would pass.
-async function withFakeSpawn(fakeSpawn, fn, fakeKill) {
+//
+// A child started with its prompt held answers as Claude Code does, and lists
+// the agent it was started as. With `loads: false` it lists none, so the fake
+// spawn sees the start that follows, with the prompt on the command line.
+async function withFakeSpawn(fakeSpawn, fn, fakeKill, { loads = true } = {}) {
   const claude = require(CLAUDE_KEY);
   const realSpawn = claude.spawnClaude;
   const realKill = claude.killProcessTree;
@@ -177,7 +182,7 @@ async function withFakeSpawn(fakeSpawn, fn, fakeKill) {
     'the runtime module has no killProcessTree to stand in for, so the scheduler imports nothing');
   const prevClaudeDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
   const unclaimedStops = [];
-  claude.spawnClaude = fakeSpawn;
+  claude.spawnClaude = answering(fakeSpawn, { loads });
   claude.killProcessTree = fakeKill || ((target, signal) => { unclaimedStops.push([target, signal]); });
   let result;
   try {
@@ -1246,7 +1251,7 @@ test('a fallback whose plain session cannot start is recorded as failed with its
         assert.match(record.notice, /could not load the agent file \.claude\/agents\/runner\.md/, 'and the notice kept');
         assert.deepStrictEqual(fs.readdirSync(path.join(ws, '.rundock', 'runs')).filter(n => !n.endsWith('.json')), [],
           'with no capture left behind');
-      });
+      }, undefined, { loads: false });
     });
   });
 });
@@ -1329,7 +1334,7 @@ async function runWithoutStderr(t, { text, throws }, end = (child) => setImmedia
         sched.executeRoutine({ ...AGENT, fileName: 'runner.md', description: 'Runs' }, ROUTINE, KEY);
         const ended = await until(() => sched.routineState[KEY] && sched.routineState[KEY].status !== 'running');
         return { ended, spawns, record: runRecords(ws)[0], state: sched.routineState[KEY] };
-      });
+      }, undefined, { loads: false });
     }));
   } finally {
     load.readAgentFile = realRead;
@@ -1455,7 +1460,7 @@ for (const [when, order] of [
           assert.strictEqual(spawns.length, 2, 'the agent, refused, then one plain session');
           const [record] = runRecords(ws);
           assert.match(record.notice, /Claude Code said: --agent 'Runner' not found\./, 'the refusal was read from the end');
-        });
+        }, undefined, { loads: false });
       });
     });
   });
@@ -3214,7 +3219,7 @@ test('two instances on one workspace both fire the routine, sharing one state fi
   const realKill = claude.killProcessTree;
   const prevClaudeDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
   const children = [];
-  claude.spawnClaude = () => { const child = new EventEmitter(); children.push(child); return child; };
+  claude.spawnClaude = answering(() => { const child = new EventEmitter(); children.push(child); return child; });
   claude.killProcessTree = () => {};
   const temp = enterTempWorkspace();
   const BRIEFING = 'nightly:briefing';

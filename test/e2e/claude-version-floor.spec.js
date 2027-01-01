@@ -22,7 +22,6 @@ const { buildFixture } = require('./fixture.js');
 
 const ROOT = path.join(__dirname, '..', '..');
 const STUB_DIR = path.join(ROOT, 'test', 'helpers', 'stub-claude');
-const PORT = Number(process.env.E2E_PORT || 34517) + 2;
 // The floor's own notice for the stub's copy, as the server, with its own home
 // folder, writes it: the stub's path is in this checkout and can be long
 // enough to be shortened. Its words are held in the unit suite, and the part
@@ -40,13 +39,15 @@ let context = null;
 let page = null;
 const sent = [];
 
+// The server asks for port 0, so the system gives it a free one. Its address is
+// then read from the link it prints.
 function start() {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
       env: {
         ...process.env,
         PATH: STUB_DIR + path.delimiter + process.env.PATH,
-        PORT: String(PORT), HOME: fixture.home, USERPROFILE: fixture.home, WORKSPACE: fixture.workspace,
+        PORT: '0', HOME: fixture.home, USERPROFILE: fixture.home, WORKSPACE: fixture.workspace,
         RUNDOCK_ELECTRON: '1', RUNDOCK_DISABLE_SCHEDULER: '1',
         STUB_CLAUDE_VERSION: '2.0.58',
       },

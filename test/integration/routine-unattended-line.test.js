@@ -163,7 +163,8 @@ for (const [mode, list] of [['notes', NOTES_DISALLOWED_TOOLS], ['code', null]]) 
       assertFileToolsPlaced(line);
       assert.ok(line.endsWith(FAILED_LINE_TEXT), 'still ending on the failure line');
       assert.doesNotMatch(line, /\n/, 'still one line');
-      assert.strictEqual(spawn.argv[spawn.argv.length - 1], 'writer sweep', 'the routine prompt is the plan that was approved, untouched');
+      assert.ok(await h.waitUntil(() => h.askedFor(spawn) !== undefined), 'the run was given its prompt');
+      assert.strictEqual(h.askedFor(spawn), 'writer sweep', 'the routine prompt is the plan that was approved, untouched');
       assert.strictEqual(spawn.argv.filter(a => a === '--append-system-prompt').length, 1);
       await settle('writer:sweep');
     } finally {

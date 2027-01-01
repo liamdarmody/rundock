@@ -134,7 +134,7 @@ Only Rundock's own window may drive the server: every route except the page's st
 
 - **In-process** (the integration harness, the E2E launcher): read `launchKey()` from `lib/auth`, as the desktop app's main process does. `test/helpers/harness.js` gives `authHeaders()` for requests made as the window and `hookHeaders(conversationId)` for requests made as the permission hook.
 - **A server started as a child process:** read the link it prints and trade its code for a session token (`exchangeForSession` in `scripts/sign-in-link.js`), as a page would; each link works once, so take the newest for each browser. `test/integration/pins-restart.test.js` and `test/e2e/browser-sign-in.spec.js` do this.
-- **Playwright specs:** every spec's browser starts with the session token (in the page's storage) and media cookie the printed link would give it, from `test/e2e/credentials.js`, which `test/e2e/serve.js` writes, with its own session store, before the server listens.
+- **Playwright specs:** every spec's browser starts with the session token (in the page's storage) and media cookie the printed link would give it, from `test/e2e/credentials.js`, which `test/e2e/serve.js` writes, with its own session store, for the port the server got and before it says which.
 
 ### Proving a test would have failed
 

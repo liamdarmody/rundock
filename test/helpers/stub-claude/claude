@@ -218,6 +218,7 @@ const AGENT = argValue('--agent');
 const MODEL = argValue('--model');
 const RESUME = argValue('--resume');
 const PRINT = argv.includes('--print');
+const STREAMED = argValue('--input-format') === 'stream-json';
 const SCENARIO_FILE = path.join(process.cwd(), 'stub-scenario.json');
 const LOG_FILE = path.join(process.cwd(), 'stub-invocations.jsonl');
 // Prompt log lives in a SEPARATE file from the invocation log on purpose:
@@ -452,6 +453,21 @@ function writeErr(s) {
 //
 // The output log is written from the same callback, so the byte counts belong
 // to output that really left rather than to output that was merely queued.
+//
+// A RUN GIVEN ITS PROMPT ON STDIN ends once stdin has ended and its turn is
+// over, in either order, so one whose stdin is left open never ends. Held to
+// that only for a routine (--session-id): a conversation's process that is
+// started for one message ends with its turn here, as it always has.
+let stdinEnded = false;
+let turnsGoing = 0;
+function turnDone() {
+  turnsGoing--;
+  endIfOver();
+}
+function endIfOver() {
+  const going = STREAMED && FIXED_SESSION && (!stdinEnded || turnsGoing > 0);
+  if (!going) exitWhenWritten(0);
+}
 const OUTPUT_LOG = path.join(process.cwd(), 'stub-output.jsonl');
 function exitWhenWritten(code) {
   let pending = 2;
@@ -544,10 +560,12 @@ if (REFUSED_RESUME) {
 // were written with no description, and the real binary would drop every one
 // of them. Conversation spawns are not modeled: there, Claude Code runs on as
 // a plain session and says nothing at all, which is no reply a stub can give.
+// A --print run that takes its messages on stdin is not refused either: only
+// its answer to `initialize` shows which agents it loaded (THE AGENTS below).
 // Read once, at spawn, which is when the real binary looks, so a test fixes a
 // file and the next child loads it.
 const AGENT_NOT_LOADED = (() => {
-  if (!PRINT || REFUSED_RESUME || AGENT == null || TOP.loadAgentFiles !== true) return false;
+  if (!PRINT || STREAMED || REFUSED_RESUME || AGENT == null || TOP.loadAgentFiles !== true) return false;
   const agents = require(path.join(__dirname, '..', 'claude-code-agents.js'));
   const available = agents.loadableAgentNames(process.cwd());
   if (available.includes(AGENT)) return false;
@@ -836,7 +854,7 @@ function emitTurn(rule, prompt) {
         if (rule.wakes) turnOver();
         writeSteps(rule.then || [], () => {
           if (rule.exitAfterTurn != null) exitWhenWritten(Number(rule.exitAfterTurn));
-          else if (PRINT) exitWhenWritten(0);
+          else if (PRINT) turnDone();
         });
       });
     };
@@ -876,7 +894,7 @@ function emitTurn(rule, prompt) {
     for (const e of events.slice(0, at)) writeOut(JSON.stringify(e) + '\n');
     held = events.slice(at);
     // `pauseAfterTextMs` waits that long once the text is out.
-    const carryOn = () => whenFileExists(rule.holdAfterText, () => { finish(); if (PRINT) exitWhenWritten(0); });
+    const carryOn = () => whenFileExists(rule.holdAfterText, () => { finish(); if (PRINT) turnDone(); });
     const pause = Number(rule.pauseAfterTextMs) || 0;
     if (pause > 0) setTimeout(carryOn, pause);
     else carryOn();
@@ -885,7 +903,7 @@ function emitTurn(rule, prompt) {
   if (events.some((e) => HOLDS.has(e))) {
     writeEvents(events, () => {
       if (rule.exitAfterTurn != null) exitWhenWritten(Number(rule.exitAfterTurn));
-      else if (PRINT) exitWhenWritten(0);
+      else if (PRINT) turnDone();
     });
     return;
   }
@@ -899,7 +917,7 @@ function emitTurn(rule, prompt) {
   // `exitAfterTurn: n` ends the process with code n once the turn is out: a
   // run that answered and then failed, which is not a resume that failed.
   if (rule.exitAfterTurn != null) exitWhenWritten(Number(rule.exitAfterTurn));
-  else if (PRINT) exitWhenWritten(0);
+  else if (PRINT) turnDone();
 }
 
 // Model an MCP server. The real `claude` spawns these as its OWN children over
@@ -934,7 +952,7 @@ function spawnGrandchild() {
 function logPrompt(content, matched, line) {
   try {
     fs.appendFileSync(PROMPT_LOG_FILE, JSON.stringify({
-      agent: AGENT, sessionId: SESSION_ID, resume: RESUME,
+      pid: process.pid, agent: AGENT, sessionId: SESSION_ID, resume: RESUME,
       prompt: String(content), ...(line !== undefined ? { line } : {}), matched, ts: Date.now(),
     }) + '\n');
   } catch (e) { /* logging is best-effort */ }
@@ -950,6 +968,7 @@ function asSent(prompt) {
 // holds; `sent`, for a message read from stdin, is its line and its content
 // as sent, which the transcript keeps.
 function handleUserMessage(content, sent) {
+  turnsGoing++;
   if (queue.wakes && (queue.open || queue.reports.length)) { queue.messages.push([content, sent]); return; }
   const rules = loadRules();
   const matchedRule = rules.find(r => matches(r, content));
@@ -1269,6 +1288,12 @@ function toolError(id, said) {
 // Each is reported killed, a foreground one's call answered first, and the
 // turn's result is an error (test/unit/stub-claude-declaration.test.js).
 //
+// THE AGENTS. A successful answer to "initialize" lists the agents that loaded,
+// as Claude Code's does: its own, and the one this was started with, or with
+// `loadAgentFiles` the ones whose files load. A scenario gives another answer
+// with `{ "response": {...} }` in place of a word. The real answer holds the
+// account's details too, so this one holds some.
+//
 // THE CONNECTORS. "mcp_status" is answered the same way, and is kept out of
 // that log too. With no answer of its own it is a "success" that holds no list.
 // A scenario opts in to one with `{ "servers": [{ "name": ..., "status": ...,
@@ -1280,9 +1305,16 @@ const controlSeen = {};
 let declared = false;
 function answerInitialize(msg, control, answer) {
   whenFileExists(control.initializeUntilFile, () => {
-    declared = answer === 'success' && msg.request.perTaskStopAffordance === true;
-    writeOut(JSON.stringify(fx.controlResponse(msg.request_id, answer, answer === 'success' ? { commands: [{ name: 'example', description: 'An example.' }] } : undefined)) + '\n');
+    const ok = answer === 'success' || !!answer.response;
+    declared = ok && msg.request.perTaskStopAffordance === true;
+    const said = ok ? { commands: [{ name: 'example', description: 'An example.' }], agents: agentsLoaded(), account: { email: 'helper@example.com' }, ...answer.response } : undefined;
+    writeOut(JSON.stringify(fx.controlResponse(msg.request_id, ok ? 'success' : answer, said)) + '\n');
   });
+}
+function agentsLoaded() {
+  const agents = require(path.join(__dirname, '..', 'claude-code-agents.js'));
+  const names = TOP.loadAgentFiles === true ? agents.loadableAgentNames(process.cwd()) : [...agents.BUILT_IN_AGENTS, ...(AGENT ? [AGENT] : [])];
+  return names.map((name) => ({ name, description: 'An agent.' }));
 }
 function interruptHelpers() {
   for (const task of TASKS.values()) {
@@ -1486,8 +1518,11 @@ if (rl) rl.on('line', (line) => {
   }
 });
 
-// Routine spawns use stdio: ['ignore', ...] and pass the prompt as the last
-// positional argument with --print. Handle that shape too.
+if (rl && PRINT && STREAMED) rl.on('close', () => { stdinEnded = true; if (FIXED_SESSION) endIfOver(); });
+
+// A routine started again, and a plain session it falls back to, use stdio:
+// ['ignore', ...] and pass the prompt as the last positional argument with
+// --print. Handle that shape too.
 if (PRINT && !REFUSED_RESUME && !AGENT_NOT_LOADED) {
   const positional = [];
   for (let i = 0; i < argv.length; i++) {

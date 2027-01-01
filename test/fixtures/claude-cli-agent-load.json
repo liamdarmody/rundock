@@ -1,7 +1,7 @@
 {
   "about": "Which agent files the installed Claude Code loaded and refused, measured by test/tools/claude-cli-agent-load-probe.js. test/unit/claude-cli-agent-load.test.js holds lib/agents/claude-code-load.js and the test stub to it.",
-  "claudeCode": "2.1.318",
-  "method": "The real CLI spawned as the scheduler spawns a routine (--add-dir, --print, --output-format stream-json, --verbose, --dangerously-skip-permissions, --append-system-prompt, --session-id, --agent, the prompt last), in a fresh folder holding the case's agent file in .claude/agents (as probe.md unless the case names it), with empty home and config folders, a placeholder API key, and a stand-in for the messages API on 127.0.0.1. No account was used and no model was called. A file counts as loaded when a request carrying its instructions reached the stand-in. On the run's own turn the stand-in asked for each case's tool calls in turn. A case with no agent was run as the plain session a fallback starts, with no --agent.",
+  "claudeCode": "2.1.358",
+  "method": "The real CLI spawned as the scheduler spawns a routine (--add-dir, --print, --output-format stream-json, --verbose, --dangerously-skip-permissions, --append-system-prompt, --session-id, --agent, the prompt last), in a fresh folder holding the case's agent file in .claude/agents (as probe.md unless the case names it), with empty home and config folders, a placeholder API key, and a stand-in for the messages API on 127.0.0.1. No account was used and no model was called. A file counts as loaded when a request carrying its instructions reached the stand-in. On the run's own turn the stand-in asked for each case's tool calls in turn. A case with no agent was run as the plain session a fallback starts, with no --agent. Each case with an agent was then started with its prompt held (--input-format stream-json in place of the prompt), and the names of the agents it listed in answer to an initialize request are in listed.",
   "cases": [
     {
       "name": "a routine prompt with a colon and a space, as the writer used to write it",
@@ -10,7 +10,8 @@
       "observed": {
         "exitCode": 1,
         "loaded": false,
-        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup"
+        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup",
+        "listed": "Explore, Plan, claude, general-purpose, statusline-setup"
       }
     },
     {
@@ -20,7 +21,8 @@
       "observed": {
         "exitCode": 0,
         "loaded": true,
-        "stderr": ""
+        "stderr": "",
+        "listed": "Explore, Plan, claude, general-purpose, probe, statusline-setup"
       }
     },
     {
@@ -30,7 +32,8 @@
       "observed": {
         "exitCode": 1,
         "loaded": false,
-        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup"
+        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup",
+        "listed": "Explore, Plan, claude, general-purpose, statusline-setup"
       }
     },
     {
@@ -40,7 +43,8 @@
       "observed": {
         "exitCode": 0,
         "loaded": true,
-        "stderr": ""
+        "stderr": "",
+        "listed": "Explore, Plan, claude, general-purpose, probe, statusline-setup"
       }
     },
     {
@@ -50,7 +54,8 @@
       "observed": {
         "exitCode": 1,
         "loaded": false,
-        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup"
+        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup",
+        "listed": "Explore, Plan, claude, general-purpose, statusline-setup"
       }
     },
     {
@@ -60,7 +65,8 @@
       "observed": {
         "exitCode": 0,
         "loaded": true,
-        "stderr": ""
+        "stderr": "",
+        "listed": "Explore, Plan, claude, general-purpose, probe, statusline-setup"
       }
     },
     {
@@ -70,7 +76,8 @@
       "observed": {
         "exitCode": 0,
         "loaded": true,
-        "stderr": ""
+        "stderr": "",
+        "listed": "Explore, Plan, claude, general-purpose, probe, statusline-setup"
       }
     },
     {
@@ -80,7 +87,8 @@
       "observed": {
         "exitCode": 1,
         "loaded": false,
-        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup"
+        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup",
+        "listed": "Explore, Plan, claude, general-purpose, statusline-setup"
       }
     },
     {
@@ -90,7 +98,8 @@
       "observed": {
         "exitCode": 1,
         "loaded": false,
-        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup"
+        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup",
+        "listed": "Explore, Plan, claude, general-purpose, statusline-setup"
       }
     },
     {
@@ -100,7 +109,8 @@
       "observed": {
         "exitCode": 1,
         "loaded": false,
-        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup"
+        "stderr": "--agent 'probe' not found. Available agents: claude, Explore, general-purpose, Plan, statusline-setup",
+        "listed": "Explore, Plan, claude, general-purpose, statusline-setup"
       }
     },
     {
@@ -110,7 +120,8 @@
       "observed": {
         "exitCode": 1,
         "loaded": false,
-        "stderr": "--agent 'nobody-here' not found. Available agents: claude, Explore, general-purpose, Plan, probe, statusline-setup"
+        "stderr": "--agent 'nobody-here' not found. Available agents: claude, Explore, general-purpose, Plan, probe, statusline-setup",
+        "listed": "Explore, Plan, claude, general-purpose, probe, statusline-setup"
       }
     },
     {
@@ -121,7 +132,8 @@
       "observed": {
         "exitCode": 0,
         "loaded": true,
-        "stderr": ""
+        "stderr": "",
+        "listed": "Explore, Plan, claude, general-purpose, probe, statusline-setup"
       }
     },
     {
@@ -138,6 +150,7 @@
         "exitCode": 0,
         "loaded": true,
         "stderr": "",
+        "listed": "Explore, Plan, claude, general-purpose, probe, statusline-setup",
         "toolsOffered": [
           "DeferredToolPlaceholder",
           "Read",
@@ -166,6 +179,7 @@
         "exitCode": 0,
         "loaded": true,
         "stderr": "",
+        "listed": "Explore, Plan, claude, general-purpose, probe, statusline-setup",
         "toolsOffered": [
           "Agent",
           "Bash",

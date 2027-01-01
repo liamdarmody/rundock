@@ -700,6 +700,7 @@ claudeRuntime.wireClaudeRuntimeDeps({
     watchClaudeTurns(proc, {
       workspace: config.getWorkspace(),
       convoId,
+      wholeRun: !convoId,
       onChange: (change) => codexGlue.surfaceAnswerFileChange({ agentId, processId: null }, convoId, change, 'claude'),
     });
     teamNotes.noteOnNextMessage(proc, convoId);
