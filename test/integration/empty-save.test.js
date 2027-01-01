@@ -197,3 +197,39 @@ describe('In a hand-off, an empty save raises no card', () => {
     });
   }
 });
+
+describe('After an empty save is refused', () => {
+  for (const kind of ['agent', 'skill']) {
+    test(`the same ${kind} save with content is written`, async () => {
+      const convoId = h.freshConvoId('retry');
+      const before = seed(kind, 'helper');
+      replies('rundock-guide', { 'RETRY-ONE': save(kind, 'helper', ''), 'RETRY-TWO': saveWhole(kind, 'helper', 'After.') });
+      try {
+        await chat(convoId, 'rundock-guide', 'RETRY-ONE update it');
+        await sent(convoId, 1);
+        assert.deepStrictEqual(fs.readFileSync(KINDS[kind].file('helper')), before);
+        await chat(convoId, 'rundock-guide', 'RETRY-TWO try again');
+        assert.deepStrictEqual((await sent(convoId, 2)).map((m) => m.type), [`${kind}_error`, `${kind}_saved`]);
+        assert.strictEqual(fs.readFileSync(KINDS[kind].file('helper'), 'utf-8'), KINDS[kind].body('helper', 'After.'));
+      } finally {
+        clear(convoId, kind, 'helper');
+      }
+    });
+
+    test(`deleting the same ${kind} still deletes it`, async () => {
+      const convoId = h.freshConvoId('inverse');
+      const before = seed(kind, 'helper');
+      replies('rundock-guide', { 'INVERSE-ONE': save(kind, 'helper', ''), 'INVERSE-TWO': remove(kind, 'helper') });
+      try {
+        await chat(convoId, 'rundock-guide', 'INVERSE-ONE update it');
+        await sent(convoId, 1);
+        assert.deepStrictEqual(fs.readFileSync(KINDS[kind].file('helper')), before);
+        await chat(convoId, 'rundock-guide', 'INVERSE-TWO remove it');
+        assert.deepStrictEqual((await sent(convoId, 2)).map((m) => m.type), [`${kind}_error`, `${kind}_deleted`]);
+        assert.strictEqual(fs.existsSync(KINDS[kind].root('helper')), false);
+      } finally {
+        clear(convoId, kind, 'helper');
+      }
+    });
+  }
+});
