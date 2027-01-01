@@ -126,6 +126,37 @@ test('a resume refused while its message is held starts again with that message,
   assert.deepStrictEqual(h.readPrompts().filter((p) => /hello (there|as well)$/.test(p.prompt)).slice(-2).map((p) => p.prompt.split('\n').pop()), ['hello there', 'hello as well']);
 });
 
+for (const on of [true, false]) {
+  test(`two messages sent while one connector loads are read whole, once and in order, with helpers ${on ? 'on' : 'off'}`, async () => {
+    const was = helpers.HELPERS_ENABLED;
+    helpers.HELPERS_ENABLED = on;
+    try {
+      const convo = `wait-two-${on}`;
+      const sent = ['hello  one\n"quoted" \ud83d\ude80   end ', ' hello  two\n\n\\"again\\" \ud83e\udd9c\t  end', 'hello after'];
+      // Each line as the process read it, bar the questions and the declaration.
+      const lines = () => started(convo).flatMap((i) => h.readStdinLines().filter((l) => l.pid === i.pid).map((l) => l.line)).filter((l) => !l.startsWith('{"type":"control_request"'));
+      scenario(ANSWERS, [LOADING]);
+      const since = say(convo, sent[0]);
+      await until(() => told(convo).length === 1, 'the first is held');
+      say(convo, sent[1]);
+      await until(() => of(convo, since, (m) => m.subtype === 'process_started').length === 2, 'the second has been taken');
+      // Whatever was written before a question is read before it.
+      const asked = read(convo)[0].length;
+      await until(() => read(convo)[0].length >= asked + 3, 'and the process has read on since');
+      assert.deepStrictEqual(lines(), [], 'neither has arrived');
+      scenario(ANSWERS, [LOADED]);
+      const answered = (n) => until(() => of(convo, since, (m) => m.type === 'result').length >= n, `${n} are answered`);
+      await answered(2);
+      // One more, which anything written twice would come before.
+      say(convo, sent[2]);
+      await answered(3);
+      const ids = lines().map((l) => JSON.parse(l).uuid);
+      assert.strictEqual(new Set(ids).size, on ? 3 : 1, 'with helpers on, each has its own id');
+      assert.deepStrictEqual(lines(), sent.map((content, i) => JSON.stringify({ type: 'user', ...(on ? { uuid: ids[i] } : {}), message: { role: 'user', content } })));
+    } finally { helpers.HELPERS_ENABLED = was; }
+  });
+}
+
 test('a window that was away during the wait is not told of it late', async () => {
   scenario(ANSWERS, [LOADING]);
   say('wait-away', 'hello there');
