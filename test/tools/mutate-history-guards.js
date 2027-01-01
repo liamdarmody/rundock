@@ -97,11 +97,11 @@ const MUTATIONS = [
   // Matched among the earlier lines too, a turn said in the same words as an
   // earlier one takes the earlier lines, and its own vanish.
   [MERGE_SERVER, 'a turn\'s message is matched among the earlier lines too',
-    'const match = lineFor(pool, transcript, i);',
-    'const match = lineFor(jsonlPool, transcript, i);'],
+    'let match = lineFor(pool, transcript, i);',
+    'let match = lineFor(jsonlPool, transcript, i);'],
   [MERGE, 'a turn\'s reply is matched among the earlier lines too',
-    "const match = pool.find(m => !m._used && m.role === 'assistant' &&",
-    "const match = jsonlPool.find(m => !m._used && m.role === 'assistant' &&"],
+    'const match = pool.find((m) => isReplyLine(m, cleanPrefix));',
+    'const match = jsonlPool.find((m) => isReplyLine(m, cleanPrefix));'],
   // Walked from its place in a list that still holds the earlier history, a
   // turn's later stretches are skipped and lost.
   [MERGE, 'a turn\'s stretches are walked from its place in the whole list',

@@ -824,6 +824,38 @@ describe('a message the person sent more than once', () => {
     assert.deepStrictEqual(shown(res), [[opening, at(10)], ['Which part?', at(5)], [one, at(0)]]);
   });
 
+  test('two shortened entries back to back both show when their session lines are different messages', async () => {
+    const short = opening.slice(0, 200);
+    const files = { notes: [userLine(one, at(0)), userLine(two, at(10)), assistantLine('Both done.', at(15))] };
+    const both = [[one, at(0)], [two, at(10)], ['Both done.', at(15)]];
+    assert.deepStrictEqual(shown(await open('sh-short-pair', files, [sent(short), sent(short), answered('Both done.', 15)])), both);
+    // A third entry with no line left repeats the one before it.
+    assert.deepStrictEqual(shown(await open('sh-short-replayed', files, [sent(short), sent(short), sent(short), answered('Both done.', 15)])), both);
+    // A line the session file wrote again is the replay's, not the next message's.
+    const again = { notes: [userLine(one, at(0)), userLine(one, at(1)), ...files.notes.slice(1)] };
+    assert.deepStrictEqual(shown(await open('sh-short-line-again', again, [sent(short), sent(short), sent(short), answered('Both done.', 15)])), both);
+    // In two files, listed in either order, neither message is lost.
+    const lead = [userLine(one, at(0)), assistantLine('Later.', at(30))];
+    const helper = [userLine(two, at(10)), assistantLine('Both done.', at(15))];
+    const transcript = [sent(short), sent(short), answered('Both done.', 15)];
+    assert.deepStrictEqual(shown(await open('sh-short-files', { lead, helper }, transcript)), both);
+    const swapped = await open('sh-short-files-swapped', { helper, lead }, transcript);
+    assert.deepStrictEqual(shown(swapped).map(([text]) => text).sort(), [one, two, 'Both done.'].sort());
+  });
+
+  test('a shortened entry replayed back to back shows once, and leaves a later message its own line', async () => {
+    const short = opening.slice(0, 200);
+    const once = await open('sh-short-once', { notes: [userLine(one, at(0)), assistantLine('Done.', at(5))] },
+      [sent(short), sent(short), answered('Done.', 5)]);
+    assert.deepStrictEqual(shown(once), [[one, at(0)], ['Done.', at(5)]]);
+    for (const time of [at, () => null]) {
+      const res = await open(`sh-short-later-${time(0) ? 'timed' : 'untimed'}`, { notes: [
+        userLine(one, time(0)), assistantLine('Done.', time(5)), userLine(two, time(10)), assistantLine('Sent.', time(15)),
+      ] }, [sent(short), sent(short), { role: 'agent', agent: 'helper', text: 'Done.' }, sent(short), { role: 'agent', agent: 'helper', text: 'Sent.' }]);
+      assert.deepStrictEqual(shown(res), [[one, time(0)], ['Done.', time(5)], [two, time(10)], ['Sent.', time(15)]]);
+    }
+  });
+
   test('from the session files alone, each shows, with its own words', async () => {
     const res = await open('sh-files-only', { notes: [
       userLine('continue', at(0)), assistantLine('Part one.', at(5)),
