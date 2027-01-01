@@ -718,6 +718,15 @@ function handle(d) {
         convoState[convoId] = r.state;
         executeEffects(convoId, r.effects);
       }
+      // The agent's message waits for its connectors, or no longer does. A list
+      // of processes still to be restored is kept up to date with it.
+      if (d.subtype === 'connectors_waiting' && convoId) {
+        const row = (pendingActiveProcesses || []).find(p => p.processId === d._processId);
+        if (row) row.gettingReady = d.waiting;
+        const r = RundockConversationState.reduce(getConvoState(convoId), d, { isActive: activeConversation?.id === convoId });
+        convoState[convoId] = r.state;
+        executeEffects(convoId, r.effects);
+      }
       // A turn the server had to send itself, because the branch that produced
       // it kills the process before any result could carry it.
       if (d.subtype === 'agent_turn' && convoId) {
@@ -1152,6 +1161,13 @@ const EFFECT_EXECUTORS = {
       status = el.querySelector('#thinking-status');
     }
     if (status) status.textContent = formatToolName(ef.toolName);
+  },
+  'show-getting-ready': (convoId, ef) => {
+    const shown = document.getElementById('thinking-indicator');
+    if (!shown) return;
+    const words = RundockChatMarkup.thinkingWords(ef.gettingReady);
+    shown.querySelector('.thinking-label').textContent = words.label;
+    shown.querySelector('.thinking-status').textContent = words.status;
   },
   'update-tool-status': (convoId, ef) => {
     const status = document.getElementById('thinking-status');

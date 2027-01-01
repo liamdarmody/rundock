@@ -24,6 +24,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
+const { answering } = require('../helpers/routine-child.js');
 
 const { agentFile } = require('../helpers/workspace.js');
 const { invalidateAgentCache } = require('../../lib/agents/discovery.js');
@@ -48,7 +49,7 @@ function withScheduler(spawn, fn) {
   const claude = require(CLAUDE_KEY);
   const real = { spawnClaude: claude.spawnClaude, killProcessTree: claude.killProcessTree };
   const prevClaudeDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
-  claude.spawnClaude = spawn;
+  claude.spawnClaude = answering(spawn);
   claude.killProcessTree = () => {};
   const cached = require.cache[SCHEDULER_KEY];
   delete require.cache[SCHEDULER_KEY];

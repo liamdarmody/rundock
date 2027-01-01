@@ -24,6 +24,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
+const { answering } = require('../helpers/routine-child.js');
 
 const { _internal: srv } = require('../../server.js');
 const { makeWorkspace, standardTeam, cleanup } = require('../helpers/workspace.js');
@@ -49,7 +50,7 @@ function runWithAThrowingReader(workspace) {
 
   let child = null;
   let reads = 0;
-  claude.spawnClaude = () => { child = new EventEmitter(); return child; };
+  claude.spawnClaude = answering(() => { child = new EventEmitter(); return child; });
   transcript.readSessionTranscript = () => { reads++; throw new Error('transcript reader exploded'); };
 
   let sched;

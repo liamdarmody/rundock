@@ -238,12 +238,23 @@ describe('every Claude process is guarded', () => {
     assert.deepStrictEqual(seen, [{ convoId: 'convo-9', agentId: 'builder' }]);
   });
 
-  test('the server wires the guard, with the Claude notice', () => {
+  test('a whole run is guarded past its first result and until it exits, whoever still holds its stdout', () => {
+    const proc = Object.assign(new (require('node:events').EventEmitter)(), { stdout: new (require('node:events').EventEmitter)() });
+    let held = 0;
+    watchClaudeTurns(proc, { workspace: ws, onChange: () => {}, wholeRun: true, acquire: () => { held++; return { release: () => { held--; } }; } });
+    proc.stdout.emit('data', '{"type":"result"}\n');
+    assert.strictEqual(held, 1);
+    proc.emit('exit', 0);
+    assert.strictEqual(held, 0, 'without waiting for its close');
+  });
+
+  test('the server wires the guard, with the Claude notice, and for the whole run of a process with no conversation', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', '..', 'server.js'), 'utf8');
     const i = src.indexOf('onClaudeSpawn:');
     assert.ok(i >= 0, 'the server wires onClaudeSpawn');
     const wiring = src.slice(i, i + 400);
     assert.match(wiring, /watchClaudeTurns\(proc/);
+    assert.match(wiring, /wholeRun: !convoId/);
     assert.match(wiring, /surfaceAnswerFileChange\([^)]*'claude'\)/);
   });
 });

@@ -11,6 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
+const { sandboxRefusal } = require('../../scripts/lib/sandbox.js');
 const { preflight, checkBrowser, checkPush } = require('../../scripts/capability-preflight.js');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -32,6 +33,58 @@ describe('a long step refuses at once inside the sandbox', () => {
       assert.ok(r.stderr.includes(`\n  ${bare}\n`), 'the bare command is named');
     });
   }
+});
+
+// Publishing is never started for real here. The child finds a stand-in git
+// and a stand-in gh first on its PATH, which only record the call and fail,
+// and the version has no tag and no draft.
+describe('publish inside the sandbox and out of it', () => {
+  const VERSION = '99.99.99';
+
+  function publish({ sandboxed, confirm = [] }) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-sandbox-'));
+    try {
+      const calls = path.join(home, 'calls');
+      for (const name of ['git', 'gh']) {
+        fs.writeFileSync(path.join(home, name), `#!/bin/sh\necho "${name} $1" >> "${calls}"\nexit 1\n`, { mode: 0o755 });
+      }
+      const env = { ...process.env, HOME: home, CLAUDE_PROJECT_DIR: home, PATH: `${home}${path.delimiter}${process.env.PATH}` };
+      delete env.SANDBOX_RUNTIME;
+      if (sandboxed) env.SANDBOX_RUNTIME = '1';
+      const r = spawnSync(process.execPath, ['scripts/release.js', 'publish', VERSION, ...confirm], { cwd: ROOT, encoding: 'utf8', timeout: 20000, env });
+      return { code: r.status, stdout: r.stdout, stderr: r.stderr, calls: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '' };
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  test('confirmed, inside it: the shared refusal and nothing else, before any git or GitHub call, never a command that publishes', () => {
+    const r = publish({ sandboxed: true, confirm: ['--confirm', VERSION] });
+    assert.deepStrictEqual(r, {
+      code: 2,
+      stdout: '',
+      stderr: `${sandboxRefusal('The publish step', `npm run release -- publish ${VERSION} --confirm <version>`)}\n`,
+      calls: '',
+    });
+    assert.doesNotMatch(r.stderr, /--confirm(?! <version>\n)/, 'every --confirm is followed by the placeholder');
+  });
+
+  test('confirmed, outside it: not refused, and the notes check starts as before', () => {
+    const r = publish({ sandboxed: false, confirm: ['--confirm', VERSION] });
+    assert.deepStrictEqual([r.code, r.calls], [1, 'git fetch\n']);
+    assert.match(r.stderr, /Could not fetch origin before publishing/);
+    assert.doesNotMatch(r.stderr, /sandbox/i);
+  });
+
+  test('without a matching --confirm, the same refusal inside it and out', () => {
+    for (const confirm of [[], ['--confirm'], ['--confirm', '99.99.98']]) {
+      const inside = publish({ sandboxed: true, confirm });
+      assert.deepStrictEqual(inside, publish({ sandboxed: false, confirm }));
+      assert.deepStrictEqual([inside.code, inside.calls], [1, '']);
+      assert.match(inside.stderr, /This requires --confirm naming this exact version[\s\S]*--confirm <version>\n/);
+      assert.doesNotMatch(inside.stderr, /sandbox|--confirm 99/i);
+    }
+  });
 });
 
 describe('the capability preflight', () => {

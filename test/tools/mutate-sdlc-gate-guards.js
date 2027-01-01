@@ -79,6 +79,7 @@ const RELEASE_GATE_TAG = { src: path.join(ROOT, 'scripts', 'release-gate.js'), s
 const RELEASE_RECORD = { src: path.join(ROOT, 'scripts', 'release.js'), suite: 'test/unit/release-gate.test.js' };
 const RELEASE_TAG = { src: path.join(ROOT, 'scripts', 'release.js'), suite: 'test/unit/release-tag.test.js' };
 const RELEASE_SIGNOFF = { src: path.join(ROOT, 'scripts', 'release.js'), suite: 'test/unit/release-signoff.test.js' };
+const RELEASE_SANDBOX = { src: path.join(ROOT, 'scripts', 'release.js'), suite: 'test/unit/sandbox-refusal.test.js' };
 // The release gate's persona step: what its journeys ask of the page before
 // they act, and the journeys' use of it, watched by the suite that drives the
 // helpers against a slow page and reads the journeys.
@@ -402,11 +403,17 @@ const MUTATIONS = [
   // The tag's next steps never hold a working publish command: --confirm is
   // a placeholder there, so publishing cannot start by copying the output.
   [RELEASE_TAG, "the tag's next step names --confirm with a placeholder, never the version",
-    "npm run release -- publish ${version} --confirm <version>`);",
-    "npm run release -- publish ${version} --confirm ${version}`);"],
+    "is ready for everyone: npm run release -- publish ${version} --confirm <version>`);",
+    "is ready for everyone: npm run release -- publish ${version} --confirm ${version}`);"],
   [RELEASE_TAG, "publish's own refusal names --confirm with a placeholder, never the version",
     "    npm run release -- publish ${version} --confirm <version>\\n`",
     "    npm run release -- publish ${version} --confirm ${version}\\n`"],
+  [RELEASE_SANDBOX, "publish refuses at once inside the sandbox",
+    "    refuseIfSandboxed('The publish step', `npm run release -- publish ${version} --confirm <version>`);\n",
+    ""],
+  [RELEASE_SANDBOX, "publish's sandbox refusal names --confirm with a placeholder, never the version",
+    "`npm run release -- publish ${version} --confirm <version>`);\n    try",
+    "`npm run release -- publish ${version} --confirm ${version}`);\n    try"],
   [RELEASE_TAG, "the tag never carries the words of a chat sign-off",
     "  if (!local) git(['tag', tag, merged], { stdio: 'pipe' });",
     "  if (!local) git(['tag', '-a', tag, merged, '-m', `${(readSignoff({ root, git }) || {}).instruction}`], { stdio: 'pipe' });"],

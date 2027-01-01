@@ -457,11 +457,11 @@ const MUTATIONS = [
     '      if (err) report(err);\n',
     "      if (err) { report(err); if (stdin.rundockFailedBefore) proc.emit('close', 1, null); stdin.rundockFailedBefore = true; }\n"],
   // A delegate gone before its first write fails two, each logged once.
-  [only({ src: STDIN_UNIT.src, suite: STOPPED }, 'a delegate gone before anything is written to it: Rundock\'s own line and the brief both fail, each is logged once, and it starts fresh once'),
+  [only({ src: STDIN_UNIT.src, suite: STOPPED }, 'a delegate gone before anything is written to it: Rundock\'s own two lines fail, each is logged once, its held brief is never written, and it starts fresh once'),
     'each of two failed writes is logged, not only the one the stream\'s error tells of',
     '      if (err) report(err);\n',
     ''],
-  [only({ src: STDIN_UNIT.src, suite: STOPPED }, 'a delegate gone before anything is written to it: Rundock\'s own line and the brief both fail, each is logged once, and it starts fresh once'),
+  [only({ src: STDIN_UNIT.src, suite: STOPPED }, 'a delegate gone before anything is written to it: Rundock\'s own two lines fail, each is logged once, its held brief is never written, and it starts fresh once'),
     'a failed write the stream\'s error tells of as well is logged once',
     "    if (err && typeof err === 'object' && logged.has(err)) return;\n",
     ''],
