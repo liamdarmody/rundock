@@ -604,6 +604,13 @@ describe('summaries one after another', () => {
     state.currentStreamingMsg.querySelector('.streaming-text').textContent = chat.streamTextAfterCut(state, full);
   };
   const summarised = (...keys) => keys.map((key) => chat.drawCompactionDivider(CONVO, key));
+  // The same through app.js's own executor, which also keeps the entry in the
+  // messages the window holds.
+  const finish = (key) => {
+    const app = read('public', 'app.js');
+    const at = app.indexOf('const EFFECT_EXECUTORS = {');
+    new Function(`${app.slice(at, app.indexOf('\n};', at) + 3)} return EFFECT_EXECUTORS;`)()['insert-compaction-divider'](CONVO, { key });
+  };
   beforeEach(() => {
     messages().replaceChildren();
     state = { currentStreamingMsg: null, isProcessing: true, streamedText: '', streamPrefix: '' };
@@ -676,11 +683,8 @@ describe('summaries one after another', () => {
     });
 
     test('each summary keeps an entry with its own key in the messages the window holds', () => {
-      const app = read('public', 'app.js');
-      const at = app.indexOf('const EFFECT_EXECUTORS = {');
-      const run = new Function(`${app.slice(at, app.indexOf('\n};', at) + 3)} return EFFECT_EXECUTORS;`)()['insert-compaction-divider'];
       convo.messages.push({ role: 'user', content: 'A question' });
-      for (const key of ['k1', 'k2', 'k3']) run(CONVO, { key });
+      for (const key of ['k1', 'k2', 'k3']) finish(key);
       assert.deepStrictEqual(thread(), [times(3)]);
       assert.deepStrictEqual(convo.messages.slice(1).map((m) => [m.role, m.type, m.key, m.content]),
         ['k1', 'k2', 'k3'].map((k) => ['system', 'compaction', k, '']));
@@ -768,7 +772,7 @@ describe('summaries one after another', () => {
   const DRAWN = {
     'settled from the live state': () => { chat.showSummarising(CONVO); summarised('k1'); },
     'drawn live with no start announced': () => { summarised('k1'); },
-    'drawn from the history': () => { convo.messages = [said, entry('k1')]; reopen(); },
+    'drawn again from the messages the window holds': () => { convo.messages = [said, entry('k1')]; reopen(); },
   };
 
   describe('"Why?", the live state and a screen reader, as the count goes up', () => {
@@ -818,6 +822,48 @@ describe('summaries one after another', () => {
       reopen();
       assert.deepStrictEqual(silent(), ['', '']);
     });
+
+    // The server's history ends with "Previous session", which the person can
+    // see, so a summary finishing after it never joins a line above it.
+    const ARRIVES = {
+      'the history drawn first': () => { page([said, entry('k1')]); chat.showSummarising(CONVO); },
+      'the live state already showing when the history arrives': () => { chat.showSummarising(CONVO); page([said, entry('k1')]); },
+    };
+    for (const [order, draw] of Object.entries(ARRIVES)) {
+      test(`a summary finishing under a line from the server's history, ${order}: two lines with "Previous session" between them, and a third joins the live one`, () => {
+        draw();
+        assert.deepStrictEqual(thread(), ['user', one, 'previous-session', 'summarising']);
+        const old = lines()[0];
+        const oldRegion = old.querySelector('[role="status"]');
+        const oldLabel = parts(old).label.innerHTML;
+        const historyLineIsAsItWas = () => {
+          assert.strictEqual(lines()[0], old);
+          assert.deepStrictEqual([...old.querySelectorAll('[role="status"]')], [oldRegion], 'the same region');
+          assert.strictEqual(oldRegion.textContent, '', 'still empty');
+          assert.strictEqual(parts(old).label.innerHTML, oldLabel);
+        };
+
+        finish('k2');
+        assert.deepStrictEqual(thread(), ['user', one, 'previous-session', one]);
+        historyLineIsAsItWas();
+
+        const line = lines()[1];
+        const regions = [...line.querySelectorAll('[role="status"]')];
+        assert.strictEqual(regions.length, 1);
+        chat.showSummarising(CONVO);
+        assert.deepStrictEqual(thread(), ['user', one, 'previous-session', one, 'summarising']);
+        finish('k3');
+        const expected = ['user', one, 'previous-session', times(2)];
+        assert.deepStrictEqual(thread(), expected);
+        assert.strictEqual(lines()[1], line);
+        assert.deepStrictEqual([...line.querySelectorAll('[role="status"]')], regions, 'the same region');
+        assert.ok(regions[0].textContent.startsWith(times(2)));
+        historyLineIsAsItWas();
+
+        reopen();
+        assert.deepStrictEqual(thread(), expected, 'opened again, the same');
+      });
+    }
 
     test('an explanation open on screen stays open when an earlier page joins its line', () => {
       page([entry('k2'), answered], 2);
