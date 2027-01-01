@@ -861,6 +861,19 @@ describe('a message the person sent more than once', () => {
     assert.deepStrictEqual(shown(res), [['yes', at(0)], ['Saved.', at(5)], ['yes', at(10)]]);
   });
 
+  test('two sent at the same moment in one session file both show, and a second file\'s copies of them do not', async () => {
+    const pair = [userLine('yes', at(0)), userLine('yes', at(0))];
+    const both = [['yes', at(0)], ['yes', at(0)]];
+    assert.deepStrictEqual(shown(await open('sh-same-moment', { notes: pair })), both);
+    const replies = await open('sh-same-moment-replies', { notes: [pair[0], assistantLine('Saved', at(5)), pair[1], assistantLine('Sent', at(6))] });
+    assert.deepStrictEqual(shown(replies), [both[0], ['Saved', at(5)], both[1], ['Sent', at(6)]]);
+    // Whichever file holds more of them, each message shows once.
+    assert.deepStrictEqual(shown(await open('sh-same-moment-copied', { notes: pair, resumed: pair })), both);
+    assert.deepStrictEqual(shown(await open('sh-same-moment-fewer', { notes: pair.slice(1), resumed: pair })), both);
+    const before = await open('sh-same-moment-before', { notes: pair, resumed: [...pair, userLine('Start.', at(60.1))] }, [sent('Start.', 60)]);
+    assert.deepStrictEqual(shown(before), [...both, ['Start.', at(60.1)]]);
+  });
+
   test('an exact copy is never matched to the second of two sent close together', async () => {
     const first = userLine('yes', at(0.1));
     const res = await open('sh-copy-transcript', { notes: [first], resumed: [first, userLine('yes', at(0.6)), assistantLine('Done.', at(5))] },

@@ -115,7 +115,7 @@ const MUTATIONS = [
     'jsonlPool.filter((m) => m._earlier);'],
   // A resumed session's new file repeats the lines before it.
   [MERGE, 'a line a resumed file repeats is shown twice',
-    '          if (m.timestamp && seenLines.has(line)) continue;\n',
+    '          if (m.timestamp && nth <= (keptLines.get(line) || 0)) continue;\n',
     ''],
   // ===== RUNDOCK'S OWN LINES =====
   // A prompt behind a catch-up heading opens with the heading, not its tag:
