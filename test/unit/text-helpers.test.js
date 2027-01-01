@@ -19,6 +19,12 @@ describe('stripRundockMarkers', () => {
     assert.strictEqual(srv.stripRundockMarkers(input), 'Before. After.');
   });
 
+  test('strips a connector issue with no end, up to the end of the reply or the next comment', () => {
+    const open = 'Before.<!-- RUNDOCK:CONNECTOR_ISSUE name=claude.ai Fernmail';
+    assert.strictEqual(srv.stripRundockMarkers(open), 'Before.');
+    assert.strictEqual(srv.stripRundockMarkers(`${open}<!-- RUNDOCK:COMPLETE --> After.`), 'Before. After.');
+  });
+
   test('DELEGATE marker strips everything after it (including trailing text)', () => {
     const input = 'Handing off.\n<!-- RUNDOCK:DELEGATE agent=content-lead -->\nbrief text here\nmore';
     assert.strictEqual(srv.stripRundockMarkers(input), 'Handing off.\n');

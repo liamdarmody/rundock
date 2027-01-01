@@ -232,19 +232,24 @@ for (const when of ['before it is opened', 'while its history is on its way', 'a
   });
 }
 
-test('a reply is shown without the marker, live and when its conversation is opened again', async (t) => {
-  const page = await sent(t);
-  const noMarker = (when) => {
-    assert.match(text(page), /I couldn't look\./, when);
-    assert.ok(!page.w.document.getElementById('messages').innerHTML.includes('CONNECTOR_ISSUE') && !text(page).includes('Fernmail'), when);
-  };
-  page.deliver({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: SAID } }, ...MINE });
-  noMarker('as it is written');
-  page.deliver({ type: 'result', subtype: 'success', result: SAID, ...MINE });
-  page.deliver({ type: 'system', subtype: 'done', code: 0, ...MINE });
-  noMarker('once it is over');
-  assert.ok(!page.w.document.getElementById('convo-list').innerHTML.includes('CONNECTOR_ISSUE'), 'nor in the list');
-  page.w.openConversation(OTHER);
-  page.w.openConversation(CONVO);
-  noMarker('opened again');
-});
+for (const [what, said] of [['', SAID], [' it never finished', SAID.replace(' -->', '')]]) {
+  test(`a reply is shown without the marker${what}, live and when its conversation is opened again`, async (t) => {
+    const page = await sent(t);
+    const noMarker = (when) => {
+      assert.match(text(page), /I couldn't look\./, when);
+      assert.ok(!page.w.document.getElementById('messages').innerHTML.includes('CONNECTOR_ISSUE') && !text(page).includes('Fernmail'), when);
+    };
+    page.deliver({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: said } }, ...MINE });
+    noMarker('as it is written');
+    page.deliver({ type: 'result', subtype: 'success', result: said, ...MINE });
+    page.deliver({ type: 'system', subtype: 'done', code: 0, ...MINE });
+    noMarker('once it is over');
+    assert.ok(!page.w.document.getElementById('convo-list').innerHTML.includes('CONNECTOR_ISSUE'), 'nor in the list');
+    page.w.openConversation(OTHER);
+    page.w.openConversation(CONVO);
+    noMarker('opened again');
+    page.deliver(history(OTHER, [{ role: 'user', content: 'Look it up' }, { role: 'agent', agentId: 'wren', content: said }]));
+    page.w.openConversation(OTHER);
+    noMarker('from its history');
+  });
+}

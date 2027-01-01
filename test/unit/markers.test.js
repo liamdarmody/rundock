@@ -337,3 +337,12 @@ test('stripMarkers removes each connector issue, whatever its name, and keeps th
     assert.strictEqual(stripMarkers(`Before.${issue(name)} Between.${issue('notes')} After.`), 'Before. Between. After.', name.slice(0, 20));
   }
 });
+
+test('stripMarkers removes a connector issue with no end, up to the end of the reply or the next comment', () => {
+  const open = '<!-- RUNDOCK:CONNECTOR_ISSUE name=claude.ai Fernmail';
+  for (const unfinished of ['<!-- RUNDOCK:CONNECTOR_ISSUE', open, `${open} --`, `${open}\nand more`]) {
+    assert.strictEqual(stripMarkers(`Before.${unfinished}`), 'Before.', unfinished);
+    assert.strictEqual(stripMarkers(`Before.${unfinished}<!-- RUNDOCK:COMPLETE --> After.`), 'Before. After.', unfinished);
+    assert.strictEqual(stripMarkers(`Before.${unfinished}${issue('notes')} After.`), 'Before. After.', unfinished);
+  }
+});

@@ -238,16 +238,18 @@ for (const [what, agent, turn] of [
   });
 }
 
-test('the conversation list\'s preview never shows the marker', async () => {
-  const convo = 'issue-preview';
-  scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: `I couldn't look. ${issues('Fernmail')}` }] }], [LOADED]);
-  await result(convo, say(convo, 'hello there'));
-  client.send({ type: 'save_conversation', conversation: { id: convo, agentId: COS, title: 'A look', status: 'active' } });
-  const since = client.messages.length;
-  client.send({ type: 'get_conversations' });
-  const { msg } = await client.waitFor((m) => m.type === 'conversations', { since });
-  assert.strictEqual(msg.conversations.find((c) => c.id === convo).lastMessagePreview, "I couldn't look.");
-});
+for (const [what, marker] of [['whole', issues('Fernmail')], ['unfinished', '<!-- RUNDOCK:CONNECTOR_ISSUE name=Fernmail']]) {
+  test(`the conversation list's preview never shows the marker, ${what}`, async () => {
+    const convo = `issue-preview-${what}`;
+    scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: `I couldn't look. ${marker}` }] }], [LOADED]);
+    await result(convo, say(convo, 'hello there'));
+    client.send({ type: 'save_conversation', conversation: { id: convo, agentId: COS, title: 'A look', status: 'active' } });
+    const since = client.messages.length;
+    client.send({ type: 'get_conversations' });
+    const { msg } = await client.waitFor((m) => m.type === 'conversations', { since });
+    assert.strictEqual(msg.conversations.find((c) => c.id === convo).lastMessagePreview, "I couldn't look.");
+  });
+}
 
 // The stub's `crashTail` is written as its process ends, with no line break.
 const ANSWER = JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'x', response: { mcpServers: LOADING.servers } } });
