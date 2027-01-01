@@ -24,8 +24,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const STUB_RUNTIME = path.join(REPO_ROOT, 'test', 'helpers', 'stub-claude');
 
-// Its own port, clear of e2e (34517) and the marketing run (34519), so all
-// three can run at once. serve.mjs moves to a nearby port if this one is taken.
+// Its own port, clear of the marketing run (34519), so both can run at once,
+// beside the e2e suite, which takes a free one. serve.mjs moves to a nearby
+// port if this one is taken.
 export const LOOK_VIEW_PORT = 34531;
 
 const ELEMENT_TIMEOUT = 5000;

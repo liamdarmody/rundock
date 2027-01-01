@@ -550,15 +550,16 @@ async function redTests(suite) {
   let out = '';
   let failed = false;
   // A suite named `test/e2e/<spec>.spec.js#<test title>` is a real-engine
-  // check: Playwright runs that one test in Chromium, on a port of this
-  // harness's own so it never meets a server another run holds, and its
-  // failures are read from the numbered list the line reporter ends with.
+  // check: Playwright runs that one test in Chromium, on a free port the
+  // system gives the suite's server so it never meets a server another run
+  // holds, and its failures are read from the numbered list the line reporter
+  // ends with.
   const [file, grep] = String(suite).split('#');
   const e2e = /\.spec\.js$/.test(file);
   try {
     out = e2e
       ? await runSuite('npx', ['playwright', 'test', file, '--reporter=line', ...(grep ? ['-g', grep] : [])],
-        { cwd: ROOT, env: { ...process.env, E2E_PORT: '34647' } })
+        { cwd: ROOT })
       : await runSuite('node', ['--test', ...REPORTER, suite],
         { cwd: ROOT });
   } catch (e) {

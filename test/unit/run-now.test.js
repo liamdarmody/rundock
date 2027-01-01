@@ -59,7 +59,7 @@ function withRun(fn, opts = {}) {
   const realSpawn = claude.spawnClaude;
   const prevClaudeDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
   const children = [];
-  claude.spawnClaude = (args, spawnOpts) => {
+  claude.spawnClaude = require('../helpers/routine-child.js').answering((args, spawnOpts) => {
     const { EventEmitter } = require('node:events');
     const child = new EventEmitter();
     child.args = args;
@@ -68,7 +68,7 @@ function withRun(fn, opts = {}) {
     child.kill = () => {};
     children.push(child);
     return child;
-  };
+  });
   const realRecordEvent = signals.recordEvent;
   const events = [];
   signals.recordEvent = (name, fields) => events.push({ name, fields });
@@ -351,7 +351,7 @@ describe('the run message, driven through the real dispatch', () => {
     withDispatch(({ press, children }) => {
       press({ occurrence: 1 });
       assert.strictEqual(children.length, 1);
-      assert.ok(children[0].args.some(a => typeof a === 'string' && a.includes('second body')), 'the run carries the namesake the press pointed at');
+      assert.ok(children[0].read.some(l => l.type === 'user' && l.message.content.includes('second body')), 'the run carries the namesake the press pointed at');
     }, { routines: [approvedRoutine({ prompt: 'first body' }), approvedRoutine({ prompt: 'second body' })] });
   });
 });

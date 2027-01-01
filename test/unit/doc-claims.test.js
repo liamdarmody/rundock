@@ -23,6 +23,7 @@ const path = require('node:path');
 const promptLib = require('../../lib/agents/prompt.js');
 const { _internal: srv } = require('../../server.js');
 const { makeWorkspace, standardTeam, cleanup } = require('../helpers/workspace.js');
+const { answering } = require('../helpers/routine-child.js');
 const { statusesTheSchedulerRecords } = require('../helpers/scheduler-statuses.js');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -362,16 +363,16 @@ describe('SKILLS.md: only slugs are injected into the prompt', () => {
 // ---------------------------------------------------------------------------
 
 describe('ROUTINES.md: the child\'s output is discarded, and its stderr kept only until the run ends', () => {
-  // The claim: "The child's stdout is attached to the null device, and its
-  // stderr to a file beside the run's record", read once when the child ends
-  // and then removed.
+  // The claim: "The child's stdout is a pipe that Rundock reads for as long as
+  // the child runs", keeping none of it, and its stderr goes to a file beside
+  // the run's record, read once when the child ends and then removed.
   //
   // This one is load-bearing in a way the others are not: it is the claim that
   // says the hazard cannot happen. The page previously stated the opposite,
   // that the pipes were open but unread and that this was a deliberate choice,
   // and that sentence was true for as long as it took a routine to print
-  // 160 KB, after which the routine hung and never ran again. Put 'pipe' back
-  // in any slot and this sentence is false with nothing noticing: the
+  // 160 KB, after which the routine hung and never ran again. Leave a pipe
+  // unread in any slot and this sentence is false with nothing noticing: the
   // integration test would catch the hang, and nothing at all would catch the
   // prose drifting from the spawn.
   //
@@ -402,7 +403,7 @@ describe('ROUTINES.md: the child\'s output is discarded, and its stderr kept onl
     const spawns = [];
     let sched = null;
     let dir = null;
-    claude.spawnClaude = (args, options) => {
+    claude.spawnClaude = answering((args, options) => {
       const runs = path.join(dir, '.rundock', 'runs');
       // A child that reports nothing unless `drive` makes it. One that is never
       // ended leaves its run held, which is why the workspace is this test's own.
@@ -410,7 +411,7 @@ describe('ROUTINES.md: the child\'s output is discarded, and its stderr kept onl
       spawns.push({ args, options, beside: fs.existsSync(runs) ? fs.readdirSync(runs) : [] });
       drive(spawns.length, { args, options, child });
       return child;
-    };
+    }, { loads: false });
     try {
       delete require.cache[SCHEDULER_KEY];
       sched = require(SCHEDULER_KEY);
@@ -427,13 +428,14 @@ describe('ROUTINES.md: the child\'s output is discarded, and its stderr kept onl
     return { ...spawns[0], spawns, sched, dir };
   }
 
-  test('the spawn discards stdout and gives stderr a file, never a pipe, which is what the page promises', () => {
-    const { options, beside, sched } = whatTheSpawnIsAskedFor();
+  test('the spawn\'s stdout is read and discarded, and its stderr is a file, never a pipe, which is what the page promises', () => {
+    let held = null;
+    const { options, beside, sched } = whatTheSpawnIsAskedFor(undefined, (n, { child }) => { held = child; });
     const [stdin, stdout, stderr] = options.stdio;
-    assert.strictEqual(stdin, 'ignore');
-    assert.strictEqual(stdout, 'ignore', 'stdout is discarded: an unread pipe in ANY slot hangs the child');
+    assert.strictEqual(stdin, 'pipe', 'the prompt is handed over on stdin');
+    assert.strictEqual(stdout, 'pipe');
+    assert.strictEqual(held.stdoutRead, true, 'and read: an unread pipe in ANY slot hangs the child');
     assert.strictEqual(typeof stderr, 'number', 'stderr is a file descriptor, which no reader has to drain');
-    assert.ok(!options.stdio.includes('pipe'), 'and no slot is a pipe');
     const [run] = sched.runningRuns();
     assert.ok(beside.includes(`${run.id}.stderr`), 'the file is beside the run\'s record, named for the run');
     if (process.platform !== 'win32') {
@@ -445,7 +447,7 @@ describe('ROUTINES.md: the child\'s output is discarded, and its stderr kept onl
 
     // The page's half of the same claim. Read as the sentence a user meets,
     // not as a keyword, because "discarded" appears elsewhere on the page.
-    assert.match(routinesDoc, /The child's stdout is attached to the null device, and its stderr to a file beside the run's record/,
+    assert.match(routinesDoc, /The child's stdout is a pipe that Rundock reads for as long as the child runs, keeping none of it, and its stderr goes to a file beside the run's record/,
       'ROUTINES.md must state what the spawn does, and it is this sentence that says it');
     assert.match(routinesDoc, /\*\*Rundock discards stdout, and keeps stderr in a file only until the run ends\.\*\*/,
       'and say it in the paragraph a reader looking for routine output would land on');
@@ -525,10 +527,11 @@ describe('ROUTINES.md: the child\'s output is discarded, and its stderr kept onl
   // the spawn, the same stand-in the stdio claim above is read through.
   test('every routine is told nobody is watching, in its system prompt, as the page says', () => {
     const { UNATTENDED_RUN, FAILED_LINE } = require('../../scripts/refusal-notice.js');
-    const { args } = whatTheSpawnIsAskedFor();
+    let held = null;
+    const { args } = whatTheSpawnIsAskedFor(undefined, (n, { child }) => { held = child; });
     assert.strictEqual(args[args.indexOf('--append-system-prompt') + 1], UNATTENDED_RUN,
       'the line goes in the system prompt');
-    assert.strictEqual(args[args.length - 1], 'p', 'and the routine prompt is sent as it was written');
+    assert.deepStrictEqual(held.read.filter(l => l.type === 'user').map(l => l.message.content), ['p'], 'and the routine prompt is sent as it was written');
 
     const paragraph = routinesDoc.split('\n').find(l => l.startsWith('**Every routine run is told that nobody is watching.**'));
     assert.ok(paragraph, 'ROUTINES.md says every routine run is told');
@@ -1377,7 +1380,7 @@ describe('ROUTINES.md: running a routine now, and consent as change-consent', ()
     const realSpawn = claude.spawnClaude;
     const prevDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
     const children = [];
-    claude.spawnClaude = () => { const c = new (require('node:events').EventEmitter)(); c.kill = () => {}; children.push(c); return c; };
+    claude.spawnClaude = answering(() => { const c = new (require('node:events').EventEmitter)(); c.kill = () => {}; children.push(c); return c; });
     try {
       const sched = require(key);
       sched.wireSchedulerDeps({ now: () => new Date(2026, 7, 20, 6, 30), getWssClients: () => [] });
@@ -1502,7 +1505,7 @@ describe('ROUTINES.md: a schedule follows the clock of the computer Rundock runs
     const realSetInterval = global.setInterval;
     const prevDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
     const children = [];
-    claude.spawnClaude = () => { const c = new (require('node:events').EventEmitter)(); c.kill = () => {}; children.push(c); return c; };
+    claude.spawnClaude = answering(() => { const c = new (require('node:events').EventEmitter)(); c.kill = () => {}; children.push(c); return c; });
     let sched = null;
     try {
       sched = require(key);

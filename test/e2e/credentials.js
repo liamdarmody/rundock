@@ -19,8 +19,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const PORT = Number(process.env.E2E_PORT || 34517);
-const DIR = path.join(os.tmpdir(), `rundock-e2e-${PORT}`);
+// The port the suite's server got, which Playwright reads from the line the
+// launcher prints and puts in E2E_PORT. Null where no server has started yet:
+// the configuration and the specs are loaded there too, to be listed.
+const PORT = Number(process.env.E2E_PORT) || null;
+const DIR = path.join(os.tmpdir(), `rundock-e2e-${PORT || 'no-port'}`);
 const STORAGE_STATE = path.join(DIR, 'storage-state.json');
 const HOOK_TOKENS = path.join(DIR, 'hook-tokens.json');
 // The conversations whose hook tokens are issued up front, the ids the specs
@@ -32,12 +35,20 @@ const HOOK_TOKENS = path.join(DIR, 'hook-tokens.json');
 const HOOK_SCOPES = ['c1', 'c2', 'c3', 'card-moves'];
 
 const SESSION_FILE = path.join(DIR, 'session-token');
+// Every socket and request a spec opens itself asks for one of the two tokens
+// below, so one made with no port stops here and never goes out.
+function needsPort() {
+  if (!PORT) throw new Error("no port for the browser suite's server: E2E_PORT is not set, so the server has not said which port it got");
+}
+
 // The headers a spec's own socket or request sends as the test browser's page.
 function sessionHeaders() {
+  needsPort();
   return { 'X-Rundock-Session': fs.readFileSync(SESSION_FILE, 'utf-8').trim() };
 }
 
 function hookToken(conversationId = null) {
+  needsPort();
   const tokens = JSON.parse(fs.readFileSync(HOOK_TOKENS, 'utf-8'));
   const token = tokens[conversationId == null ? '' : conversationId];
   if (!token) throw new Error(`no hook token issued for ${conversationId}; add it to HOOK_SCOPES in test/e2e/credentials.js`);

@@ -5,7 +5,9 @@
 // app instance.
 const { defineConfig } = require('@playwright/test');
 
-const PORT = Number(process.env.E2E_PORT || 34517);
+// Null until the suite's server has said which port it got: this file is loaded
+// once before the server starts, and again by each worker after it.
+const { PORT, STORAGE_STATE } = require('./test/e2e/credentials.js');
 
 module.exports = defineConfig({
   testDir: 'test/e2e',
@@ -37,17 +39,21 @@ module.exports = defineConfig({
   // the strike docs/FLAKES.md counts and which a passing run otherwise hides.
   reporter: [...(process.env.CI ? [['list'], ['github']] : [['list']]), ['./test/e2e/flake-reporter.js']],
   use: {
-    baseURL: `http://localhost:${PORT}`,
+    baseURL: PORT ? `http://localhost:${PORT}` : undefined,
     // Every spec's browser starts signed in, as one that opened the printed
-    // link once would be. Written by test/e2e/serve.js before it listens.
-    storageState: require('./test/e2e/credentials.js').STORAGE_STATE,
+    // link once would be. Written by test/e2e/serve.js before it says its port.
+    storageState: STORAGE_STATE,
     browserName: 'chromium',
     trace: 'retain-on-failure',
   },
   webServer: {
     command: 'node test/e2e/serve.js',
-    port: PORT,
-    reuseExistingServer: false,
+    // The system gives the server a free port, and the server says which once
+    // the sign-in files for it are written. Playwright puts the number in
+    // E2E_PORT, where every worker finds it (test/e2e/credentials.js). Set
+    // E2E_PORT for a run by hand to ask for a port. The pattern ends past the
+    // number so that half of one is never read.
+    wait: { stdout: /E2E server ready on port (?<e2e_port>\d+)\s/ },
     stdout: 'pipe',
     stderr: 'pipe',
   },
