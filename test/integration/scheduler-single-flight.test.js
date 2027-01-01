@@ -137,10 +137,9 @@ function quieten(day, live) {
   }
 }
 
-// Every spawn carrying this prompt, in order. The routine spawn passes the
-// prompt as the last positional argument, and the stub logs its whole argv.
+// Every spawn that was given this prompt, in order.
 function spawns(prompt) {
-  return h.readInvocations().filter(i => (i.argv || []).includes(prompt));
+  return h.readInvocations().filter(i => h.askedFor(i) === prompt);
 }
 
 function killPid(pid) {

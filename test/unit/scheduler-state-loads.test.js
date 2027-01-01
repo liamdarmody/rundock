@@ -24,6 +24,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
+const { answering } = require('../helpers/routine-child.js');
 
 const SCHEDULER_KEY = require.resolve('../../lib/scheduler.js');
 const claude = require('../../lib/runtime/claude.js');
@@ -262,13 +263,13 @@ describe('the tick after a rebuild', () => {
     const realRecordEvent = signals.recordEvent;
     const prevClaudeDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
     const started = [];
-    claude.spawnClaude = (args) => {
+    claude.spawnClaude = answering((args) => {
       const child = new EventEmitter();
       child.pid = 4000 + started.length;
       child.kill = () => {};
       started.push(args);
       return child;
-    };
+    });
     signals.recordEvent = () => {};
     try {
       const sched = freshScheduler();

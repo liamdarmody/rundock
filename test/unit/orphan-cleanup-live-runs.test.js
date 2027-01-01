@@ -40,13 +40,13 @@ const spawned = [];
 // The stand-in registers itself in the pid file the way spawnClaude does: as
 // the command it was spawned as, so the guard's own matching would call it
 // ours whenever it can read a command line.
-claude.spawnClaude = () => {
+claude.spawnClaude = require('../helpers/routine-child.js').answering(() => {
   const kid = spawn(process.execPath, LONG_LIVED, { stdio: 'ignore', detached: true });
   const file = claude.registerChildPid(kid.pid, process.execPath);
   kid.on('close', () => claude.unregisterChildPid(kid.pid, file));
   spawned.push(kid);
   return kid;
-};
+});
 
 const srv = require('../../server.js');
 const { cleanOrphanedProcesses, setWorkspace, stopScheduler, executeRoutine, loadPidFile } = srv._internal;
