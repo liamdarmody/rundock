@@ -2182,8 +2182,7 @@ describe('handler seams (stub ctx, capture ws)', () => {
       const wsS = captureWs();
       table.save_skill(ctx, wsS, { type: 'save_skill', name: 'sneaky', content: 'x' });
       assert.deepStrictEqual(wsS.sent, [{ type: 'skill_error', message: 'Invalid path.' }]);
-      // The agents DIR is pre-created before the guard runs (pre-existing
-      // behaviour); the refusal must still write no agent file and no skill.
+      // The refusal must write no agent file and no skill.
       assert.ok(!fs.existsSync(path.join(dir, '.claude', 'agents', 'sneaky.md')), 'no agent file written');
       assert.ok(!fs.existsSync(path.join(dir, '.claude', 'skills', 'sneaky')), 'no skill dir created');
     } finally {
