@@ -75,3 +75,90 @@ test('finishing with an empty field leaves the Send button inactive', async ({ p
   await expect(page.locator('#send-btn')).not.toHaveClass(/\bcancel\b/);
   await expect(page.locator('#send-btn')).not.toHaveClass(/\bactive\b/);
 });
+
+// WHERE THE CURSOR IS WHEN A REPLY ENDS. It goes to the message field only when
+// the person isn't using something else.
+const endReply = (page) => page.evaluate(() => finishProcessing('c1'));
+
+// Leaves the focus nowhere on the page, as a click on plain text does.
+async function focusNothing(page) {
+  await page.evaluate(() => document.activeElement.blur());
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+}
+
+test('a reply that ends with the search box open and nothing focused leaves the message field alone', async ({ page }) => {
+  await boot(page);
+  await openProcessing(page);
+  await page.locator('#tb-search').click();
+  await expect(page.locator('#palette-overlay')).toBeVisible();
+  await focusNothing(page);
+  await endReply(page);
+  await expect(page.locator('#msg-input')).not.toBeFocused();
+  await page.keyboard.type('hello');
+  await expect(page.locator('#msg-input')).toHaveValue('');
+});
+
+test('a reply that ends leaves the focus in the find field', async ({ page }) => {
+  await boot(page);
+  await openProcessing(page);
+  await page.evaluate(() => openFindBar());
+  await expect(page.locator('#find-input')).toBeFocused();
+  await endReply(page);
+  await page.keyboard.type('board');
+  await expect(page.locator('#find-input')).toBeFocused();
+  await expect(page.locator('#find-input')).toHaveValue('board');
+  await expect(page.locator('#msg-input')).toHaveValue('');
+});
+
+test('a reply that ends leaves the focus on a button in the conversation', async ({ page }) => {
+  await boot(page);
+  await openProcessing(page);
+  // In one step, so the history arriving can't redraw the button in between.
+  const focused = await page.evaluate(() => {
+    const button = addAgentMsg('```js\nlet a = 1;\n```', activeConversation.agentId).querySelector('.copy-code-btn');
+    button.focus();
+    const before = document.activeElement === button;
+    finishProcessing('c1');
+    return { before, after: document.activeElement === button };
+  });
+  expect(focused).toEqual({ before: true, after: true });
+});
+
+test('a reply that ends while a button in the conversation list has the focus does not move it to the message field', async ({ page }) => {
+  await boot(page);
+  await openProcessing(page);
+  // In one step, so nothing else can redraw the list in between.
+  const focused = await page.evaluate(() => {
+    const pin = document.querySelector('.convo-pin[data-convo-id="c1"]');
+    pin.focus();
+    const before = document.activeElement === pin;
+    finishProcessing('c1');
+    return { before, field: document.activeElement.id === 'msg-input' };
+  });
+  expect(focused).toEqual({ before: true, field: false });
+});
+
+test('a reply that ends with the focus nowhere on the page puts it in the message field', async ({ page }) => {
+  await boot(page);
+  await openProcessing(page);
+  await focusNothing(page);
+  await endReply(page);
+  await expect(page.locator('#msg-input')).toBeFocused();
+});
+
+test('a reply that ends with the focus on Stop puts it in the message field', async ({ page }) => {
+  await boot(page);
+  await openProcessing(page);
+  await page.locator('#send-btn').focus();
+  await expect(page.locator('#send-btn')).toBeFocused();
+  await endReply(page);
+  await expect(page.locator('#msg-input')).toBeFocused();
+});
+
+test('a reply that ends with the focus in the message field leaves it there', async ({ page }) => {
+  await boot(page);
+  await openProcessing(page);
+  await page.locator('#msg-input').focus();
+  await endReply(page);
+  await expect(page.locator('#msg-input')).toBeFocused();
+});
