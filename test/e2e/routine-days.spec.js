@@ -12,7 +12,7 @@ const { test, expect } = require('@playwright/test');
 const WebSocket = require('ws');
 const credentials = require('./credentials.js');
 
-const PORT = Number(process.env.E2E_PORT || 34517);
+const { PORT } = credentials;
 const BY_GET_DAY = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const WEEK = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const DAY = BY_GET_DAY[(new Date().getDay() + 3) % 7];

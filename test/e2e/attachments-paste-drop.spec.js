@@ -28,7 +28,7 @@ const test = base.test.extend({
 });
 const { expect } = base;
 
-const PORT = Number(process.env.E2E_PORT || 34517);
+const { PORT } = credentials;
 const STUB_VERSION = '2.1.318-stub';
 
 // A one-pixel PNG, whole, so the browser's clipboard takes it as an image.
