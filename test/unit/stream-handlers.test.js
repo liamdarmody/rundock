@@ -438,6 +438,65 @@ describe('a warning on stderr is a notice, not an error', () => {
     running(text);
     assert.deepStrictEqual(inOrder(), [['error', text]]);
   });
+
+  // The pipe can cut a line anywhere, the sign's three bytes included.
+  for (const [name, line, text, at] of [
+    ['after the first byte of the warning sign', SIGN, SIGN, 1],
+    ['after the second byte of the warning sign', SIGN, SIGN, 2],
+    ['inside "Warning:"', WORDS, WORDS, 'Warn'.length],
+    ['just after "Warning:"', WORDS, WORDS, 'Warning:'.length],
+    ['later in a line that opens with the sign', SIGN, SIGN, 20],
+    ['later in a line that opens with "Warning:"', WORDS, WORDS, 20],
+    ['inside the color code before it', `${YELLOW}${WORDS}`, WORDS, 3],
+    ['after the spaces before it', `  ${WORDS}`, `  ${WORDS}`, 2],
+  ]) {
+    test(`a warning cut ${name} is one notice with the whole line, sent when the line ends`, () => {
+      const bytes = Buffer.from(`${line}\n`);
+      const p = running(bytes.subarray(0, at), bytes.subarray(at, -1));
+      assert.deepStrictEqual(captured, [], 'nothing is shown while the line is unfinished');
+      p.write(bytes.subarray(-1));
+      p.end();
+      assert.deepStrictEqual(inOrder(), [['notice', text]]);
+      assert.strictEqual(p.buf.value, `${line}\n`, 'what callers read holds the whole line, its characters unbroken');
+    });
+  }
+
+  for (const [name, line] of [['the warning sign', SIGN], ['"Warning:"', WORDS]]) {
+    test(`a warning that opens with ${name} and never ends is a notice when the stream ends`, () => {
+      const p = running(`helper failed\n${line.slice(0, 15)}`, line.slice(15));
+      assert.deepStrictEqual(inOrder(), [['error', 'helper failed\n']]);
+      p.end();
+      assert.deepStrictEqual(inOrder(), [['error', 'helper failed\n'], ['notice', line]]);
+    });
+  }
+
+  test('an error cut into pieces loses nothing, and its start is shown with the words that proved it is no warning', () => {
+    const p = running('Warn', 'ed twice: ', ' ', `${WORDS}`, '\n', '  ', '\x1b[3', '1mhelper failed', '\n');
+    p.end();
+    assert.deepStrictEqual(shown('notice'), []);
+    assert.strictEqual(shown('error').join(''), `Warned twice:  ${WORDS}\n  \x1b[31mhelper failed\n`);
+    assert.strictEqual(shown('error')[0], 'Warned twice: ');
+  });
+
+  test('a character of an error cut between writes is shown unbroken', () => {
+    const bytes = Buffer.from('the caf\u00e9 notes are gone\n');
+    running(bytes.subarray(0, 8), bytes.subarray(8));
+    assert.strictEqual(shown('error').join(''), 'the caf\u00e9 notes are gone\n');
+  });
+
+  test('a stream that ends inside the warning sign shows no error', () => {
+    running(Buffer.from(SIGN).subarray(0, 2)).end();
+    assert.deepStrictEqual(captured, []);
+  });
+
+  test('a warning held beside what could still be a refused resume goes out in order, each line as its own kind', () => {
+    const p = running(`${SIGN}\nhelper failed\n${WORDS}\nNo con`);
+    assert.deepStrictEqual(captured, []);
+    p.write('nection to the service\n');
+    assert.deepStrictEqual(inOrder(), [
+      ['notice', SIGN], ['error', 'helper failed\n'], ['notice', WORDS], ['error', 'No connection to the service\n'],
+    ]);
+  });
 });
 
 describe('safeSend buffering', () => {
