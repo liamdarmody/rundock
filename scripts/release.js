@@ -77,6 +77,7 @@ const path = require('path');
 const fs = require('fs');
 
 const { findGateRecord } = require('./release-gate.js');
+const { refuseIfSandboxed } = require('./lib/sandbox.js');
 
 const ROOT = path.join(__dirname, '..');
 const REPO = 'liamdarmody/rundock';
@@ -473,6 +474,18 @@ function ghApi(method, apiPath, body) {
   return out ? JSON.parse(out) : {};
 }
 
+// A sandbox that sets no marker shows only as gh failing to check GitHub's
+// certificate. Say so, then give gh's own words: its stderr, since the error's
+// message also holds the command, which may be the one that publishes.
+function explainCertificateFailure(err) {
+  const said = String(err.stderr || err.message).trim();
+  if (!said.includes('x509')) return err;
+  return new Error(
+    `GitHub's certificate could not be checked. The likely cause is a sandbox: publish has to run outside it. ` +
+    `Nothing was published. gh said:\n${said}`
+  );
+}
+
 // THE NOTES AND THE BUILD MUST DESCRIBE THE SAME WORK.
 //
 // Publishing binds a tag to a draft and flips a flag. Nothing in it asked
@@ -544,7 +557,10 @@ function requireNotesMatchBuild(version, { root = ROOT, git = gitIn(root), log =
 // the draft's tag_name falls back to `untagged-*`, and publishing in that
 // state binds the release to the junk tag permanently. Order is the fix:
 // PATCH tag_name, VERIFY it stuck, only then PATCH draft=false.
-function publishRelease(version, { api = ghApi, log = (msg) => console.log(`[release:publish] ${msg}`), checkNotes = requireNotesMatchBuild } = {}) {
+function publishRelease(version, { api: send = ghApi, log = (msg) => console.log(`[release:publish] ${msg}`), checkNotes = requireNotesMatchBuild } = {}) {
+  const api = (...args) => {
+    try { return send(...args); } catch (err) { throw explainCertificateFailure(err); }
+  };
   const tag = `v${version}`;
   // Before anything is bound or flipped: the draft has to have been built from
   // the work these notes describe. Nothing downstream can undo a publish.
@@ -912,6 +928,9 @@ if (require.main === module) {
         `  Never run this because it was the next line printed by an earlier step, and an agent must never supply --confirm on its own.`
       );
     }
+    // gh cannot check GitHub's certificate inside the sandbox. The refusal
+    // shows --confirm with a placeholder, so it never publishes when copied.
+    refuseIfSandboxed('The publish step', `npm run release -- publish ${version} --confirm <version>`);
     try {
       const result = publishRelease(version);
       console.log('');
