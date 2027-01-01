@@ -77,9 +77,9 @@ not expect a clean git diff to tell you whether a GIF actually changed.
 ## Configuration
 
 - `FFMPEG_PATH` overrides which ffmpeg binary is used.
-- `RUNDOCK_CAPTURE_PORT` overrides the dedicated capture port (default 34519,
-  deliberately distinct from the e2e port 34517). The `packages` variant's
-  server takes the port 20 above it.
+- `RUNDOCK_CAPTURE_PORT` overrides the dedicated capture port (default 34519;
+  the e2e suite takes a free port, so both can run at once). The `packages`
+  variant's server takes the port 20 above it.
 - `RUNDOCK_CAPTURE_THEMES` (comma-separated `light`, `dark`; default `dark`).
 - `RUNDOCK_CAPTURE_ONLY` (comma-separated shot or clip names or ids).
 - `RUNDOCK_BANNED_TOKENS` (comma-separated) and a gitignored

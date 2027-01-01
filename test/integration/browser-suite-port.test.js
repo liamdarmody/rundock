@@ -108,3 +108,34 @@ test('with no port yet, the configuration loads, and a spec that needs the port 
     assert.match(r.stderr, /no port for the browser suite's server/, call);
   }
 });
+
+// Every line that gives a port a number of its own: as a default, as an offset
+// from another port, as a value, or in an address. Port 0 is not one: it asks
+// the system for a free port.
+const PORT_NAME = /(?:\b|_)port\b|[a-z]Port\b|PORT\b/;
+const FIXED = [
+  /(?:\|\||\?\?)\s*['"`]?[1-9]\d*/,
+  /(?:\b|_)port\b[^;,{]*?[+-]\s*[1-9]\d*/i,
+  /port['"]?\s*[:=]\s*['"`]?[1-9]\d*/i,
+];
+const ADDRESS = /(?:localhost|127\.0\.0\.1):[1-9]\d*/;
+function fixedPorts(text) {
+  return text.split('\n').filter((line) => ADDRESS.test(line)
+    || (PORT_NAME.test(line) && FIXED.some((shape) => shape.test(line))));
+}
+
+test('no fixed port is left in the browser suite or in the harnesses that run it', () => {
+  const planted = [
+    'const PORT = Number(process.env.E2E_PORT || 34517);',
+    'const OTHER = credentials.PORT + 2;',
+    "  { cwd: ROOT, env: { ...process.env, E2E_PORT: '34637' } })",
+  ];
+  for (const line of planted) assert.deepStrictEqual(fixedPorts(`const a = 1;\n${line}\n`), [line]);
+
+  const suite = fs.readdirSync(path.join(ROOT, 'test', 'e2e')).filter((f) => f.endsWith('.js')).map((f) => `test/e2e/${f}`);
+  for (const f of ['serve.js', 'credentials.js', 'claude-version-floor.spec.js']) assert.ok(suite.includes(`test/e2e/${f}`), f);
+  const files = ['playwright.config.js', ...suite,
+    'test/tools/mutate-extension-host-guards.js', 'test/tools/mutate-rundock-ui-guards.js'];
+  const found = files.flatMap((f) => fixedPorts(fs.readFileSync(path.join(ROOT, f), 'utf-8')).map((line) => `${f}: ${line.trim()}`));
+  assert.deepStrictEqual(found, []);
+});
