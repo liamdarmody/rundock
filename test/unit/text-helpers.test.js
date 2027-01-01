@@ -14,6 +14,11 @@ describe('stripRundockMarkers', () => {
     assert.strictEqual(srv.stripRundockMarkers(input), 'Done here.  and  end');
   });
 
+  test('strips a connector issue, its name\'s spaces and dots included', () => {
+    const input = 'Before.<!-- RUNDOCK:CONNECTOR_ISSUE name=claude.ai Fernmail --> After.';
+    assert.strictEqual(srv.stripRundockMarkers(input), 'Before. After.');
+  });
+
   test('DELEGATE marker strips everything after it (including trailing text)', () => {
     const input = 'Handing off.\n<!-- RUNDOCK:DELEGATE agent=content-lead -->\nbrief text here\nmore';
     assert.strictEqual(srv.stripRundockMarkers(input), 'Handing off.\n');

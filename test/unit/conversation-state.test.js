@@ -768,6 +768,20 @@ test('result resets the streaming fields and the silent flag', () => {
 
 const SWITCH_CTX = { isActive: true, convoAgentId: 'cos', toAgentExists: true, toAgentType: 'specialist', fromAgentExists: true };
 
+test('a connector issue is never in the streamed text once its opening has arrived, and the words after it are', () => {
+  const marker = '<!-- RUNDOCK:CONNECTOR_ISSUE name=claude.ai Fernmail -->';
+  const raw = `I couldn't look.${marker} Ask me again.${marker}<!-- RUNDOCK:SAVE_SKILL name=x -->\nbody\n<!-- /RUNDOCK:SAVE_SKILL --> Done.`;
+  let state = createState();
+  let shown = '';
+  for (let i = 0; i < raw.length; i++) {
+    const r = reduce(state, { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: raw[i] } } }, { isActive: true });
+    state = r.state;
+    shown = r.effects.find((ef) => ef.type === 'render-stream-text').text;
+    assert.doesNotMatch(shown, /RUNDOCK:|Fernmail/, `after ${i + 1} characters`);
+  }
+  assert.strictEqual(shown, "I couldn't look. Ask me again. Done.");
+});
+
 test('agent_switch promotes in-progress streamed text with markers stripped', () => {
   const s = { ...createState(), streamingRawText: 'Handing off now.\n<!-- RUNDOCK:DELEGATE agent=dev -->\nbrief\n<!-- /RUNDOCK:DELEGATE -->', hasStreamingBubble: true };
   const r = reduce(s, seq.agentSwitch('cos', 'dev', 'p2'), SWITCH_CTX);

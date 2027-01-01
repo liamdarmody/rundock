@@ -7,7 +7,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { scanMarkers, stripMarkers, stripDelegateTail } =
+const { scanMarkers, scanConnectorIssues, stripMarkers, stripDelegateTail } =
   require('../../public/markers.js');
 
 // ── scanMarkers: saves ──────────────────────────────────────────────────────
@@ -308,4 +308,32 @@ test('a DELETE marker outside any SAVE block still fires', () => {
   const text = 'Removing the old skill.\n<!-- RUNDOCK:DELETE_SKILL name=old-skill -->';
   const { actions } = scanMarkers(text);
   assert.ok(actions.some(a => a.kind === 'delete_skill' && a.name === 'old-skill'), 'a real delete still fires');
+});
+
+// ── a connector an agent couldn't use ───────────────────────────────────────
+
+const issue = (name) => `<!-- RUNDOCK:CONNECTOR_ISSUE name=${name} -->`;
+
+test('a connector issue is read by its name, spaces and dots included, one for each marker', () => {
+  const text = `I couldn't look.\n${issue('claude.ai Fernmail')} ${issue('notes-2')}\n${issue('claude_ai_Fernmail')}`;
+  assert.deepStrictEqual(scanConnectorIssues(text), ['claude.ai Fernmail', 'notes-2', 'claude_ai_Fernmail']);
+  assert.deepStrictEqual(scanConnectorIssues(undefined), []);
+});
+
+test('a connector issue with no end, no name or an overlong one names nothing, and never runs into the next', () => {
+  const open = '<!-- RUNDOCK:CONNECTOR_ISSUE name=notes';
+  assert.deepStrictEqual(scanConnectorIssues(`${open} ${issue('Fernmail')}`), ['Fernmail']);
+  assert.deepStrictEqual(scanConnectorIssues(`${open}\n -->${issue('')}${issue('x'.repeat(201))}${issue('x'.repeat(200))}`), ['x'.repeat(200)]);
+});
+
+test('a connector issue quoted inside a saved agent or skill is documentation', () => {
+  for (const kind of ['SAVE_AGENT', 'SAVE_SKILL']) {
+    assert.deepStrictEqual(scanConnectorIssues(`<!-- RUNDOCK:${kind} name=x -->\n${issue('notes')}\n<!-- /RUNDOCK:${kind} -->\n${issue('Fernmail')}`), ['Fernmail'], kind);
+  }
+});
+
+test('stripMarkers removes each connector issue, whatever its name, and keeps the words around it', () => {
+  for (const name of ['claude.ai Fernmail', 'a > b', '', 'x'.repeat(500)]) {
+    assert.strictEqual(stripMarkers(`Before.${issue(name)} Between.${issue('notes')} After.`), 'Before. Between. After.', name.slice(0, 20));
+  }
 });

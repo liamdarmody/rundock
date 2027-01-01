@@ -48,6 +48,31 @@
     return (closes ? body.slice(0, lastLine) : body).trim();
   }
 
+  // The text with every SAVE block taken out, body and all.
+  /** @param {string} t */
+  function withoutSaveBlocks(t) {
+    return t
+      .replace(/<!-- RUNDOCK:(?:SAVE|CREATE)_AGENT name=[\w-]+ -->[\s\S]*?<!-- \/RUNDOCK:(?:SAVE|CREATE)_AGENT -->/g, '')
+      .replace(/<!-- RUNDOCK:SAVE_SKILL name=[\w-]+ -->[\s\S]*?<!-- \/RUNDOCK:SAVE_SKILL -->/g, '')
+      .replace(/<!-- RUNDOCK:SAVE_CONNECTOR name=[\w.-]+ -->[\s\S]*?<!-- \/RUNDOCK:SAVE_CONNECTOR -->/g, '');
+  }
+
+  // The connectors a reply says its agent couldn't use, as it names them. The
+  // name is the agent's, so it only picks one the runtime lists
+  // (lib/agents/connector-cards.js). It can hold spaces and dots, is bounded,
+  // and never runs into another comment. One quoted in a SAVE block is text.
+  /** @param {string} text @returns {string[]} */
+  function scanConnectorIssues(text) {
+    const t = typeof text === 'string' ? withoutSaveBlocks(text) : '';
+    return [...t.matchAll(/<!-- RUNDOCK:CONNECTOR_ISSUE name=((?:(?!<!--|-->)[^\r\n]){1,200}?) -->/g)].map((m) => m[1]);
+  }
+
+  // Remove them all, including one the scan above would not read.
+  /** @param {string} t */
+  function stripConnectorIssues(t) {
+    return t.replace(/<!--\s*RUNDOCK:CONNECTOR_ISSUE\b(?:(?!<!--)[\s\S])*?-->/g, '');
+  }
+
   // Scan response text for RUNDOCK markers. Returns:
   //   {
   //     actions: [{ kind: 'save_agent'|'save_skill'|'delete_skill'|'delete_agent',
@@ -90,10 +115,7 @@
     // DELETE markers (name only). Scanned over the text with SAVE block spans
     // masked out, so a DELETE marker quoted inside a save body (documentation,
     // an echoed template) is not executed as a live delete.
-    const deleteScanText = t
-      .replace(/<!-- RUNDOCK:(?:SAVE|CREATE)_AGENT name=[\w-]+ -->[\s\S]*?<!-- \/RUNDOCK:(?:SAVE|CREATE)_AGENT -->/g, '')
-      .replace(/<!-- RUNDOCK:SAVE_SKILL name=[\w-]+ -->[\s\S]*?<!-- \/RUNDOCK:SAVE_SKILL -->/g, '')
-      .replace(/<!-- RUNDOCK:SAVE_CONNECTOR name=[\w.-]+ -->[\s\S]*?<!-- \/RUNDOCK:SAVE_CONNECTOR -->/g, '');
+    const deleteScanText = withoutSaveBlocks(t);
     const deleteSkillPattern = /<!-- RUNDOCK:DELETE_SKILL name=([\w-]+) -->/g;
     while ((match = deleteSkillPattern.exec(deleteScanText)) !== null) {
       actions.push({ kind: 'delete_skill', name: match[1] });
@@ -120,7 +142,7 @@
   }
 
   // Remove marker syntax from display text: RETURN markers, whole
-  // SAVE_AGENT/SAVE_SKILL blocks, and DELETE lines.
+  // SAVE_AGENT/SAVE_SKILL blocks, DELETE lines and connector issues.
   /** @param {string} t */
   function stripMarkers(t) {
     // EVERY HANDOFF MARKER, not the one that came first. A marker left in the
@@ -129,7 +151,7 @@
     // preview line a person reads in the conversation list. COMPLETE was
     // already missing here before CONTINUE was added, which is how a list of
     // literals drifts from the list the resolver actually recognises.
-    return t
+    return stripConnectorIssues(t)
       .replace(/<!-- RUNDOCK:RETURN -->/g, '')
       .replace(/<!-- RUNDOCK:COMPLETE -->/g, '')
       .replace(/<!-- RUNDOCK:CONTINUE -->/g, '')
@@ -145,5 +167,5 @@
     return t.replace(/<!-- RUNDOCK:DELEGATE agent=[\w-]+ -->\n?[\s\S]*/g, '');
   }
 
-  return { scanMarkers, stripMarkers, stripDelegateTail };
+  return { scanMarkers, scanConnectorIssues, stripConnectorIssues, stripMarkers, stripDelegateTail };
 }));
