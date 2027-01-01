@@ -685,6 +685,7 @@ const {
 } = claudeRuntime;
 const codexGlue = require('./lib/runtime/codex-glue.js');
 const { watchClaudeTurns } = require('./lib/runtime/claude-turn-guard.js');
+const { isWaiting } = require('./lib/runtime/connector-wait.js');
 const {
   startingFresh, noteUnstartedWrite, takeUnstartedWrites, withFreshCatchUp, storeHeldCatchUp, takeStoredCatchUp,
 } = require('./lib/runtime/missing-session.js');
@@ -702,6 +703,11 @@ claudeRuntime.wireClaudeRuntimeDeps({
       onChange: (change) => codexGlue.surfaceAnswerFileChange({ agentId, processId: null }, convoId, change, 'claude'),
     });
     teamNotes.noteOnNextMessage(proc, convoId);
+  },
+  onConnectorsWaiting: (proc, { convoId, waiting }) => {
+    const entry = chatProcesses.get(convoId);
+    if (!entry || entry.process !== proc) return;
+    safeSend(JSON.stringify({ type: 'system', subtype: 'connectors_waiting', waiting, _conversationId: convoId, _processId: entry.processId, _agent: entry.agentId }));
   },
 });
 const {
@@ -1580,7 +1586,7 @@ wss.on('connection', (ws) => {
   // Always send this message, even when empty, so the client can reconcile stale state.
   const active = [];
   for (const [convoId, entry] of chatProcesses) {
-    active.push(helpers.activeRow(convoId, { conversationId: convoId, processId: entry.processId, agentId: entry.agentId, idle: !!entry.idle, responseText: entry.responseText || '', delegation: entry.delegation ? { originalAgentId: entry.delegation.originalAgentId } : null }, entry));
+    active.push(helpers.activeRow(convoId, { conversationId: convoId, processId: entry.processId, agentId: entry.agentId, idle: !!entry.idle, responseText: entry.responseText || '', ...(isWaiting(entry.process) ? { gettingReady: true } : {}), delegation: entry.delegation ? { originalAgentId: entry.delegation.originalAgentId } : null }, entry));
   }
   ws.send(JSON.stringify({ type: 'active_processes', processes: active }));
   ws.send(JSON.stringify({ type: 'server_info', version: PKG_VERSION, platform: process.platform }));
@@ -2074,6 +2080,9 @@ wss.on('connection', (ws) => {
             try {
               const parsed = JSON.parse(m);
               if (parsed.type === 'stream_event' || parsed.type === 'assistant') continue;
+              // Whether a message waits for connectors is in active_processes,
+              // and a change since was sent live: an older one is out of date.
+              if (parsed.subtype === 'connectors_waiting') continue;
               // A request buffered while no window was open, that has since
               // timed out or been answered, is not delivered: its card would
               // arrive after the news that it was over, and accept a click.
