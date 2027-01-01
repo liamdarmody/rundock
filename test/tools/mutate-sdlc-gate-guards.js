@@ -403,8 +403,8 @@ const MUTATIONS = [
   // The tag's next steps never hold a working publish command: --confirm is
   // a placeholder there, so publishing cannot start by copying the output.
   [RELEASE_TAG, "the tag's next step names --confirm with a placeholder, never the version",
-    "npm run release -- publish ${version} --confirm <version>`);",
-    "npm run release -- publish ${version} --confirm ${version}`);"],
+    "is ready for everyone: npm run release -- publish ${version} --confirm <version>`);",
+    "is ready for everyone: npm run release -- publish ${version} --confirm ${version}`);"],
   [RELEASE_TAG, "publish's own refusal names --confirm with a placeholder, never the version",
     "    npm run release -- publish ${version} --confirm <version>\\n`",
     "    npm run release -- publish ${version} --confirm ${version}\\n`"],
