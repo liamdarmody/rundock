@@ -217,6 +217,9 @@ describe('lib/http-router: the routes that need no key', () => {
     // Opening a console on this machine, and spending a turn to check it.
     assert.strictEqual(open('/api/claude/reconnect', 'POST'), false);
     assert.strictEqual(open('/api/claude/connection', 'POST'), false);
+    // Signing in to a connector, and checking it.
+    assert.strictEqual(open('/api/connector/sign-in', 'POST'), false);
+    assert.strictEqual(open('/api/connector/check', 'POST'), false);
     assert.strictEqual(open('/', 'POST'), false);
   });
 });

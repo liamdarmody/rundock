@@ -2,7 +2,8 @@
 // A conversation's first message waits briefly for the agent's connectors,
 // through the real server and the stub runtime: what each process reads and
 // when, what a window is told, which of them a reply that says it couldn't use
-// one has a card for, and that a connector's settings reach nobody.
+// one has a card for, which one the card may start a sign-in for, and that a
+// connector's settings reach nobody.
 const { test, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -11,8 +12,10 @@ const h = require('../helpers/harness.js');
 const { MARKERS } = require('../fixtures/stream-json.js');
 const helpers = require('../../lib/delegation/helpers.js');
 const wait = require('../../lib/runtime/connector-wait.js');
+const reconnect = require('../../lib/runtime/connector-reconnect.js');
 
 const shipped = { ...wait };
+const shippedReconnect = { ...reconnect };
 // Planted in each connector's settings, as a secret there would be.
 const PLANTED = 'planted-connector-setting';
 const connector = (status, name = 'notes') => ({ name, status, config: { url: 'https://example.com', headers: { Authorization: PLANTED } } });
@@ -35,7 +38,7 @@ after(async () => {
   await h.shutdown();
 });
 beforeEach(() => { Object.assign(wait, { ASK_AGAIN_MS: 20, LOADING_LIMIT_MS: 60000, ANSWER_LIMIT_MS: 60000, STATUS_LIMIT_MS: 60000 }); });
-afterEach(() => { Object.assign(wait, shipped); });
+afterEach(() => { Object.assign(wait, shipped); Object.assign(reconnect, shippedReconnect); });
 
 // Written whole, since a stub reads it again for each line it is sent.
 function scenario(rules, mcpStatus, extra = {}) {
@@ -249,6 +252,17 @@ test('the conversation list\'s preview never shows the marker', async () => {
   assert.strictEqual(msg.conversations.find((c) => c.id === convo).lastMessagePreview, "I couldn't look.");
 });
 
+// Nothing planted has reached what the windows were sent, a log or a stored file.
+function plantedNowhere(...sent) {
+  const seen = JSON.stringify(sent);
+  assert.ok(!seen.includes(PLANTED) && !/control_response|mcpServers/.test(seen), 'no window');
+  assert.ok(logged.length > 0 && !logged.join('\n').includes(PLANTED), 'no log');
+  const files = [h.workspaceDir, process.env.HOME].flatMap((dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && !e.name.startsWith('stub-')).map((e) => path.join(e.parentPath, e.name)));
+  assert.ok(files.length > 0);
+  assert.deepStrictEqual(files.filter((f) => fs.readFileSync(f, 'utf8').includes(PLANTED)), [], 'no stored file');
+}
+
 // The stub's `crashTail` is written as its process ends, with no line break.
 const ANSWER = JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'x', response: { mcpServers: LOADING.servers } } });
 for (const on of [true, false]) {
@@ -267,12 +281,109 @@ for (const on of [true, false]) {
         await client.waitForEvent('system', 'done', ending, { since: say(ending, 'end with it') });
       }
     } finally { helpers.HELPERS_ENABLED = was; }
-    const seen = JSON.stringify([client.messages, watching.messages]);
-    assert.ok(!seen.includes(PLANTED) && !/control_response|mcpServers/.test(seen), 'no window');
-    assert.ok(logged.length > 0 && !logged.join('\n').includes(PLANTED), 'no log');
-    const files = [h.workspaceDir, process.env.HOME].flatMap((dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true })
-      .filter((e) => e.isFile() && !e.name.startsWith('stub-')).map((e) => path.join(e.parentPath, e.name)));
-    assert.ok(files.length > 0);
-    assert.deepStrictEqual(files.filter((f) => fs.readFileSync(f, 'utf8').includes(PLANTED)), [], 'no stored file');
+    plantedNowhere(client.messages, watching.messages);
   });
 }
+
+// ── signing in to a connector from its card ─────────────────────────────────
+
+async function post(route, body, headers = h.authHeaders()) {
+  const res = await fetch(`http://127.0.0.1:${h.port}${route}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  return res.ok ? res.json() : res.status;
+}
+const signIn = (conversation, name, headers) => post('/api/connector/sign-in', { conversation, name }, headers);
+const logins = () => h.readInvocations().filter((i) => i.argv[0] === 'mcp');
+const OK = { ok: true };
+const REFUSED = { ok: false };
+// A conversation whose agent said it couldn't use each connector listed.
+async function listedIn(convo, statuses, extra = {}) {
+  const list = { servers: Object.entries(statuses).map(([name, status]) => connector(status, name)) };
+  scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: `I couldn't look.\n${issues(...Object.keys(statuses), 'Larkbook')}` }] }], [list], extra);
+  const had = cards(convo).length;
+  await result(convo, say(convo, 'hello there'));
+  const due = Object.values(statuses).filter((status) => status !== 'connected').length;
+  await until(() => cards(convo).length === had + due, 'its cards came');
+}
+
+test('a sign-in starts only from a window, for a connector last given as signed out in that conversation', async () => {
+  const convo = 'signin-which';
+  const before = logins().length;
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth', notes: 'failed', '--help': 'needs-auth' });
+  for (const [what, ...args] of [
+    ['a name only the marker gave', convo, 'Larkbook'],
+    ['a listed one that was never signed out', convo, 'notes'],
+    ['a name that starts with a dash', convo, '--help'],
+    ['the name without its prefix', convo, 'Fernmail'],
+    ['another conversation', 'signin-other', FERNMAIL],
+    ['no name', convo, undefined],
+    ['a list for a name', convo, [FERNMAIL]],
+  ]) assert.deepStrictEqual(await signIn(...args), REFUSED, what);
+  assert.strictEqual(await signIn(convo, FERNMAIL, h.hookHeaders(convo)), 401, "the permission hook's token");
+  assert.strictEqual(await signIn(convo, FERNMAIL, {}), 401, 'no key');
+  assert.strictEqual(logins().length, before, 'and none of them, nor the marker, started a process');
+
+  assert.deepStrictEqual(await signIn(convo, FERNMAIL), OK);
+  assert.strictEqual(logins().length, before + 1);
+  await listedIn(convo, { [FERNMAIL]: 'connected', notes: 'failed' });
+  assert.deepStrictEqual(await signIn(convo, FERNMAIL), REFUSED, 'one given as connected since');
+  assert.strictEqual(logins().length, before + 1);
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  assert.deepStrictEqual(await signIn(convo, FERNMAIL), OK, 'and signed out again');
+});
+
+test('the command is the fixed words and the name as one argument, in the workspace, with no shell', async () => {
+  const name = 'Wren $(touch planted-a); touch planted-b & "`touch planted-c`';
+  await listedIn('signin-words', { [name]: 'needs-auth' });
+  assert.deepStrictEqual(await signIn('signin-words', name), OK);
+  const started = logins().at(-1);
+  assert.deepStrictEqual([started.argv, fs.realpathSync(started.cwd)], [['mcp', 'login', name], fs.realpathSync(h.workspaceDir)]);
+  assert.deepStrictEqual([started.env.RUNDOCK, started.env.RUNDOCK_CONVO_ID, started.env.RUNDOCK_HOOK_TOKEN], [null, null, null]);
+  assert.deepStrictEqual(fs.readdirSync(h.workspaceDir).filter((f) => f.startsWith('planted')), []);
+});
+
+test('while a sign-in runs no second one for that connector starts there, and it goes with its workspace', async () => {
+  reconnect.SIGN_IN_ANSWER_MS = 100;
+  const open = path.join(h.workspaceDir, 'stub-login-over');
+  const before = logins().length;
+  await listedIn('signin-twice', { [FERNMAIL]: 'needs-auth', notes: 'needs-auth' }, { login: { untilFile: open } });
+  assert.deepStrictEqual(await Promise.all([signIn('signin-twice', FERNMAIL), signIn('signin-twice', FERNMAIL)]), [OK, OK], 'both hear that it is open');
+  assert.deepStrictEqual(await signIn('signin-twice', FERNMAIL), OK);
+  assert.deepStrictEqual(await signIn('signin-twice', 'notes'), OK);
+  await until(() => logins().length >= before + 2, 'they started');
+  assert.deepStrictEqual(logins().slice(before).map((i) => i.argv[2]).sort(), [FERNMAIL, 'notes'], 'another connector has its own');
+  const [first, second] = logins().slice(before).map((i) => i.pid);
+  fs.writeFileSync(open, '');
+  for (const pid of [first, second]) assert.ok(await h.waitForPidExit(pid), 'it ended');
+  fs.rmSync(open);
+  await h.delay(50);
+  assert.deepStrictEqual(await signIn('signin-twice', FERNMAIL), OK);
+  await until(() => logins().length === before + 3, 'and once it is over one starts again');
+  assert.ok(h.pidAlive(logins().at(-1).pid));
+  h.internal.killAllChildren();
+  assert.ok(await h.waitForPidExit(logins().at(-1).pid), 'a switch of workspace, or a stop, ends it');
+  reconnect.SIGN_IN_LIMIT_MS = 300;
+  assert.deepStrictEqual(await signIn('signin-twice', 'notes'), OK);
+  await until(() => logins().length === before + 4, 'one more starts');
+  assert.ok(await h.waitForPidExit(logins().at(-1).pid), 'and one nobody finishes ends by itself');
+});
+
+test('a sign-in that fails, or cannot be started, is answered so, and nothing the command prints goes anywhere', async () => {
+  const convo = 'signin-fails';
+  const prints = `${PLANTED} https://example.com/sign-in\n`;
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' }, { login: { exit: 3, prints } });
+  const answers = [await signIn(convo, FERNMAIL)];
+  assert.deepStrictEqual(answers, [REFUSED]);
+  for (const how of ['absent', 'throws']) {
+    reconnect.spawn = (program, args, options) => {
+      if (how === 'throws') throw new Error('not started');
+      return shippedReconnect.spawn(path.join(h.workspaceDir, 'no-such-program'), args, options);
+    };
+    answers.push(await signIn(convo, FERNMAIL));
+    assert.deepStrictEqual(answers.at(-1), REFUSED, how);
+  }
+  reconnect.spawn = shippedReconnect.spawn;
+  scenario(ANSWERS, [LOADED], { login: { prints } });
+  answers.push(await signIn(convo, FERNMAIL));
+  assert.deepStrictEqual(answers.at(-1), OK);
+  plantedNowhere(client.messages, answers);
+});

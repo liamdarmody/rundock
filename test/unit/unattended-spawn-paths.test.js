@@ -97,6 +97,9 @@ const OTHER_CLAUDE_LAUNCHES = [
   { at: 'lib/runtime/claude-console.js | checkConnection | spawn(launch.program)',
     why: 'the reconnect card\'s check: a one-word turn from the home folder, with no --settings, so none of the workspace\'s hooks are configured for it, and the app\'s own environment, with only ELECTRON_RUN_AS_NODE added to a start through Node inside the Electron app',
     testedBy: [ENVIRONMENTS, 'the connection check runs from the home folder with no settings and no environment of Rundock\'s'] },
+  { at: 'lib/runtime/connector-reconnect.js | start | spawn(launch.program)',
+    why: 'signs in to a connector (`mcp login`): no agent, no turn and no tool, with the app\'s own environment, with only ELECTRON_RUN_AS_NODE added to a start through Node inside the Electron app',
+    testedBy: ['test/integration/connector-wait.test.js', 'the command is the fixed words and the name as one argument, in the workspace, with no shell'] },
   { at: 'lib/runtime/claude-console.js | openClaudeConsole | spawn(c.command)',
     why: 'opens a terminal window for the person to sign in themselves: no agent of Rundock\'s, no --settings, and no environment of Rundock\'s',
     testedBy: [ENVIRONMENTS, 'the sign-in console is opened with no environment of Rundock\'s'] },
@@ -138,7 +141,7 @@ const NOT_CLAUDE = [
 const LOADS_CHILD_PROCESS = [
   'codex-appserver.js', 'codex.js', 'electron/main.js', 'electron/setup-check.js', 'electron/shell-config-dir.js', 'lib/delegation/engine.js', 'lib/packages/extension-source.js',
   'lib/protocol/handlers/files.js', 'lib/protocol/handlers/workspace.js', 'lib/runtime/claude-console.js', 'lib/runtime/claude.js',
-  'scripts/code-mode-git.js', 'server.js',
+  'lib/runtime/connector-reconnect.js', 'scripts/code-mode-git.js', 'server.js',
 ];
 
 // ── Reading the source ──
