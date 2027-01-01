@@ -854,6 +854,38 @@ describe('a message the person sent more than once', () => {
     ] });
     assert.deepStrictEqual(res.messages.map((m) => m.content), ['yes', 'Saved.', 'yes', one, two]);
   });
+
+  test('an exact copy in a second session file shows once with no transcript', async () => {
+    const first = [userLine('yes', at(0)), assistantLine('Saved.', at(5))];
+    const res = await open('sh-copy', { notes: first, resumed: [...first, userLine('yes', at(10))] });
+    assert.deepStrictEqual(shown(res), [['yes', at(0)], ['Saved.', at(5)], ['yes', at(10)]]);
+  });
+
+  test('an exact copy is never matched to the second of two sent close together', async () => {
+    const first = userLine('yes', at(0.1));
+    const res = await open('sh-copy-transcript', { notes: [first], resumed: [first, userLine('yes', at(0.6)), assistantLine('Done.', at(5))] },
+      [sent('yes', 0), sent('yes', 0.5), answered('Done.', 5)]);
+    assert.deepStrictEqual(shown(res), [['yes', at(0.1)], ['yes', at(0.6)], ['Done.', at(5)]]);
+  });
+
+  test('pages asked for one after another hold every message once, and the counts are of what shows', async () => {
+    const old = [userLine('continue', at(-100)), assistantLine('Part one.', at(-95)), userLine('continue', at(-90))];
+    const files = { notes: old, resumed: [...old, userLine('continue', at(0.1)), userLine('continue', at(10.1)), userLine('yes', at(20.1))] };
+    const transcript = [sent('continue', 0), answered('Part two.', 5), sent('continue', 10), sent('yes', 20), sent('yes')];
+    const all = [
+      ['continue', at(-100)], ['Part one.', at(-95)], ['continue', at(-90)],
+      ['continue', at(0.1)], ['Part two.', at(5)], ['continue', at(10.1)], ['yes', at(20.1)],
+    ];
+    let pages = [];
+    for (let more = true; more;) {
+      const res = await open('sh-pages', files, transcript, { limit: 2, offset: pages.length });
+      assert.strictEqual(res.totalCount, all.length);
+      pages = [...shown(res), ...pages];
+      assert.strictEqual(res.hasMore, pages.length < all.length);
+      more = res.hasMore && res.messages.length > 0;
+    }
+    assert.deepStrictEqual(pages, all);
+  });
 });
 
 describe('get_session_history: single-session fallback', () => {
