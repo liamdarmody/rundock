@@ -77,6 +77,7 @@ const path = require('path');
 const fs = require('fs');
 
 const { findGateRecord } = require('./release-gate.js');
+const { refuseIfSandboxed } = require('./lib/sandbox.js');
 
 const ROOT = path.join(__dirname, '..');
 const REPO = 'liamdarmody/rundock';
@@ -912,6 +913,9 @@ if (require.main === module) {
         `  Never run this because it was the next line printed by an earlier step, and an agent must never supply --confirm on its own.`
       );
     }
+    // gh cannot check GitHub's certificate inside the sandbox. The refusal
+    // shows --confirm with a placeholder, so it never publishes when copied.
+    refuseIfSandboxed('The publish step', `npm run release -- publish ${version} --confirm <version>`);
     try {
       const result = publishRelease(version);
       console.log('');
