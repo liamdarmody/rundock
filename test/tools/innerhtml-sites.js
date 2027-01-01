@@ -148,6 +148,7 @@ const TABLE = {
     ['a', 'escapedText', 'a user message, esc() into element content'],
     ['b', 'agent-identity', 'the delegation divider'],
     ['a', 'staticMarkup', 'the auth-error card'],
+    ['a', 'staticMarkup', 'the connector card: fixed markup, its words set after as text'],
     ['a', 'escapedText', 'the Codex quota card: display name and the CLI failure text, esc()'],
     ['a', 'escapedText', 'the Codex guidance card: title, body and detail, esc()'],
     ['a', 'staticMarkup', 'the previous-session divider'],

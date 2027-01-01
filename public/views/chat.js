@@ -484,6 +484,50 @@ function agentDisplayName(agentId) {
   return (a && a.displayName) || agentId || 'This agent';
 }
 
+// THE CARD THAT NAMES A CONNECTOR AN AGENT COULDN'T USE. The server sends the
+// name and which card it is, both from Claude Code's own answer
+// (lib/agents/connector-cards.js). Every word is set as text. Drawn here alone,
+// and drawn again in place when a newer answer changes what it says.
+function drawConnectorCard(el, m) {
+  const named = m.connector.replace(/^claude\.ai /i, '');
+  const agent = agentDisplayName(m.agentId);
+  const [title, body] = m.lapsed
+    ? [`${named} needs reconnecting`, `Its sign-in has lapsed, so ${agent} can't use it. Your conversation is safe.`]
+    : [`${agent} couldn't reach ${named}`, `Rundock can't tell why. It may be a short fault at ${named}, so try again in a few minutes. If it keeps happening, check it in Connectors.`];
+  el.className = m.lapsed ? 'auth-error-card' : 'connector-unsure';
+  el.dataset.connector = m.connector;
+  el.innerHTML = authTitle('') + authBody('') + authActions(authButton('Open Connectors', 'connectors', !m.lapsed));
+  el.querySelector('.auth-error-title').textContent = title;
+  el.querySelector('.auth-error-body').textContent = body;
+  el.querySelector('button').addEventListener('click', () => { showView('settings'); showSettingsSection('connectors'); });
+  return el;
+}
+function buildConnectorCard(m) { return drawConnectorCard(document.createElement('div'), m); }
+
+// One card for each connector, kept with its own conversation so that opening
+// it draws the card again. One for a conversation whose history is still to
+// come waits for it (renderSessionHistory), so the card follows the history.
+function addConnectorCard(convoId, m) {
+  const c = conversations.find(x => x.id === convoId);
+  if (!c) return;
+  const waits = historyToCome(c);
+  const kept = waits ? (c.connectorCards = c.connectorCards || []) : c.messages;
+  const el = !waits && activeConversation?.id === convoId ? document.getElementById('messages') : null;
+  const had = kept.find(x => x.type === 'connector' && x.connector === m.connector);
+  if (had) {
+    Object.assign(had, m);
+    const shown = el && [...el.children].find(n => n.dataset.connector === m.connector);
+    if (shown) drawConnectorCard(shown, had);
+    return;
+  }
+  const card = { role: 'system', type: 'connector', content: '', ...m };
+  kept.push(card);
+  if (el) { el.appendChild(buildConnectorCard(card)); scrollBottom(); }
+}
+function takeWaitingConnectorCards(c) {
+  for (const m of (c.connectorCards || []).splice(0)) addConnectorCard(c.id, m);
+}
+
 // Plan-limit card for Codex agents. Same visual pattern as the Claude
 // auth-error card: a limit is expected and self-resolving, so it gets a calm
 // explanation with the CLI's own words attached, never a raw error.
@@ -556,7 +600,7 @@ function renderSessionHistory(d) {
   if (loader) loader.remove();
 
   // If the user already sent a new (non-history) message while history was loading, skip rendering
-  if (convo.messages.some(m => !m.isHistory)) return;
+  if (convo.messages.some(m => !m.isHistory && m.type !== 'connector')) { takeWaitingConnectorCards(convo); return; }
 
   // Build history messages
   const frag = document.createDocumentFragment();
@@ -706,6 +750,7 @@ function renderSessionHistory(d) {
   // Prepend to existing messages (load-more adds older messages before existing ones)
   convo.messages = [...historyMsgs, ...convo.messages];
   convo._historyCount = (convo._historyCount || 0) + historyMsgs.length;
+  takeWaitingConnectorCards(convo);
 
   // Set activeAgentId to the conversation's orchestrator on history load,
   // but only if no live process exists (active or idle). If a specialist has
@@ -2405,7 +2450,7 @@ return {
   dispatchMessage, sendMessage, startProcessing, finishProcessing,
   cancelProcessing, handleActiveProcesses, addAgentMsg, addUserMsg,
   addSystemMsg, addDelegateStoppedMsg, addOverlapMsg, toolAllowFailed, streamTextAfterCut, buildDelegationDivider, buildDelegateStoppedNotice, buildOverlapNotice, renderAuthErrorCard, copyAuthCmd, agentDisplayName,
-  renderCodexQuotaCard, renderCodexGuidanceCard, renderCodexErrorPill,
+  renderCodexQuotaCard, renderCodexGuidanceCard, renderCodexErrorPill, buildConnectorCard, addConnectorCard,
   createHistoryDivider, renderSessionHistory, classifyRisk,
   describeToolRequest, toolAllowKey, handlePermissionRequest, setStandingToolAllows,
   renderPermissionCard, renderPendingPermissionCards, respondPermission,

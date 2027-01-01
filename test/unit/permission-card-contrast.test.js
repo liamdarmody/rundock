@@ -295,6 +295,16 @@ for (const themeName of ['dark', 'light']) {
         assert.strictEqual(round2(r), row[at]);
       });
     }
+    test('its edge, and the lapsed connector card\'s, is --attention-text, at least 3:1 on the pane around it', () => {
+      assert.strictEqual(decl('.auth-error-card', 'border'), '1px solid var(--attention-text)');
+      const [edge, pane] = ['--attention-text', '--elevated'].map((name) => rgb(resolve(`var(${name})`, T[themeName], name), name));
+      assert.ok(ratio(edge, pane) >= 3, `${round2(ratio(edge, pane))}:1`);
+    });
+    test('the card for a connector Rundock can\'t tell about is quiet: no fill, a --border-strong edge, its title in the body color', () => {
+      assert.strictEqual(decl('.connector-unsure', 'border'), '1px solid var(--border-strong)');
+      assert.ok(!R.get('.connector-unsure').has('background'));
+      assert.strictEqual(decl('.connector-unsure .auth-error-title', 'color'), 'var(--text-1)');
+    });
     test('the link is underlined, so it is a link without a colour of its own', () => {
       assert.match(decl('.auth-error-foot a', 'text-decoration'), /underline/);
     });

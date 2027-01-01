@@ -838,6 +838,7 @@ function replayConversationInto(el, c) {
     else if (m.type === 'compaction') appendSummarised(el, m.key);
     else if (m.type === 'delegation') { const n = buildDelegateStoppedNotice(m.content || ''); n.style.animation = 'none'; el.appendChild(n); }
     else if (m.type === 'overlap') { const n = buildOverlapNotice(m.content || ''); n.style.animation = 'none'; el.appendChild(n); }
+    else if (m.type === 'connector') { const n = buildConnectorCard(m); n.style.animation = 'none'; el.appendChild(n); }
     else if (m.type === 'helpers') { const p = typeof RundockRoomPanel !== 'undefined' && RundockRoomPanel.recorded(c.id, m.helpers, m.agentId); if (p) el.appendChild(p); }
     else if (m.role === 'system') addSystemMsg(m.content);
     if (m.isHistory && m.type !== 'compaction' && m.type !== 'helpers') {
@@ -846,6 +847,11 @@ function replayConversationInto(el, c) {
     }
     if (historyCount > 0 && i === historyCount - 1) el.appendChild(createHistoryDivider());
   }
+}
+
+// Whether its history is still to be asked for, or on its way.
+function historyToCome(c) {
+  return !!(c.persisted || c.historyAskedOn) && c.messages.length === 0 && !!(c.sessionId || (c.sessionIds && c.sessionIds.length) || c.hasTranscript);
 }
 
 function openConversation(id, withAnchor) {
@@ -878,7 +884,7 @@ function openConversation(id, withAnchor) {
   // A TRANSCRIPT IS HISTORY TOO. A conversation whose every session Claude
   // Code removed is kept for its transcript; asking for nothing, it opened
   // with its title over an empty body.
-  if((c.persisted || c.historyAskedOn) && c.messages.length===0 && (c.sessionId || (c.sessionIds && c.sessionIds.length) || c.hasTranscript)) {
+  if(historyToCome(c)) {
     // Persisted conversation from a previous session: load history from JSONL transcript(s)
     el.innerHTML=`<div id="history-loading" style="text-align:center;padding:24px 0;color:var(--text-3);font-size:var(--caption)">Loading conversation history...</div>`;
     // Send all sessionIds so server can merge history across delegation chain
@@ -987,7 +993,7 @@ return {
   formatRecency, convoStateDot, setSidebarPill, renderListPills,
   openConvoMenu, convoMenuEsc, closeConvoMenu, openConvoListMenu,
   toggleConvoListMembership, renderConvoList, renderConvoItem,
-  discardIfEmpty, openConversation, replayConversationInto, askFromView,
+  discardIfEmpty, openConversation, historyToCome, replayConversationInto, askFromView,
   showFilesKeptNotice,
 };
 }));

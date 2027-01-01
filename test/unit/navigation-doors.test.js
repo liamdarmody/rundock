@@ -285,6 +285,13 @@ const DESTINATIONS = [
     pressedBy: 'every view the shell can show lands the rail on the section its own table names',
   },
   {
+    site: "views/chat.js: function drawConnectorCard(el, m) -> showView('settings')",
+    view: 'settings',
+    section: 'settings',
+    surface: 'the button on the card that names a connector an agent could not use, opening Settings, Connectors',
+    pressedBy: 'every view the shell can show lands the rail on the section its own table names',
+  },
+  {
     site: "views/skills.js: function selectSkill(id) -> showView('skills')",
     view: 'skills',
     section: 'skills',
