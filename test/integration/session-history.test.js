@@ -823,6 +823,37 @@ describe('a message the person sent more than once', () => {
       [sent(opening), answered('Which part?', 5), sent(opening.slice(0, 250))]);
     assert.deepStrictEqual(shown(res), [[opening, at(10)], ['Which part?', at(5)], [one, at(0)]]);
   });
+
+  test('from the session files alone, each shows, with its own words', async () => {
+    const res = await open('sh-files-only', { notes: [
+      userLine('continue', at(0)), assistantLine('Part one.', at(5)),
+      userLine('continue', at(10)), userLine('continue', at(12)), assistantLine('Part two.', at(15)),
+      userLine(one, at(20)), userLine(two, at(30)),
+    ] });
+    assert.deepStrictEqual(shown(res), [
+      ['continue', at(0)], ['Part one.', at(5)], ['continue', at(10)], ['continue', at(12)], ['Part two.', at(15)],
+      [one, at(20)], [two, at(30)],
+    ]);
+  });
+
+  test('from before the transcript began, each shows, with its own words', async () => {
+    const res = await open('sh-before', { notes: [
+      userLine('continue', at(-100)), assistantLine('Part one.', at(-95)),
+      userLine('continue', at(-90)), userLine('continue', at(-88)), assistantLine('Part two.', at(-85)),
+      userLine(one, at(-80)), userLine(two, at(-70)), userLine('continue', at(0.1)),
+    ] }, [sent('continue', 0)]);
+    assert.deepStrictEqual(shown(res), [
+      ['continue', at(-100)], ['Part one.', at(-95)], ['continue', at(-90)], ['continue', at(-88)], ['Part two.', at(-85)],
+      [one, at(-80)], [two, at(-70)], ['continue', at(0.1)],
+    ]);
+  });
+
+  test('session lines with no time: once back to back, twice with a reply between, and both when they only open alike', async () => {
+    const res = await open('sh-files-untimed', { notes: [
+      userLine('yes'), userLine('yes'), assistantLine('Saved.'), userLine('yes'), userLine(one), userLine(two),
+    ] });
+    assert.deepStrictEqual(res.messages.map((m) => m.content), ['yes', 'Saved.', 'yes', one, two]);
+  });
 });
 
 describe('get_session_history: single-session fallback', () => {
