@@ -3,8 +3,10 @@
 //
 // While the turn's message waits for them, the thinking line says "Getting
 // ready". A reply that says its agent couldn't use one is shown without the
-// marker that says so, and the server's answer draws a card. public/index.html is loaded in JSDOM with exactly its own scripts
-// and driven through its own socket, as the server drives it.
+// marker that says so, and the server's answer draws a card, whose button
+// signs in to the connector again. public/index.html is loaded in JSDOM with
+// exactly its own scripts and driven through its own socket, as the server
+// drives it.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -134,26 +136,22 @@ test('the agent handed to waits under its own name', async (t) => {
 
 const issue = (name, lapsed, { convo = CONVO, agent = 'wren' } = {}) => ({ type: 'system', subtype: 'connector_issue', name, lapsed, _agent: agent, _conversationId: convo });
 const FERNMAIL = 'claude.ai Fernmail';
-const LAPSED = ['Fernmail needs reconnecting', "Its sign-in has lapsed, so Wren can't use it. Your conversation is safe.", 'Open Connectors'];
+const lapsedFor = (x, agent = 'Wren') => [`${x} needs reconnecting`, `Its sign-in has lapsed, so ${agent} can't use it. Your conversation is safe. Reconnect, then resend your message.`, `Reconnect ${x}`, `Your browser opens so you can sign in to ${x}.`];
+const LAPSED = lapsedFor('Fernmail');
 const UNSURE = ["Wren couldn't reach Fernmail", "Rundock can't tell why. It may be a short fault at Fernmail, so try again in a few minutes. If it keeps happening, check it in Connectors.", 'Open Connectors'];
 const cardEls = (page) => [...page.w.document.querySelectorAll('#messages [data-connector]')];
-const cards = (page) => cardEls(page).map((el) => [...el.querySelectorAll('.auth-error-title, .auth-error-body, button')].map((part) => part.textContent));
+const cards = (page) => cardEls(page).map((el) => [...el.querySelectorAll('.auth-error-title, .auth-error-body, button, .auth-error-foot')].map((part) => part.textContent));
 
-for (const [what, lapsed, words, classes] of [
-  ['lapsed', true, LAPSED, ['auth-error-card', 'auth-btn']],
-  ["can't-tell", false, UNSURE, ['connector-unsure', 'auth-btn auth-btn-ghost']],
-]) {
-  test(`the ${what} card has its words, and its button opens Settings at Connectors`, async (t) => {
-    const page = await sent(t);
-    page.deliver(issue(FERNMAIL, lapsed));
-    assert.deepStrictEqual(cards(page), [words]);
-    const [card] = cardEls(page);
-    assert.deepStrictEqual([card.className, card.querySelector('button').className], classes);
-    card.querySelector('button').click();
-    assert.ok(!page.w.document.getElementById('view-settings').classList.contains('hidden'));
-    assert.strictEqual(page.w.document.querySelector('.settings-nav-item.active').dataset.settings, 'connectors');
-  });
-}
+test("the can't-tell card has its words, and its button opens Settings at Connectors", async (t) => {
+  const page = await sent(t);
+  page.deliver(issue(FERNMAIL, false));
+  assert.deepStrictEqual(cards(page), [UNSURE]);
+  const [card] = cardEls(page);
+  assert.deepStrictEqual([card.className, card.querySelector('button').className], ['connector-unsure', 'auth-btn auth-btn-ghost']);
+  card.querySelector('button').click();
+  assert.ok(!page.w.document.getElementById('view-settings').classList.contains('hidden'));
+  assert.strictEqual(page.w.document.querySelector('.settings-nav-item.active').dataset.settings, 'connectors');
+});
 
 test('a connector whose name holds HTML is named as text', async (t) => {
   const page = await sent(t);
@@ -171,7 +169,7 @@ test('a connector has one card, which takes the words of the newest answer', asy
   page.deliver(issue(FERNMAIL, false));
   assert.deepStrictEqual(cards(page).map((c) => c[0]), [UNSURE[0], 'notes needs reconnecting']);
   page.deliver(issue(FERNMAIL, true, { agent: 'ash' }));
-  const changed = [[LAPSED[0], LAPSED[1].replace('Wren', 'Ash'), LAPSED[2]], ['notes needs reconnecting', LAPSED[1], LAPSED[2]]];
+  const changed = [lapsedFor('Fernmail', 'Ash'), lapsedFor('notes')];
   assert.deepStrictEqual(cards(page), changed);
   page.w.openConversation(OTHER);
   page.w.openConversation(CONVO);
@@ -185,6 +183,153 @@ test('a card that arrives while another conversation is on screen is there when 
   assert.deepStrictEqual(cards(page), [], 'not in the conversation on screen');
   page.w.openConversation(CONVO);
   assert.deepStrictEqual(cards(page), [LAPSED]);
+});
+
+// ── reconnecting one from its card ──────────────────────────────────────────
+
+const BOTH = ["I've reconnected", 'Open the browser again'];
+const statesFor = (x) => ({
+  waiting: [`Waiting for ${x}`, `Your browser opens at ${x}'s sign-in. Finish there, then come back and press I've reconnected.`, ...BOTH],
+  checking: [`Checking ${x}`, `Asking Claude Code whether ${x} is connected. This takes about 12 seconds.`, 'Checking'],
+  reconnected: ['Reconnected', `${x} is connected again. Resend your message to carry on.`],
+  notyet: [`${x} isn't connected yet`, "Claude Code still can't use it, so nothing has changed. Finish signing in, then press I've reconnected again.", ...BOTH],
+  unchecked: [`Waiting for ${x}`, `Rundock couldn't check whether ${x} is connected. Wait a moment, then press I've reconnected again.`, ...BOTH],
+  failed: ['Rundock could not open the sign-in', 'Something stopped it opening. Try again.', 'Try again'],
+});
+const STATES = statesFor('Fernmail');
+// The page with a lapsed card, and the server answered for by hand: `asked`
+// holds each request not yet answered.
+async function lapsedPage(t, name = FERNMAIL) {
+  const page = await sent(t);
+  const asked = [];
+  page.w.fetch = (url, init) => new Promise((resolve, reject) => asked.push({ url, method: init.method, body: JSON.parse(init.body), resolve, reject }));
+  page.deliver(issue(name, true));
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+  const press = (label) => cardEls(page)[0].querySelectorAll('button').forEach((b) => { if (b.textContent === label) b.click(); });
+  const answer = async (body, ok = true) => {
+    const { resolve, reject, ...request } = asked.shift();
+    if (body) resolve({ ok, json: async () => body }); else reject(new Error('no answer'));
+    await settle();
+    return request;
+  };
+  const leaveAndReturn = () => { page.w.openConversation(OTHER); page.w.openConversation(CONVO); };
+  return { page, asked, press, answer, leaveAndReturn, now: () => cards(page)[0], card: () => cardEls(page)[0] };
+}
+const SIGN_IN = { url: '/api/connector/sign-in', method: 'POST', body: { conversation: CONVO, name: FERNMAIL } };
+const CHECK = { ...SIGN_IN, url: '/api/connector/check' };
+
+test('the card signs in, waits, checks and says it is connected again, each step in its own words', async (t) => {
+  const { asked, press, answer, leaveAndReturn, now, card } = await lapsedPage(t);
+  assert.deepStrictEqual([now(), card().className], [LAPSED, 'auth-error-card']);
+  assert.deepStrictEqual(asked, [], 'nothing is asked for before a click');
+  press('Reconnect Fernmail');
+  assert.ok(card().querySelector('button').disabled, 'pressed once');
+  assert.deepStrictEqual(await answer({ ok: true }), SIGN_IN);
+  assert.deepStrictEqual(now(), STATES.waiting);
+  assert.ok(card().querySelector('.auth-error-title .auth-pulse'));
+  press('Open the browser again');
+  assert.deepStrictEqual(await answer({ ok: true }), SIGN_IN);
+  press("I've reconnected");
+  const checking = () => {
+    assert.deepStrictEqual(now(), STATES.checking);
+    assert.ok(card().querySelector('button').disabled);
+  };
+  checking();
+  leaveAndReturn();
+  checking();
+  assert.deepStrictEqual(await answer({ result: 'connected' }), CHECK);
+  assert.deepStrictEqual([now(), card().className], [STATES.reconnected, 'auth-error-card auth-ok']);
+  leaveAndReturn();
+  assert.deepStrictEqual(now(), STATES.reconnected);
+});
+
+test('a check that finds it still signed out, or that could not tell, says which and can be pressed again', async (t) => {
+  const { press, answer, now } = await lapsedPage(t);
+  press('Reconnect Fernmail');
+  await answer({ ok: true });
+  for (const [body, ok, state] of [
+    [{ result: 'not-yet' }, true, 'notyet'], [{ result: 'unknown' }, true, 'unchecked'], [{}, true, 'unchecked'],
+    [{ result: 'connected' }, false, 'unchecked'], [null, false, 'unchecked'], [{ result: 'connected' }, true, 'reconnected'],
+  ]) {
+    press("I've reconnected");
+    await answer(body, ok);
+    assert.deepStrictEqual(now(), STATES[state], JSON.stringify([body, ok]));
+  }
+});
+
+test('a sign-in that could not be opened says so, and Try again opens it', async (t) => {
+  const { press, answer, now, card } = await lapsedPage(t);
+  press('Reconnect Fernmail');
+  for (const [body, ok] of [[{ ok: false }, true], [{ ok: true }, false], [null, false]]) {
+    await answer(body, ok);
+    assert.deepStrictEqual([now(), card().className], [STATES.failed, 'auth-error-card auth-bad']);
+    press('Try again');
+  }
+  await answer({ ok: true });
+  assert.deepStrictEqual(now(), STATES.waiting);
+});
+
+test('a newer answer changes nothing until the connector has been reconnected, and then a lapse is a new one', async (t) => {
+  const { page, press, answer, leaveAndReturn, now } = await lapsedPage(t);
+  press('Reconnect Fernmail');
+  await answer({ ok: true });
+  const newer = (state) => {
+    for (const lapsed of [true, false]) {
+      page.deliver(issue(FERNMAIL, lapsed, { agent: 'ash' }));
+      assert.deepStrictEqual(now(), STATES[state], `${state}, and a card that says lapsed: ${lapsed}`);
+    }
+    leaveAndReturn();
+    assert.deepStrictEqual(now(), STATES[state]);
+  };
+  newer('waiting');
+  press("I've reconnected");
+  newer('checking');
+  await answer({ result: 'not-yet' });
+  newer('notyet');
+  press("I've reconnected");
+  await answer({ result: 'connected' });
+  page.deliver(issue(FERNMAIL, true, { agent: 'ash' }));
+  assert.deepStrictEqual(now(), lapsedFor('Fernmail', 'Ash'));
+});
+
+test('an answer that comes while another conversation is open, or after a later press, draws nothing out of place', async (t) => {
+  const { page, press, answer, leaveAndReturn, now } = await lapsedPage(t);
+  press('Reconnect Fernmail');
+  page.w.openConversation(OTHER);
+  await answer({ ok: true });
+  assert.deepStrictEqual(cards(page), []);
+  page.w.openConversation(CONVO);
+  assert.deepStrictEqual(now(), STATES.waiting);
+  press('Open the browser again');
+  leaveAndReturn();
+  press("I've reconnected");
+  await answer({ ok: true });
+  assert.deepStrictEqual(now(), STATES.checking, 'the sign-in asked for before it');
+  await answer({ result: 'connected' });
+  assert.deepStrictEqual(now(), STATES.reconnected);
+});
+
+test('a name that holds HTML is text in every step', async (t) => {
+  const name = '<img src=x onerror="window.pwned=1"><b>x</b>';
+  const { page, press, answer, now, card } = await lapsedPage(t, name);
+  const states = statesFor(name);
+  const shows = (words) => {
+    assert.deepStrictEqual(now(), words);
+    assert.ok(!card().querySelector('img, b') && !page.w.pwned);
+  };
+  shows(lapsedFor(name));
+  press(`Reconnect ${name}`);
+  await answer(null);
+  shows(states.failed);
+  press('Try again');
+  await answer({ ok: true });
+  shows(states.waiting);
+  for (const [result, state] of [['not-yet', 'notyet'], ['unknown', 'unchecked'], ['connected', 'reconnected']]) {
+    press("I've reconnected");
+    shows(states.checking);
+    await answer({ result });
+    shows(states[state]);
+  }
 });
 
 const text = (page) => page.w.document.getElementById('messages').textContent;
