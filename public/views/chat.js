@@ -602,7 +602,7 @@ function renderSessionHistory(d) {
     // Where the conversation was summarised to make room: its own divider,
     // never a bubble, and never any words the entry carries.
     if (msg.type === 'compaction') {
-      if (typeof msg.key === 'string' && msg.key) frag.appendChild(createSummarisedDivider({ key: msg.key }));
+      appendSummarised(frag, msg.key, onScreen ? el : null);
       continue;
     }
     // A delegate that stopped before finishing, or a file two helpers edited:
@@ -668,7 +668,12 @@ function renderSessionHistory(d) {
     const scrollAnchor = loadMoreBtn ? loadMoreBtn.nextElementSibling : el.firstChild;
     const anchorTop = scrollAnchor ? scrollAnchor.getBoundingClientRect().top : 0;
     if (loadMoreBtn) loadMoreBtn.remove();
+    const first = el.firstElementChild;
     el.insertBefore(frag, el.firstChild);
+    // A run of summaries split across the two pages is one line: the one the
+    // person already has on screen, so an open explanation stays open.
+    const above = first && first.matches('.msg-summarised:not(.summarising)') ? summarisedLineAbove(first) : null;
+    if (above) joinSummarised(first, above);
     // Restore scroll so the anchor stays in the same viewport position
     if (scrollAnchor) {
       const newAnchorTop = scrollAnchor.getBoundingClientRect().top;
@@ -2226,6 +2231,17 @@ function joinSummarised(kept, gone) {
   kept.querySelector('.summarised-last').textContent = `room (${summarisedKeys(kept).length} times)`;
 }
 
+// A stored summary drawn at the end of a conversation being drawn again, from
+// the server's history or from the messages the window holds. Nothing for one
+// that a line here, or on the page it is going into, already counts.
+function appendSummarised(box, key, page) {
+  if (typeof key !== 'string' || !key || summariesIn(box).includes(key) || (page && summariesIn(page).includes(key))) return;
+  const line = createSummarisedDivider({ key });
+  box.appendChild(line);
+  const above = summarisedLineAbove(line);
+  if (above) joinSummarised(above, line);
+}
+
 // Where a row goes in the conversation on screen: after what the agent has
 // said so far, and before the thinking indicator, which stays last while the
 // agent works.
@@ -2383,7 +2399,7 @@ return {
   resolvePermissionCard, handleOwnerlessPermissionRequest, endPermissionRequest,
   reconcilePendingPermissions, cardArming,
   formatToolName, formatToolShort, buildActivitySummary, scrollBottom,
-  createSummarisedDivider, drawCompactionDivider, showSummarising, clearSummarising,
+  createSummarisedDivider, appendSummarised, drawCompactionDivider, showSummarising, clearSummarising,
   turnWorkedLabel, groupThousands,
 };
 }));

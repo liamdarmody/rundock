@@ -686,6 +686,83 @@ describe('summaries one after another', () => {
         ['k1', 'k2', 'k3'].map((k) => ['system', 'compaction', k, '']));
     });
   });
+
+  const said = { role: 'user', content: 'A question' };
+  const answered = { role: 'assistant', content: 'An answer', agentId: 'example-writer' };
+  const entry = (key) => ({ role: 'system', type: 'compaction', key, content: '' });
+  const page = (msgs, more = 0) => chat.renderSessionHistory({ conversationId: CONVO, hasMore: more > 0, totalCount: convo.messages.length + msgs.length + more, messages: msgs });
+  const reopen = () => { messages().replaceChildren(); convos.replayConversationInto(messages(), convo); };
+
+  describe('when the conversation is drawn again', () => {
+    test('from the server\'s history, and then from the messages the window holds: one line with the count, every entry kept', () => {
+      page([said, entry('k1'), entry('k2'), entry('k3'), answered]);
+      const expected = ['user', times(3), 'agent', 'previous-session'];
+      assert.deepStrictEqual(thread(), expected);
+      assert.deepStrictEqual(convo.messages.filter((m) => m.type === 'compaction').map((m) => m.key), ['k1', 'k2', 'k3']);
+      reopen();
+      assert.deepStrictEqual(thread(), expected);
+    });
+
+    test('a message between them, the person\'s or an agent\'s, keeps two lines with their own counts, in both', () => {
+      page([entry('k1'), entry('k2'), said, entry('k3'), answered, entry('k4'), entry('k5'), entry('k6')]);
+      const expected = [times(2), 'user', one, 'agent', times(3), 'previous-session'];
+      assert.deepStrictEqual(thread(), expected);
+      reopen();
+      assert.deepStrictEqual(thread(), expected);
+    });
+
+    test('a run split across two pages is one line once the earlier page is loaded', () => {
+      page([entry('k3'), entry('k4'), answered], 3);
+      assert.strictEqual(thread()[1], times(2));
+      page([said, entry('k1'), entry('k2')]);
+      const expected = ['user', times(4), 'agent', 'previous-session'];
+      assert.deepStrictEqual(thread(), expected);
+      reopen();
+      assert.deepStrictEqual(thread(), expected);
+    });
+
+    test('a page that ends with a message joins nothing', () => {
+      page([entry('k2'), answered], 2);
+      page([entry('k1'), said]);
+      assert.deepStrictEqual(thread(), [one, 'user', one, 'agent', 'previous-session']);
+    });
+
+    test('a summary that arrives live after the history drew it changes nothing, whichever key of the line it is', () => {
+      page([said, entry('k1'), entry('k2')]);
+      const before = thread();
+      assert.deepStrictEqual(before, ['user', times(2), 'previous-session']);
+      for (const key of ['k1', 'k2']) {
+        assert.deepStrictEqual(summarised(key), [null]);
+        assert.deepStrictEqual(thread(), before);
+      }
+      reopen();
+      for (const key of ['k1', 'k2']) assert.deepStrictEqual(summarised(key), [null]);
+      assert.deepStrictEqual(thread(), before);
+    });
+
+    test('a summary drawn live before the history arrives is not counted again by it', () => {
+      summarised('k2');
+      page([said, entry('k1'), entry('k2')]);
+      assert.deepStrictEqual(thread(), ['user', one, 'previous-session', one]);
+    });
+
+    test('an entry held twice is counted once, in both, and so is one a later page repeats', () => {
+      page([entry('k2'), entry('k3'), entry('k2'), answered], 2);
+      assert.strictEqual(thread()[1], times(2));
+      page([said, entry('k1'), entry('k2')]);
+      const expected = ['user', times(3), 'agent', 'previous-session'];
+      assert.deepStrictEqual(thread(), expected);
+      reopen();
+      assert.deepStrictEqual(thread(), expected);
+    });
+
+    test('a live summary joins a line drawn from the messages the window holds', () => {
+      convo.messages = [said, entry('k1'), entry('k2')];
+      reopen();
+      summarised('k3');
+      assert.deepStrictEqual(thread(), ['user', times(3)]);
+    });
+  });
 });
 
 describe('the message count', () => {
