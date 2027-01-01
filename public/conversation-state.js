@@ -66,6 +66,7 @@
       afterToolUse: false,
       activeAgentId: null,
       delegationActive: false,
+      gettingReady: false,
     };
   }
 
@@ -139,6 +140,7 @@
       next.latestText = '';
       next.latestAgentId = null;
       next.afterToolUse = false;
+      next.gettingReady = false;
     }
     // Stale permission cards from the previous process are removed on every
     // new process.
@@ -434,6 +436,13 @@
     return { state: { ...state, lastStreamActivity: ctx.now }, effects: [] };
   }
 
+  // The turn's message starts or stops waiting for the agent's connectors.
+  function reduceConnectorsWaiting(state, message, ctx) {
+    if (isStale(state, message)) return none(state);
+    const gettingReady = message.waiting === true;
+    return { state: { ...state, gettingReady }, effects: ctx.isActive ? [{ type: 'show-getting-ready', gettingReady }] : [] };
+  }
+
   // ── a long conversation summarised to make room ──────────────────────────
 
   // FROM THE RUNTIME'S OWN EVENTS, NEVER FROM TEXT. Claude Code announces a
@@ -503,6 +512,7 @@
       // second render: the job is identical, an agent's words appearing as its
       // own turn.
       case 'agent_turn': return reduceAgentTurn(state, message, ctx);
+      case 'connectors_waiting': return reduceConnectorsWaiting(state, message, ctx);
       case 'keepalive': return reduceKeepalive(state, message, ctx);
       case 'status': return reduceStatus(state, message);
       case 'compact_boundary': return reduceCompactBoundary(state, message, ctx);

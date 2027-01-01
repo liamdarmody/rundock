@@ -42,7 +42,7 @@ function overWs(fn) {
 let workspace = null;
 const scenarioFile = () => path.join(workspace, 'stub-scenario.json');
 const gate = (name) => path.join(workspace, `summarised-e2e-${name}.gate`);
-const GATES = ['split', 'nofinish', 'stop', 'elsewhere-start', 'elsewhere-finish', 'short'];
+const GATES = ['split', 'twice', 'nofinish', 'stop', 'elsewhere-start', 'elsewhere-finish', 'short'];
 
 // The events, in the shapes the capture shows.
 const started = (n) => ({ raw: { type: 'system', subtype: 'status', status: 'compacting', uuid: `00000000-0000-4000-8000-0e000000000${n}` } });
@@ -50,6 +50,7 @@ const over = (result) => ({ raw: { type: 'system', subtype: 'status', status: nu
 const boundary = (key) => ({ raw: { type: 'system', subtype: 'compact_boundary', uuid: key, compact_metadata: { trigger: 'auto', pre_tokens: 180000, post_tokens: 9000 } } });
 const KEY_SPLIT = '00000000-0000-4000-8000-0d0000000001';
 const KEY_ELSEWHERE = '00000000-0000-4000-8000-0d0000000002';
+const KEYS_TWICE = ['00000000-0000-4000-8000-0d0000000003', '00000000-0000-4000-8000-0d0000000004'];
 
 const FIRST_HALF = 'The first half of the answer.';
 const SECOND_HALF = 'The second half of the answer.';
@@ -59,6 +60,12 @@ function writeScenario() {
     // A summary in the middle of a reply, its finish delivered twice.
     { match: { promptIncludes: 'SUMMARISED-SPLIT' }, turn: [
       { text: FIRST_HALF }, started(1), { holdUntil: gate('split') }, over('success'), boundary(KEY_SPLIT), boundary(KEY_SPLIT), { text: SECOND_HALF },
+    ] },
+    // Two summaries in one reply with nothing said between them, the second
+    // one's finish delivered twice.
+    { match: { promptIncludes: 'SUMMARISED-TWICE' }, turn: [
+      { text: FIRST_HALF }, started(6), over('success'), boundary(KEYS_TWICE[0]), started(7), { holdUntil: gate('twice') },
+      over('success'), boundary(KEYS_TWICE[1]), boundary(KEYS_TWICE[1]), { text: SECOND_HALF },
     ] },
     { match: { promptIncludes: 'SUMMARISED-NEXT' }, turn: [{ text: 'A reply below the divider.' }] },
     // A start, then the turn ends with no finish.
@@ -210,9 +217,43 @@ test('a summary in the middle of a reply: the live state, then one divider split
     await expect(divider).toHaveCount(1);
     expect(await kinds(page)).toEqual(['user', 'divider', 'agent', 'user', 'agent', 'previous-session']);
     await rebuiltAroundReply();
-    // Drawn from the history, it is no status region: nothing is under way.
+    // Drawn from the history, its status region is empty: nothing is under way.
     await expect(divider.locator('.summarised-label')).toContainText(WORDS);
-    expect(await divider.locator('[role="status"]').count()).toBe(0);
+    await expect(divider.locator('[role="status"]')).toHaveText('');
+  } finally {
+    await cleanUp(page, ids);
+  }
+});
+
+test('two summaries in one reply with nothing said between them: one line that says 2 times, live and after a reload', async ({ page }) => {
+  expect(workspace, 'the server must resolve the stub runtime, or nothing may be sent').toBeTruthy();
+  const received = watch(page);
+  const ids = [];
+  try {
+    await page.goto('/');
+    await expect(page.locator('.convo-item').first()).toBeVisible();
+    const id = await start(page, 'Summarised twice e2e', 'SUMMARISED-TWICE tell me in two halves', received);
+    ids.push(id);
+
+    // The first has its line, and the second runs in a row of its own below.
+    const live = page.locator('#messages .msg-summarised.summarising');
+    const label = page.locator('#messages .msg-summarised .summarised-label');
+    await expect.poll(async () => (await kinds(page)).filter((k) => k !== 'thinking')).toEqual(['user', 'agent', 'divider', 'hidden-agent', 'summarising']);
+    await expect(live.locator('[role="status"]')).toHaveText(LIVE);
+    await expect(label.first()).toHaveText(`${WORDS}Why?`);
+
+    fs.writeFileSync(gate('twice'), '');
+    await expect.poll(turnOver(received, id)).toBe(true);
+    await expect(live).toHaveCount(0);
+    await expect(label).toHaveText([`${WORDS} (2 times)Why?`]);
+    expect(await kinds(page)).toEqual(['user', 'agent', 'divider', 'agent']);
+    await expect(page.locator('#messages > .msg-agent').nth(1)).toContainText(SECOND_HALF);
+
+    await page.reload();
+    await expect(page.locator('.convo-item').first()).toBeVisible();
+    await page.evaluate((c) => openConversation(c), id);
+    await expect(label).toHaveText([`${WORDS} (2 times)Why?`]);
+    expect(await kinds(page)).toEqual(['user', 'divider', 'agent', 'previous-session']);
   } finally {
     await cleanUp(page, ids);
   }

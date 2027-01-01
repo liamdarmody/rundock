@@ -121,6 +121,23 @@ describe('codex agent conversation', () => {
     assert.ok(t[1].text.includes('Answer from Ida.'));
   });
 
+  test('a turn waits for no connectors: it is sent at once, with one of Claude Code\'s never loading', async () => {
+    const convoId = h.freshConvoId('cdx');
+    h.clearInvocations();
+    h.writeScenario([], { logStdin: true, control: { mcp_status: { servers: [{ name: 'notes', status: 'pending', config: {} }] } } });
+    h.writeCodexScenario([{ match: { promptIncludes: 'question with no wait' }, text: 'Straight away.' }]);
+    const since = client.messages.length;
+    const sent = Date.now();
+    client.send({ type: 'chat', conversationId: convoId, agent: 'researcher', content: 'question with no wait' });
+    await client.waitForEvent('result', null, convoId, { since });
+    assert.ok(Date.now() - sent < 8000, 'before either limit of the wait');
+    assert.strictEqual(methodEntries('turn/start').length, 1);
+    assert.ok(!JSON.stringify(h.readInvocations()).includes('mcp_status'), 'it is asked nothing');
+    assert.deepStrictEqual(h.readStdinLines(), [], 'and no Claude Code process was');
+    assert.ok(!client.messages.slice(since).some((m) => m.subtype === 'connectors_waiting'));
+    h.writeScenario([]);
+  });
+
   test('follow-up turn resumes the thread without re-sending instructions', async () => {
     const convoId = h.freshConvoId('cdx');
     h.clearInvocations();
