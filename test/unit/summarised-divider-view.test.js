@@ -763,6 +763,103 @@ describe('summaries one after another', () => {
       assert.deepStrictEqual(thread(), ['user', times(3)]);
     });
   });
+
+  // The ways a line can have been drawn before a summary joins it live.
+  const DRAWN = {
+    'settled from the live state': () => { chat.showSummarising(CONVO); summarised('k1'); },
+    'drawn live with no start announced': () => { summarised('k1'); },
+    'drawn from the history': () => { convo.messages = [said, entry('k1')]; reopen(); },
+  };
+
+  describe('"Why?", the live state and a screen reader, as the count goes up', () => {
+    for (const [how, draw] of Object.entries(DRAWN)) {
+      test(`a line ${how}: the open explanation stays open and the focus stays on its one button`, () => {
+        draw();
+        const line = lines()[0];
+        const { why, explain } = parts(line);
+        why.focus();
+        why.click();
+        let left = 0;
+        why.addEventListener('blur', () => { left++; });
+        for (const [key, n] of [['k2', 2], ['k3', 3]]) {
+          chat.showSummarising(CONVO);
+          summarised(key);
+          assert.strictEqual(parts(line).label.textContent, `${times(n)}Why?`);
+          assert.strictEqual(line.querySelectorAll('button').length, 1);
+          assert.strictEqual(parts(line).why, why);
+          assert.strictEqual(why.getAttribute('aria-expanded'), 'true');
+          assert.strictEqual(explain.hidden, false);
+          assert.strictEqual(document.activeElement, why);
+        }
+        assert.strictEqual(left, 0, 'the focus never left it');
+        why.click();
+        assert.strictEqual(explain.hidden, true, 'and it still shuts');
+      });
+
+      test(`a line ${how}: the new words go into a status region that was already in the page`, () => {
+        draw();
+        const line = lines()[0];
+        const regions = line.querySelectorAll('[role="status"]');
+        assert.strictEqual(regions.length, 1);
+        for (const [key, n] of [['k2', 2], ['k3', 3]]) {
+          assert.ok(!regions[0].textContent.includes(`(${n} times)`));
+          summarised(key);
+          assert.deepStrictEqual([...line.querySelectorAll('[role="status"]')], [...regions], 'the same region');
+          assert.ok(regions[0].textContent.startsWith(times(n)), 'all the words, not the number alone');
+          assert.strictEqual(parts(line).label.textContent, `${times(n)}Why?`, 'shown once');
+        }
+      });
+    }
+
+    test('opening a conversation writes nothing into a status region', () => {
+      page([said, entry('k1'), entry('k2'), answered, entry('k3')]);
+      const silent = () => [...messages().querySelectorAll('.msg-summarised [role="status"]')].map((r) => r.textContent);
+      assert.deepStrictEqual(silent(), ['', '']);
+      reopen();
+      assert.deepStrictEqual(silent(), ['', '']);
+    });
+
+    test('an explanation open on screen stays open when an earlier page joins its line', () => {
+      page([entry('k2'), answered], 2);
+      const line = lines()[0];
+      parts(line).why.click();
+      parts(line).why.focus();
+      page([said, entry('k1')]);
+      assert.deepStrictEqual(thread(), ['user', times(2), 'agent', 'previous-session']);
+      assert.strictEqual(lines()[0], line);
+      assert.strictEqual(parts(line).explain.hidden, false);
+      assert.strictEqual(document.activeElement, parts(line).why);
+    });
+
+    test('a second summary in the middle of a reply shows the live state below the line, and it goes when the two join', () => {
+      stream('Before.');
+      thinking();
+      chat.showSummarising(CONVO);
+      summarised('k1');
+      const row = chat.showSummarising(CONVO);
+      assert.deepStrictEqual(thread(), ['agent', one, 'hidden', 'summarising', 'thinking']);
+      assert.strictEqual(parts(row).label.textContent, 'Summarising earlier messages…');
+      summarised('k2');
+      assert.deepStrictEqual(thread(), ['agent', times(2), 'hidden', 'thinking']);
+    });
+
+    test('a second summary that stops short, or whose turn ends: the live state goes and the count is as it was', () => {
+      summarised('k1', 'k2');
+      for (const end of [chat.clearSummarising, chat.finishProcessing]) {
+        chat.showSummarising(CONVO);
+        assert.deepStrictEqual(thread(), [times(2), 'summarising']);
+        end(CONVO);
+        assert.deepStrictEqual(thread(), [times(2)]);
+      }
+    });
+
+    test('a repeat while the live state shows: it goes, and the count is as it was', () => {
+      summarised('k1', 'k2');
+      chat.showSummarising(CONVO);
+      assert.deepStrictEqual(summarised('k2'), [null]);
+      assert.deepStrictEqual(thread(), [times(2)]);
+    });
+  });
 });
 
 describe('the message count', () => {

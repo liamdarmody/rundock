@@ -210,9 +210,9 @@ test('a summary in the middle of a reply: the live state, then one divider split
     await expect(divider).toHaveCount(1);
     expect(await kinds(page)).toEqual(['user', 'divider', 'agent', 'user', 'agent', 'previous-session']);
     await rebuiltAroundReply();
-    // Drawn from the history, it is no status region: nothing is under way.
+    // Drawn from the history, its status region is empty: nothing is under way.
     await expect(divider.locator('.summarised-label')).toContainText(WORDS);
-    expect(await divider.locator('[role="status"]').count()).toBe(0);
+    await expect(divider.locator('[role="status"]')).toHaveText('');
   } finally {
     await cleanUp(page, ids);
   }

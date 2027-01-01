@@ -2176,10 +2176,16 @@ function fillSummarisedLabel(divider) {
     e.stopPropagation();
     setOpen(false);
   });
+  // Empty until a summary joins this line live (joinSummarised): a screen
+  // reader says what is written into a status region already in the page, and
+  // an empty one says nothing when a conversation is opened.
+  const said = document.createElement('span');
+  said.className = 'summarised-said';
+  said.setAttribute('role', 'status');
   const last = document.createElement('span');
   last.className = 'summarised-last';
   last.textContent = 'room';
-  label.replaceChildren(summarisedNowrap(summarisedGlyph(), 'Earlier'), ' messages were summarised to make ', summarisedNowrap(last, why));
+  label.replaceChildren(said, summarisedNowrap(summarisedGlyph(), 'Earlier'), ' messages were summarised to make ', summarisedNowrap(last, why));
 }
 
 function createSummarisedDivider(opts) {
@@ -2225,10 +2231,15 @@ function summarisedLineAbove(el) {
 // Two lines with nothing between them become one: `kept` counts what `gone`
 // counted, and `gone` leaves the page. The "Why?" button is never moved or
 // redrawn, so it keeps its focus and its explanation stays as it was.
-function joinSummarised(kept, gone) {
+function joinSummarised(kept, gone, live) {
   kept.dataset.joinedKeys = JSON.stringify([...summarisedKeys(kept).slice(1), ...summarisedKeys(gone)]);
   gone.remove();
   kept.querySelector('.summarised-last').textContent = `room (${summarisedKeys(kept).length} times)`;
+  const said = live && kept.querySelector('.summarised-said');
+  if (!said || said.firstChild) return;
+  // The line's words move into its status region, which was in the page first.
+  const [, earlier, words, end] = kept.querySelector('.summarised-label').childNodes;
+  said.append(earlier, words, end.firstChild);
 }
 
 // A stored summary drawn at the end of a conversation being drawn again, from
@@ -2266,7 +2277,7 @@ function drawCompactionDivider(convoId, key) {
   const divider = settling ? settleSummarising(settling, key) : createSummarisedDivider({ key });
   if (!settling) placeSummarisedRow(m, divider);
   const above = summarisedLineAbove(divider);
-  if (above) { joinSummarised(above, divider); scrollBottom(); return above; }
+  if (above) { joinSummarised(above, divider, true); scrollBottom(); return above; }
   let state = null;
   try { state = typeof getConvoState === 'function' ? getConvoState(convoId) : null; } catch (e) { state = null; }
   const live = state && state.currentStreamingMsg && state.currentStreamingMsg.parentNode === m ? state.currentStreamingMsg : null;
@@ -2327,6 +2338,7 @@ function settleSummarising(row, key) {
   row.classList.remove('summarising');
   delete row.dataset.summarisingConvo;
   row.dataset.compactionKey = key;
+  done.querySelector('.summarised-said').remove();
   row.querySelector('.summarised-label').replaceChildren(...done.querySelector('.summarised-label').childNodes);
   row.append(done.querySelector('.summarised-explain'));
   return row;
