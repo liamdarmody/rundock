@@ -1163,6 +1163,7 @@ let held = null;
 
 const WARNING = '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>'
   + '<line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>';
+const DONE = '<circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/>';
 
 function failingHere() {
   const roster = routinesRosterWorkspace();
@@ -1295,7 +1296,7 @@ function failingNotice(failing, words) {
   icon.setAttribute('aria-hidden', 'true');
   const pulse = () => Object.assign(document.createElement('span'), { className: 'auth-pulse' });
   if (words.pulse) icon.append(pulse());
-  else icon.innerHTML = iconSvg(WARNING);
+  else icon.innerHTML = iconSvg(words.done ? DONE : WARNING);
   const reason = part('div', '-reason', words.said);
   if (words.reason) reason.append(part('span', '-said', words.reason));
   const text = part('div', '-text');
@@ -1318,6 +1319,7 @@ function failingNotice(failing, words) {
   }
   body.append(text, actions);
   const notice = part('div', '');
+  notice.classList.toggle('done', !!words.done);
   notice.append(icon, body, button('-close', '\u00d7', words.closeLabel, () => {
     if (typeof ws === 'undefined' || !ws || ws.readyState !== 1) return;
     ws.send(JSON.stringify({ type: 'dismiss_failing_routine', workspace: routinesRosterWorkspace(),

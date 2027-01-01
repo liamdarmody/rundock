@@ -64,7 +64,7 @@
         : `${day === 'today' || day === 'tomorrow' ? day : `on ${day}`} at ${routines.clockWords(row.nextRun, inZone)}`;
       next = `${failing.routine} next runs ${at}. `;
     }
-    return { title: `${shortName(failing.connector)} is connected again`, detail: `${next}This notice goes when a run works.`, buttons: [['Run now', 'run']] };
+    return { title: `${shortName(failing.connector)} is connected again`, detail: `${next}This notice goes when a run works.`, done: true, buttons: [['Run now', 'run']] };
   }
 
   return { noticeWords, connectedWords, shortName };

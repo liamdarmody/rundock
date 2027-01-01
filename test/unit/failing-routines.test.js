@@ -512,6 +512,8 @@ describe('reconnecting a connector from the notice', () => {
       assert.deepStrictEqual(p.now(), words);
       assert.strictEqual(p.pulses(), words[0].startsWith('Waiting') || words[0].startsWith('Checking'));
       assert.strictEqual(!!p.el().querySelector('button[aria-busy="true"] .auth-pulse'), step === 'checking');
+      assert.strictEqual(p.el().classList.contains('done'), step === 'connected', 'only connected again is calm');
+      assert.strictEqual(!!p.el().querySelector('.failing-notice-icon circle'), step === 'connected', 'and has the tick');
       const shown = p.el();
       p.show();
       for (const view of ['routines', 'settings', 'chat']) p.w.showView(view);
@@ -681,6 +683,12 @@ describe('how the notice looks', () => {
       clears('.failing-notice-icon', 'color', 3);
       clears('.failing-notice-close', 'color', 3);
       clears('.failing-notice', 'border', 3, rgb('var(--elevated)', theme, 'around it'));
+      assert.strictEqual(value('.failing-notice.done', 'background'), 'var(--card)');
+      const card = rgb('var(--card)', theme, 'the fill once connected');
+      for (const text of ['-title', '-text']) clears(`.failing-notice${text}`, 'color', 4.5, card);
+      clears('.failing-notice.done .failing-notice-icon', 'color', 3, card);
+      clears('.failing-notice-close', 'color', 3, card);
+      clears('.failing-notice.done', 'border-color', 3, rgb('var(--elevated)', theme, 'around it'));
     });
   }
 
