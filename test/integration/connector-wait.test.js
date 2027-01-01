@@ -2,14 +2,15 @@
 // A conversation's first message waits briefly for the agent's connectors,
 // through the real server and the stub runtime: what each process reads and
 // when, what a window is told, which of them a reply that says it couldn't use
-// one has a card for, which one the card may start a sign-in for, and that a
-// connector's settings reach nobody.
+// one has a card for, which one that card, or a failing routine's notice, may
+// start a sign-in for, and that a connector's settings reach nobody.
 const { test, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const h = require('../helpers/harness.js');
 const { MARKERS } = require('../fixtures/stream-json.js');
+const scheduler = require('../../lib/scheduler.js');
 const helpers = require('../../lib/delegation/helpers.js');
 const wait = require('../../lib/runtime/connector-wait.js');
 const reconnect = require('../../lib/runtime/connector-reconnect.js');
@@ -511,6 +512,108 @@ test('a check whose process ends before it answers asks a new one, and one left 
   assert.ok(await h.waitForPidExit(checkers(before)[0].pid));
 });
 
-test('nothing but each name and status leaves a check', () => {
-  plantedNowhere(client.messages);
+// ── signing in from a failing routine's notice ──────────────────────────────
+
+const signInRun = (run, name, headers) => post('/api/connector/sign-in', { run, name }, headers);
+const CONNECTED = { ok: false, connected: true };
+let runs = 0;
+/** The record a failed run left, naming a connector, which Rundock has no memory of: one from before a restart, or one an agent wrote. */
+function recorded(name) {
+  const id = `7d1e0c52-0000-4000-8000-${String(++runs).padStart(12, '0')}`;
+  const dir = path.join(h.workspaceDir, '.rundock', 'runs');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ id, agent: COS, routine: 'Inbox Triage', trigger: 'scheduled', status: 'failed', startedAt: new Date().toISOString(), connector: name }));
+  return id;
+}
+/** A run that failed here, now, while Claude Code listed Fernmail as signed out. */
+async function failedHere() {
+  scenario([{ match: {}, turn: [{ text: `${issues('Fernmail')}\nRUN STATUS: failed: no mail` }] }], [servers('needs-auth', 'failed')]);
+  const key = `${COS}:run-${++runs}`;
+  h.internal.executeRoutine(h.internal.discoverAgents().find((a) => a.id === COS), { name: `run-${runs}`, schedule: 'every day at 09:00', prompt: 'Read it' }, key);
+  const { id } = scheduler.runningRuns().find((r) => r.key === key);
+  const record = () => scheduler.readRunRecords().find((r) => r.id === id);
+  await until(() => record().status !== 'running', 'the run ended');
+  assert.strictEqual(record().connector, FERNMAIL);
+  return id;
+}
+const counts = () => [logins().length, checkers().length];
+
+test('a sign-in for a run that failed here starts at once, until the connector is given as connected for it', async () => {
+  const id = await failedHere();
+  const [logged0, asked0] = counts();
+  assert.deepStrictEqual(await signInRun(id, FERNMAIL), OK);
+  assert.deepStrictEqual(counts(), [logged0 + 1, asked0], 'with no other process asked first');
+  assert.deepStrictEqual(logins().at(-1).argv, ['mcp', 'login', FERNMAIL]);
+  scenario(ANSWERS, LISTING('connected'));
+  assert.deepStrictEqual(await post('/api/connector/check', { run: id, name: FERNMAIL }), { result: 'connected' });
+  scenario(ANSWERS, [servers('connected', 'failed')]);
+  assert.deepStrictEqual(await signInRun(id, FERNMAIL), CONNECTED, 'then a new process is asked');
+  assert.deepStrictEqual(counts(), [logged0 + 1, asked0 + 2]);
+});
+
+for (const [what, list, answer, { name = FERNMAIL, limit } = {}] of [
+  ['signed out starts it', [servers('needs-auth', 'failed')], OK],
+  ['loading and then signed out starts it', [servers('pending', 'failed'), servers('pending', 'failed'), servers('needs-auth', 'failed')], OK],
+  ['connected says so', [servers('connected', 'failed')], CONNECTED],
+  ['loading and then connected says so', [servers('pending', 'failed'), servers('connected', 'failed')], CONNECTED],
+  ['loading to the end is refused', [servers('pending', 'failed')], REFUSED, { limit: 1500 }],
+  ['failed is refused', [servers('failed', 'needs-auth')], REFUSED],
+  ['disabled is refused', [servers('disabled', 'needs-auth')], REFUSED],
+  ['not listed is refused', [servers('needs-auth', 'needs-auth')], REFUSED, { name: 'Larkbook' }],
+  ['listed under a fuller name is refused', [servers('needs-auth', 'failed')], REFUSED, { name: 'Fernmail' }],
+  ['an error for an answer is refused', ['error'], REFUSED],
+  ['no answer is refused', ['none'], REFUSED, { limit: 1500 }],
+]) {
+  test(`after a restart a new process is asked before any sign-in, and sent no message: ${what}`, async () => {
+    if (limit) reconnect.CHECK_LIMIT_MS = limit;
+    const id = recorded(name);
+    scenario(ANSWERS, list);
+    const [logged0, asked0] = counts();
+    assert.deepStrictEqual(await signInRun(id, name), answer);
+    assert.deepStrictEqual(logins().slice(logged0).map((i) => i.argv), answer.ok ? [['mcp', 'login', name]] : []);
+    const [own, ...more] = checkers(asked0);
+    assert.deepStrictEqual(more, [], 'one was asked');
+    const lines = linesOf(own.pid);
+    assert.ok(lines.length > 0 && lines.every((l) => l.type === 'control_request' && l.request.subtype === 'mcp_status'), 'for its list alone');
+    assert.ok(await h.waitForPidExit(own.pid), 'and it is ended');
+  });
+}
+
+test('no process at all is started for a name that could not be one, for the permission hook\'s token, or for a conversation nobody had', async () => {
+  const [id, dashed] = [recorded(FERNMAIL), recorded('--help')];
+  scenario(ANSWERS, [{ servers: [connector('needs-auth', FERNMAIL), connector('needs-auth', '--help')] }]);
+  const before = counts();
+  assert.deepStrictEqual(await signInRun(dashed, '--help'), REFUSED);
+  for (const name of [undefined, '', [FERNMAIL]]) assert.deepStrictEqual(await signInRun(id, name), REFUSED);
+  assert.deepStrictEqual(await signInRun([id], FERNMAIL), REFUSED);
+  assert.deepStrictEqual(await signIn(id, FERNMAIL), REFUSED, 'a conversation never asks');
+  assert.strictEqual(await signInRun(id, FERNMAIL, h.hookHeaders(id)), 401);
+  assert.strictEqual(await signInRun(id, FERNMAIL, {}), 401);
+  assert.deepStrictEqual(counts(), before);
+});
+
+test('two presses share one question and one sign-in, and a question going on goes with its workspace', async () => {
+  const id = recorded(FERNMAIL);
+  reconnect.SIGN_IN_ANSWER_MS = 100;
+  const open = path.join(h.workspaceDir, 'stub-run-login-over');
+  scenario(ANSWERS, [servers('pending', 'failed'), servers('needs-auth', 'failed')], { login: { untilFile: open } });
+  let [logged0, asked0] = counts();
+  assert.deepStrictEqual(await Promise.all([signInRun(id, FERNMAIL), signInRun(id, FERNMAIL)]), [OK, OK]);
+  await until(() => logins().length > logged0, 'it started');
+  assert.deepStrictEqual(counts(), [logged0 + 1, asked0 + 1]);
+  fs.writeFileSync(open, '');
+
+  const other = recorded(FERNMAIL);
+  scenario(ANSWERS, [servers('pending', 'failed')]);
+  [logged0, asked0] = counts();
+  const asked = signInRun(other, FERNMAIL);
+  await until(() => checkers(asked0).some((i) => linesOf(i.pid).length > 1), 'it was asked');
+  h.internal.killAllChildren();
+  assert.deepStrictEqual(await asked, REFUSED);
+  assert.ok(await h.waitForPidExit(checkers(asked0)[0].pid));
+  assert.strictEqual(logins().length, logged0);
+});
+
+test('nothing but each name and status leaves a check, or a run that is signed in for', () => {
+  plantedNowhere(client.messages, scheduler.readRunRecords());
 });
