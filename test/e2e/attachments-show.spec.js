@@ -349,3 +349,45 @@ test('in a 900 by 600 window an open image and an open PDF keep their place, wit
     }
   });
 });
+
+// A REPLY THAT ENDS WHILE A FILE IS OPEN. The focus stays out of the message
+// field behind the file, so nothing typed lands in a message out of sight.
+const startReply = (page) => page.evaluate(() => startProcessing(activeConversation.id));
+const endReply = (page) => page.evaluate(() => finishProcessing(activeConversation.id));
+
+test('a reply that ends with a file open leaves the focus on the file\'s Close button', async ({ page }) => {
+  await withBothFiles(page, async ({ thumb }) => {
+    await startReply(page);
+    const close = (await openFile(page, thumb)).getByRole('button', { name: 'Close' });
+    await expect(close).toBeFocused();
+    await endReply(page);
+    await expect(close).toBeFocused();
+    await page.keyboard.type('hello');
+    await expect(page.locator('#msg-input')).toHaveValue('');
+  });
+});
+
+test('a reply that ends with a file open and nothing focused leaves the message field alone, and Send ready for a draft', async ({ page }) => {
+  await withBothFiles(page, async ({ thumb }) => {
+    const input = page.locator('#msg-input');
+    const sendBtn = page.locator('#send-btn');
+    await startReply(page);
+    await input.fill('a draft');
+    await openFile(page, thumb);
+    await page.evaluate(() => document.activeElement.blur());
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await expect(sendBtn).toHaveClass(/\bcancel\b/);
+    await expect(page.locator('#chat-status')).toHaveText('working...');
+    await endReply(page);
+    await expect(input).not.toBeFocused();
+    await page.keyboard.type('hello');
+    await expect(input).toHaveValue('a draft');
+    // Everything else the end of a reply sets is set.
+    await expect(input).toBeEnabled();
+    await expect(sendBtn).toBeEnabled();
+    await expect(sendBtn).toHaveClass(/\bactive\b/);
+    await expect(sendBtn).not.toHaveClass(/\bcancel\b/);
+    await expect(sendBtn).toHaveAttribute('title', 'Send message');
+    await expect(page.locator('#chat-status')).toHaveText('');
+  });
+});

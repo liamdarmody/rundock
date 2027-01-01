@@ -163,7 +163,18 @@ function startProcessing(convoId) {
   updateWorkingBadge();
   if (typeof RundockRoomPanel !== 'undefined') RundockRoomPanel.note(convoId);
 }
+// Whether a reply that ends may put the cursor in the message field: only when
+// no dialog is open and the person is not in another field or control. The
+// Stop button counts as free, because the end of the reply turns it into Send.
+function messageFieldMayTakeFocus() {
+  if (typeof RundockNavShortcuts !== 'undefined' && RundockNavShortcuts.dialogOpen(document)) return false;
+  const at = document.activeElement;
+  return !at || at === document.body || at === document.documentElement || at.id === 'send-btn';
+}
 function finishProcessing(convoId) {
+  // Read first: redrawing the conversation list below drops the focus from a
+  // button in it, which would then look like the focus being nowhere.
+  const mayTakeFocus = messageFieldMayTakeFocus();
   const state = getConvoState(convoId);
   state.isProcessing=false; state.currentStreamingMsg=null; state.hasStreamingBubble=false;
   if(state.processingTimeout) { clearInterval(state.processingTimeout); state.processingTimeout=null; }
@@ -205,7 +216,7 @@ function finishProcessing(convoId) {
     // A message drafted while the agent was responding is now ready to send, so
     // reflect its presence on the Send button.
     sendBtn.classList.toggle('active', sendReady(draftInput.value));
-    draftInput.focus();
+    if (mayTakeFocus) draftInput.focus();
   }
   if(convo) {
     // Clear working status on the active agent (delegate or conversation agent)

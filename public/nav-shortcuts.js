@@ -98,12 +98,18 @@
     if (main && Observer) new Observer(() => applyHints(doc, modifier)).observe(main, { childList: true });
   }
 
+  const onScreen = (el) => el.getClientRects().length > 0;
+
+  // Whether a dialog is open over the page. One that is in the page but hidden,
+  // as the search box is until it opens, does not count.
+  const dialogOpen = (doc, shown = onScreen) => Array.from(doc.querySelectorAll(OPEN_MODAL)).some(shown);
+
   // The keydown listener. Everything it needs from the page is passed in:
   //   switchNav    the rail's own switch, the path a click takes
   //   blocked      () => true while the search palette is open
   //   isShown      (el) => whether an element is on screen
   function createKeydownHandler({ doc, modifier, switchNav, blocked, isShown }) {
-    const shown = isShown || ((el) => el.getClientRects().length > 0);
+    const shown = isShown || onScreen;
     // The item the last shortcut opened, kept until anything else happens on
     // the page: a pointerdown, an input, a wheel (a scroll, or a trackpad
     // zoom), or a key other than these shortcuts and a modifier pressed on its
@@ -118,7 +124,7 @@
       if (last && !BARE_MODIFIERS.includes(event.key) && !match(event, modifier, doc)) forget();
     }, true);
     return function onNavShortcut(event) {
-      if (event.defaultPrevented || blocked() || Array.from(doc.querySelectorAll(OPEN_MODAL)).some(shown)) return;
+      if (event.defaultPrevented || blocked() || dialogOpen(doc, shown)) return;
       const item = match(event, modifier, doc);
       if (!item || !shown(item)) return;
       event.preventDefault();
@@ -133,5 +139,5 @@
     };
   }
 
-  return { modifierFor, bindings, match, hintFor, applyHints, installHints, createKeydownHandler };
+  return { modifierFor, bindings, match, hintFor, applyHints, installHints, dialogOpen, createKeydownHandler };
 }));
