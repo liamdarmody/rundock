@@ -238,6 +238,18 @@ for (const [what, agent, turn] of [
   });
 }
 
+test('a handover that names one connector in the agent\'s words and another in the call\'s description has a card for each', async () => {
+  const convo = 'issue-over-both';
+  scenario([
+    { match: { agent: COS, promptIncludes: 'hello' }, turn: [{ text: `I couldn't look.\n${issues('notes')}` }, { agentTool: { ...HANDED, description: `Handing this over. ${issues('Fernmail')}` }, id: 'toolu_issue_both' }] },
+    { match: {}, turn: [{ text: 'Thank you.' }] },
+  ], [servers('needs-auth', 'failed'), 'none']);
+  const since = say(convo, 'hello there');
+  await client.waitForEvent('system', 'agent_switch', convo, { since, timeout: 20000 });
+  await until(() => cards(convo).length > 0, 'the cards came');
+  assert.deepStrictEqual(cards(convo), [['notes', false, COS], [FERNMAIL, true, COS]]);
+});
+
 for (const [what, marker] of [['whole', issues('Fernmail')], ['unfinished', '<!-- RUNDOCK:CONNECTOR_ISSUE name=Fernmail']]) {
   test(`the conversation list's preview never shows the marker, ${what}`, async () => {
     const convo = `issue-preview-${what}`;
