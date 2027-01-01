@@ -151,7 +151,7 @@ function startProcessing(convoId) {
     // showed a bare "Thinking": Ren fetching pages inside Roo's speech bubble.
     const stale = document.getElementById('thinking-indicator'); if (stale) stale.remove();
     const m=document.getElementById('messages'),d=document.createElement('div'); d.className='msg msg-agent'; d.id='thinking-indicator';
-    d.innerHTML=RundockChatMarkup.thinkingIndicatorHtml(a);
+    d.innerHTML=RundockChatMarkup.thinkingIndicatorHtml(a, state.gettingReady);
     m.appendChild(d); scrollBottom();
   }
   // Show working status on the active agent (delegate or conversation agent)
@@ -176,7 +176,7 @@ function finishProcessing(convoId) {
   // button in it, which would then look like the focus being nowhere.
   const mayTakeFocus = messageFieldMayTakeFocus();
   const state = getConvoState(convoId);
-  state.isProcessing=false; state.currentStreamingMsg=null; state.hasStreamingBubble=false;
+  state.isProcessing=false; state.currentStreamingMsg=null; state.hasStreamingBubble=false; state.gettingReady=false;
   if(state.processingTimeout) { clearInterval(state.processingTimeout); state.processingTimeout=null; }
   workingConvos.delete(convoId);
   // If user isn't viewing this conversation, mark as unread
@@ -264,6 +264,7 @@ function handleActiveProcesses(active) {
     const state = getConvoState(proc.conversationId);
     if (!convo) continue;
     state.activeProcessId = proc.processId;
+    state.gettingReady = proc.gettingReady === true;
     if (proc.agentId) {
       state.activeAgentId = proc.agentId;
       state.delegationActive = !!proc.delegation;

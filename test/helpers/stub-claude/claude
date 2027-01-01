@@ -1268,6 +1268,12 @@ function toolError(id, said) {
 // but the ones in the background when a declaration was answered with success.
 // Each is reported killed, a foreground one's call answered first, and the
 // turn's result is an error (test/unit/stub-claude-declaration.test.js).
+//
+// THE CONNECTORS. "mcp_status" is answered the same way, and is kept out of
+// that log too. With no answer of its own it is a "success" that holds no list.
+// A scenario opts in to one with `{ "servers": [{ "name": ..., "status": ...,
+// "config": {...} }] }` in place of a word, which is answered as Claude Code
+// lists its connectors, each with its settings.
 const CONTROL_LOG = path.join(process.cwd(), 'stub-control.jsonl');
 const TASKS = new Map();
 const controlSeen = {};
@@ -1290,7 +1296,7 @@ function interruptHelpers() {
 function answerControl(msg) {
   const request = msg.request || {};
   try {
-    if (request.subtype !== 'initialize') fs.appendFileSync(CONTROL_LOG, JSON.stringify({ pid: process.pid, agent: AGENT, convo: process.env.RUNDOCK_CONVO_ID || null, ts: Date.now(), line: msg }) + '\n');
+    if (request.subtype !== 'initialize' && request.subtype !== 'mcp_status') fs.appendFileSync(CONTROL_LOG, JSON.stringify({ pid: process.pid, agent: AGENT, convo: process.env.RUNDOCK_CONVO_ID || null, ts: Date.now(), line: msg }) + '\n');
   } catch (e) { /* logging is best-effort */ }
   const control = scenarioTop().control || {};
   const said = [].concat(control[request.subtype] || 'success');
@@ -1301,6 +1307,7 @@ function answerControl(msg) {
   if (answer === 'success' && request.subtype === 'stop_task' && !task) answer = 'error';
   if (answer === 'none') return;
   if (request.subtype === 'initialize') { answerInitialize(msg, control, answer); return; }
+  if (answer.servers) { writeOut(JSON.stringify(fx.controlResponse(msg.request_id, 'success', { mcpServers: answer.servers })) + '\n'); return; }
   writeOut(JSON.stringify(fx.controlResponse(msg.request_id, answer)) + '\n');
   if (answer !== 'success') return;
   if (request.subtype === 'stop_task') {

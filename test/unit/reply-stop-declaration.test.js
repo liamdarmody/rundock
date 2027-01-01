@@ -64,6 +64,8 @@ function npmClaude(version) {
 
 // One start, with what was written to the process it started, in order.
 // `write` stands in for its stdin's own write; `stdin: null` is one with none.
+// The question whether its connectors have loaded is answered at once with an
+// error, so nothing waits, and is left out.
 // `written` is every write to any stream the start made, a stand-in's too.
 function start({ convo = 'c1', agent = 'wren', env, version = '2.1.318', write, stdin = true } = {}) {
   const rt = freshClaude();
@@ -72,7 +74,12 @@ function start({ convo = 'c1', agent = 'wren', env, version = '2.1.318', write, 
   const own = write || ((chunk, encoding, done) => { if (done) done(); return true; });
   const child = Object.assign(new EventEmitter(), {
     pid: undefined, stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true,
-    stdin: stdin ? Object.assign(new EventEmitter(), { write(chunk, encoding, done) { lines.push(chunk); return own.call(this, chunk, encoding, done); } }) : null,
+    stdin: stdin ? Object.assign(new EventEmitter(), { write(chunk, encoding, done) {
+      const asked = chunk.includes('"mcp_status"') && JSON.parse(chunk).request_id;
+      if (asked) { child.stdout.emit('data', `${JSON.stringify({ type: 'control_response', response: { subtype: 'error', request_id: asked } })}\n`); return true; }
+      lines.push(chunk);
+      return own.call(this, chunk, encoding, done);
+    } }) : null,
   });
   const started = [];
   const prev = rt.wireClaudeRuntimeDeps({
@@ -129,7 +136,7 @@ describe('the declaration', () => {
   // By design this passes before anything was declared. Its sibling, "a process
   // started for a conversation is written one initialize line, before its first
   // message", shares its setup and fails there.
-  test('with helpers off, a conversation\'s process is written nothing', () => {
+  test('with helpers off, a conversation\'s process is declared nothing', () => {
     helpers.HELPERS_ENABLED = false;
     try { assert.deepStrictEqual(start().lines, []); } finally { helpers.HELPERS_ENABLED = true; }
     assert.strictEqual(start().started.length, 1);
