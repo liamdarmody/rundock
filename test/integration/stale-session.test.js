@@ -998,6 +998,9 @@ describe('a refusal that reaches the pipe in pieces', () => {
   // moment apart.
   const WARNING = 'Warning: no stdin data received in 3s, proceeding without it\n';
 
+  /** What a person is shown of stderr: an error, or a notice for a warning. */
+  const fromStderr = (m) => m.type === 'error' || (m.type === 'system' && m.subtype === 'notice');
+
   /**
    * A delegate resumed by an id Claude Code no longer has, its stderr written
    * as `grouping` says, run until the turn started in its place has ended.
@@ -1022,7 +1025,7 @@ describe('a refusal that reaches the pipe in pieces', () => {
     const mine = messagesFor(convoId, since);
     return {
       convoId, since, dead, live,
-      shown: mine.filter(m => m.type === 'error').map(m => m.content),
+      shown: mine.filter(fromStderr).map(m => m.content),
       notices: mine.filter(m => m.subtype === 'session_expired').map(m => m.sessionId),
       info: mine.find(m => m.subtype === 'info') || null,
       kept: idsIn(stored(convoId)),
@@ -1057,6 +1060,17 @@ describe('a refusal that reaches the pipe in pieces', () => {
     h.reapConvo(r.convoId);
   });
 
+  test('an ordinary warning, the no stdin warning and the refusal in one write: recognized, nothing shown, forgotten once', async () => {
+    for (const [tag, ordinary, grouping] of [
+      ['n1', '\u26a0 The notes folder is nearly full\n', {}],
+      ['n2', 'Warning: the notes folder is nearly full\n', { refusalSplitAt: 12 }],
+    ]) {
+      const r = await refusedDelegate(tag, { refusalPreamble: ordinary + WARNING, refusalPreambleJoined: true, ...grouping });
+      assertRefusalHandled(r);
+      h.reapConvo(r.convoId);
+    }
+  });
+
   test('the refusal with no warning: recognized, nothing shown, forgotten once', async () => {
     const r = await refusedDelegate('g4', {});
     assertRefusalHandled(r);
@@ -1077,7 +1091,7 @@ describe('a refusal that reaches the pipe in pieces', () => {
     await waitForResult(convoId, 'LIVE-G5', since, 'the resumed turn answers');
     assert.ok(await h.waitUntil(() => !h.internal.chatProcesses.has(convoId), { timeout: 15000 }), 'the run has ended');
     await settled();
-    assert.deepStrictEqual(messagesFor(convoId, since).filter(m => m.type === 'error').map(m => m.content), [], 'the warning is not shown');
+    assert.deepStrictEqual(messagesFor(convoId, since).filter(fromStderr).map(m => m.content), [], 'the warning is not shown');
     assert.ok(!messagesFor(convoId, since).some(m => m.subtype === 'session_expired' || m.subtype === 'info'), 'nothing is forgotten or started again');
     assert.ok(idsIn(stored(convoId)).includes('live-orch-g5'), 'the session is kept');
     assert.deepStrictEqual(spawnsFor(convoId).map(i => i.resume), ['live-orch-g5'], 'resumed once');
@@ -1093,7 +1107,7 @@ describe('a refusal that reaches the pipe in pieces', () => {
     const since = client.messages.length;
     client.send({ type: 'chat', conversationId: convoId, agent: 'chief-of-staff', content: 'ASK-G6 hi', sessionId: 'live-orch-g6' });
     await client.waitForEvent('system', 'done', convoId, { since, label: 'the failed turn ends', timeout: 15000 });
-    assert.deepStrictEqual(messagesFor(convoId, since).filter(m => m.type === 'error').map(m => m.content),
+    assert.deepStrictEqual(messagesFor(convoId, since).filter(fromStderr).map(m => m.content),
       ['Error: the run stopped before it could answer\n'], 'the error is shown once, without the warning');
     assert.ok(!messagesFor(convoId, since).some(m => m.subtype === 'session_expired'), 'and nothing is forgotten');
     assert.ok(idsIn(stored(convoId)).includes('live-orch-g6'));
@@ -1149,7 +1163,7 @@ describe('a refusal that reaches the pipe in pieces', () => {
     const since = await refusedRestore('g8', convoId);
     const said = messagesFor(convoId, since).filter(m => m.subtype === 'notice' && /no longer available/.test(m.content || ''));
     assert.strictEqual(said.length, 1, 'the person is told once that it was not resumed');
-    assert.deepStrictEqual(messagesFor(convoId, since).filter(m => m.type === 'error').map(m => m.content), [], 'the warning is not shown');
+    assert.deepStrictEqual(messagesFor(convoId, since).filter(m => fromStderr(m) && !said.includes(m)).map(m => m.content), [], 'the warning is not shown');
     assertNoRawRefusal(convoId, since);
     assert.deepStrictEqual(messagesFor(convoId, since).filter(m => m.subtype === 'session_expired').map(m => m.sessionId), ['dead-orch-g8']);
     assert.deepStrictEqual(idsIn(stored(convoId)), [], 'the dead id is forgotten');
@@ -1194,7 +1208,7 @@ describe('a refusal that reaches the pipe in pieces', () => {
     assert.ok(await h.waitUntil(() => !h.internal.chatProcesses.has(convoId), { timeout: 15000 }), 'the run has ended');
     await settled();
     const mine = messagesFor(convoId, since);
-    assert.deepStrictEqual(mine.filter(m => m.type === 'error').map(m => m.content), [], 'no piece of the warning is shown');
+    assert.deepStrictEqual(mine.filter(fromStderr).map(m => m.content), [], 'no piece of the warning is shown');
     assert.ok(!mine.some(m => m.subtype === 'session_expired' || m.subtype === 'info'), 'nothing is forgotten or started again');
     assert.ok(idsIn(stored(convoId)).includes(live), 'the session is kept');
     assert.deepStrictEqual(spawnsFor(convoId).map(i => i.resume), [live], 'resumed once');
@@ -1241,31 +1255,42 @@ describe('a refusal that reaches the pipe in pieces', () => {
     client.send({ type: 'chat', conversationId: convoId, agent: 'chief-of-staff', content: 'ASK-W7 hi', sessionId: 'live-orch-w7' });
     await client.waitForEvent('system', 'done', convoId, { since, label: 'the failed turn ends', timeout: 15000 });
     await settled();
-    assert.deepStrictEqual(messagesFor(convoId, since).filter(m => m.type === 'error').map(m => m.content),
+    assert.deepStrictEqual(messagesFor(convoId, since).filter(fromStderr).map(m => m.content),
       ['Error: the run stopped before it could answer\n'], 'the error is shown, and the unfinished opening of the warning is not');
     assert.ok(!messagesFor(convoId, since).some(m => m.subtype === 'session_expired'), 'and nothing is forgotten');
     assert.ok(idsIn(stored(convoId)).includes('live-orch-w7'));
     h.reapConvo(convoId);
   });
 
+  /** A run that fails with `chunks` written to its stderr, a pipe write each: what it showed, as [kind, content]. */
+  async function failedRun(tag, chunks) {
+    const convoId = h.freshConvoId(`stale-grouped-${tag}`);
+    const live = `live-orch-${tag}`;
+    seed(convoId, { agentId: 'chief-of-staff', sessionId: live, sessionIds: [{ agentId: 'chief-of-staff', sessionId: live }] });
+    scenario([{ match: { resume: true, promptIncludes: `ASK-${tag}` }, crash: 1, stderrChunks: chunks }], []);
+    const since = client.messages.length;
+    client.send({ type: 'chat', conversationId: convoId, agent: 'chief-of-staff', content: `ASK-${tag} hi`, sessionId: live });
+    await client.waitForEvent('system', 'done', convoId, { since, label: 'the failed turn ends', timeout: 15000 });
+    await settled();
+    const mine = messagesFor(convoId, since);
+    assert.ok(!mine.some(m => m.subtype === 'session_expired'), 'nothing is forgotten');
+    assert.ok(idsIn(stored(convoId)).includes(live));
+    h.reapConvo(convoId);
+    return mine.filter(fromStderr).map(m => [m.subtype || m.type, m.content]);
+  }
+
   test('stderr that only began like the warning is shown whole as soon as it is clearly something else', async () => {
     // Its line is never finished, so only its own words can let it out: an
     // opening held until a newline, or until the stream ends, is never shown.
-    const convoId = h.freshConvoId('stale-grouped-w8');
-    seed(convoId, { agentId: 'chief-of-staff', sessionId: 'live-orch-w8', sessionIds: [{ agentId: 'chief-of-staff', sessionId: 'live-orch-w8' }] });
-    scenario([
-      { match: { resume: true, promptIncludes: 'ASK-W8' }, crash: 1, stderrChunks: ['Warning:', ' the configuration file could not be read'] },
-    ], []);
-    const since = client.messages.length;
-    client.send({ type: 'chat', conversationId: convoId, agent: 'chief-of-staff', content: 'ASK-W8 hi', sessionId: 'live-orch-w8' });
-    await client.waitForEvent('system', 'done', convoId, { since, label: 'the failed turn ends', timeout: 15000 });
-    await settled();
-    const shown = messagesFor(convoId, since).filter(m => m.type === 'error').map(m => m.content);
-    assert.strictEqual(shown.join(''), 'Warning: the configuration file could not be read', 'all of it is shown, once');
-    assert.ok(shown[0].startsWith('Warning: the'), `its opening is shown with the words that proved it is not the warning, never on its own: ${JSON.stringify(shown)}`);
-    assert.ok(!messagesFor(convoId, since).some(m => m.subtype === 'session_expired'), 'and nothing is forgotten');
-    assert.ok(idsIn(stored(convoId)).includes('live-orch-w8'));
-    h.reapConvo(convoId);
+    const shown = await failedRun('w8', ['Warn', 'ed twice that the configuration file could not be read']);
+    assert.ok(shown.every(([kind]) => kind === 'error'), 'it is no warning, so it is an error');
+    assert.strictEqual(shown.map(([, text]) => text).join(''), 'Warned twice that the configuration file could not be read', 'all of it is shown, once');
+    assert.ok(shown[0][1].startsWith('Warned'), `its opening is shown with the words that proved it is not the warning, never on its own: ${JSON.stringify(shown)}`);
+  });
+
+  test('another warning that is never finished is one notice, whole, when the stream ends', async () => {
+    assert.deepStrictEqual(await failedRun('w9', ['Warning:', ' the configuration file could not be read']),
+      [['notice', 'Warning: the configuration file could not be read']]);
   });
 });
 
