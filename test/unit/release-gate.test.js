@@ -476,6 +476,56 @@ describe('publish binds the tag before flipping the draft flag', () => {
     assert.strictEqual(result.tag, 'v0.11.7');
     assert.ok(api.calls.some(c => c.method === 'PATCH' && c.body && c.body.draft === false));
   });
+
+  test('the notes check, the read, the tag and the draft flag, in that order and nothing else', () => {
+    const api = fakeApi({ releases: [OLD_PUBLISHED, DRAFT_ON_JUNK_TAG] });
+    publishRelease('0.11.7', { api, log: () => {}, checkNotes: (version) => api.calls.push({ notes: version }) });
+    const releases = 'repos/liamdarmody/rundock/releases';
+    assert.deepStrictEqual(api.calls, [
+      { notes: '0.11.7' },
+      { method: 'GET', path: releases, body: undefined },
+      { method: 'PATCH', path: `${releases}/42`, body: { tag_name: 'v0.11.7' } },
+      { method: 'PATCH', path: `${releases}/42`, body: { draft: false } },
+    ]);
+  });
+
+  // What execFileSync throws when gh fails: its message opens with the
+  // command, and stderr holds gh's own words.
+  function failingAt(nth, stderr) {
+    const api = fakeApi({ releases: [DRAFT_ON_JUNK_TAG] });
+    const thrown = Object.assign(new Error(`Command failed: gh api -F draft=false\n${stderr}`), { stderr });
+    const failing = (...args) => {
+      const answer = api(...args);
+      if (api.calls.length === nth) throw thrown;
+      return answer;
+    };
+    const failure = (() => {
+      try { publishRelease('0.11.7', { api: failing, log: () => {}, checkNotes: noNotesCheck }); } catch (err) { return err; }
+      return null;
+    })();
+    assert.strictEqual(api.calls.length, nth, 'nothing is called after the failure');
+    return { failure, thrown };
+  }
+
+  test('a certificate failure at any call names the sandbox, says nothing was published, and ends with what gh said', () => {
+    const said = 'Get "https://api.github.com/repos": tls: failed to verify certificate: x509: OSStatus -26276';
+    for (const nth of [1, 2, 3]) {
+      const { message } = failingAt(nth, `${said}\n`).failure;
+      assert.match(message, /likely cause is a sandbox[\s\S]*publish has to run outside it[\s\S]*Nothing was published/, `call ${nth}`);
+      assert.ok(message.endsWith(`\n${said}`), message);
+      assert.doesNotMatch(message, /draft=false/, 'the command that publishes is not printed');
+    }
+  });
+
+  test('any other failure is passed on as it came', () => {
+    for (const said of ['gh: Not Found (HTTP 404)', 'error connecting to api.github.com']) {
+      for (const nth of [1, 2, 3]) {
+        const { failure, thrown } = failingAt(nth, said);
+        assert.strictEqual(failure, thrown);
+        assert.doesNotMatch(failure.message, /sandbox/i);
+      }
+    }
+  });
 });
 
 describe('publish refuses to run without a fresh, version-matched confirmation', () => {
