@@ -18,7 +18,7 @@ const path = require('node:path');
 const WebSocket = require('ws');
 const credentials = require('./credentials.js');
 
-const PORT = Number(process.env.E2E_PORT || 34517);
+const { PORT } = credentials;
 const STUB_VERSION = '2.1.318-stub';
 const WORDS = 'Earlier messages were summarised to make room';
 const LIVE = 'Summarising earlier messages…';
