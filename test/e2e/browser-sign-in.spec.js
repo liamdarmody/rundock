@@ -17,14 +17,18 @@ const { spawn } = require('node:child_process');
 const { latestSignInLink } = require('../../scripts/sign-in-link.js');
 
 const ROOT = path.join(__dirname, '..', '..');
-const PORT = Number(process.env.E2E_PORT || 34517) + 1;
-const BASE = `http://localhost:${PORT}`;
 const RESTARTED = 'Rundock restarted. Open it from the link in your terminal';
 const NEVER = 'Open Rundock from the link in your terminal';
 
 let home;
 let workspace;
 let server = null;
+// The first start asks for port 0, so the system gives the server a free one.
+// The port it got and its address are then read from the link it prints, and a
+// restart asks for that same port: an open tab can only reconnect to the
+// address it has.
+let port = 0;
+let BASE = null;
 const used = new Set();
 
 function start() {
@@ -33,7 +37,7 @@ function start() {
       env: {
         ...process.env,
         PATH: path.join(ROOT, 'test', 'helpers', 'stub-claude') + path.delimiter + process.env.PATH,
-        PORT: String(PORT), HOME: home, USERPROFILE: home, WORKSPACE: workspace,
+        PORT: String(port), HOME: home, USERPROFILE: home, WORKSPACE: workspace,
         // Keeps the recent-workspaces and sign-in files in this disposable
         // home rather than the checkout. It does not make this the desktop
         // app: only running inside Electron does that.
@@ -94,7 +98,11 @@ test.describe.serial('browser mode: the printed link', () => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'rundock-signin-home-'));
     workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'rundock-signin-ws-'));
     fs.writeFileSync(path.join(workspace, 'CLAUDE.md'), '# Sign-in workspace\n');
+    port = 0;
     server = await start();
+    const address = new URL(server.link());
+    port = Number(address.port);
+    BASE = address.origin;
   });
   test.afterAll(async () => {
     await stop();
