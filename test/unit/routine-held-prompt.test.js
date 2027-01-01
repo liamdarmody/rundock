@@ -67,7 +67,7 @@ const delays = () => [...timers.values()].map((t) => t.ms);
 const asked = (child, subtype) => child.wrote.find((l) => l.request && l.request.subtype === subtype).request_id;
 const line = (child, subtype, response) => Buffer.from(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: asked(child, subtype), response } }) + '\n');
 const lists = (child, ...names) => child.stdout.emit('data', line(child, 'initialize', { agents: names.map((name) => ({ name })) }));
-const connectors = (child, ...statuses) => child.stdout.emit('data', line(child, 'mcp_status', { mcpServers: statuses.map((status) => ({ status })) }));
+const connectors = (child, ...statuses) => child.stdout.emit('data', line(child, 'mcp_status', { mcpServers: statuses.map((status, i) => ({ name: `connector ${i}`, status })) }));
 const prompts = (child) => child.wrote.filter((l) => l.type === 'user').map((l) => l.message.content);
 const record = () => sched.readRunRecords()[0];
 const sessionOf = (child) => child.args[child.args.indexOf('--session-id') + 1];
