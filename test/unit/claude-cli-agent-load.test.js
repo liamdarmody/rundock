@@ -104,6 +104,29 @@ describe('the test stub, run as a routine is run, ends as Claude Code ended', ()
   }
 });
 
+// With its prompt held Claude Code refuses nothing: what it lists in answer to
+// `initialize` is how a routine learns that its agent's file did not load. So
+// the stub, started and asked the same way, lists what Claude Code listed. What
+// the scheduler does with each list is in routine-held-prompt.test.js.
+describe('the test stub, started with its prompt held, lists the agents Claude Code listed', () => {
+  const { routineArgv } = require('../tools/claude-cli-agent-load-probe.js');
+  const STUB = path.join(__dirname, '..', 'helpers', 'stub-claude', 'claude');
+  for (const c of AS_AGENT) {
+    test(c.name, () => {
+      assert.strictEqual(c.observed.listed.split(', ').includes(c.agent), c.observed.loaded, 'Claude Code listed the agent when its file loads, and only then');
+      const ws = workspaceFor(c, 'rundock-agent-load-held-');
+      fs.writeFileSync(path.join(ws, 'stub-scenario.json'), JSON.stringify({ loadAgentFiles: true }));
+      const ran = spawnSync(process.execPath, [STUB, ...routineArgv(ws, randomUUID(), c.agent, true)], {
+        cwd: ws, env: { ...process.env, HOME: makeTempDir('rundock-agent-load-held-home-') }, encoding: 'utf8', timeout: 30000,
+        input: `${JSON.stringify({ type: 'control_request', request_id: 'loaded', request: { subtype: 'initialize' } })}\n`,
+      });
+      const answer = ran.stdout.split('\n').filter((l) => l.includes('"loaded"')).map((l) => JSON.parse(l).response.response);
+      assert.strictEqual(answer.length, 1, `one answer: ${ran.stderr}`);
+      assert.strictEqual(answer[0].agents.map((a) => a.name).sort().join(', '), c.observed.listed);
+    });
+  }
+});
+
 // Claude Code finds an agent by the name: line in its file, not by the file's
 // name on disk, and so do the stub and the reading.
 test('an agent is found by its name line, whatever its file is called', () => {

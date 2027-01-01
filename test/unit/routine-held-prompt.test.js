@@ -14,6 +14,8 @@ const config = require('../../lib/config.js');
 const claude = require('../../lib/runtime/claude.js');
 const { dropHeld } = require('../../lib/runtime/connector-wait.js');
 const { makeTempDir, cleanup } = require('../helpers/workspace.js');
+const { routineArgv } = require('../tools/claude-cli-agent-load-probe.js');
+const MEASURED = require('../fixtures/claude-cli-agent-load.json').cases.filter((c) => c.agent !== null);
 after(cleanup);
 
 const SCHEDULER_KEY = require.resolve('../../lib/scheduler.js');
@@ -56,7 +58,7 @@ afterEach(() => {
   if (prev.cached) require.cache[SCHEDULER_KEY] = prev.cached; else delete require.cache[SCHEDULER_KEY];
 });
 
-const start = () => { sched.executeRoutine(AGENT, { name: 'r', prompt: 'do the work' }, KEY); return children[0]; };
+const start = (agent = AGENT) => { sched.executeRoutine(agent, { name: 'r', prompt: 'do the work' }, KEY); return children[0]; };
 const fire = (ms) => { const [t] = [...timers.values()].filter((x) => x.ms === ms).slice(-1); assert.ok(t, `a timer of ${ms} ms`); timers.delete(t); t.fn(); };
 const delays = () => [...timers.values()].map((t) => t.ms);
 const asked = (child, subtype) => child.wrote.find((l) => l.request && l.request.subtype === subtype).request_id;
@@ -84,6 +86,21 @@ test('the prompt goes once the agent is listed, and stdin is ended once it is wr
   child.emit('close', 0);
   assert.deepStrictEqual([record().status, children.length, timers.size], ['succeeded', 1, 0]);
 });
+
+// What the real Claude Code listed for each agent file, as
+// test/tools/claude-cli-agent-load-probe.js recorded it.
+for (const c of MEASURED) {
+  test(`given what Claude Code listed, the prompt ${c.observed.loaded ? 'goes' : 'is not sent and the routine starts again'}: ${c.name}`, () => {
+    const child = start({ ...AGENT, name: c.agent });
+    const args = child.args.filter((a) => a !== claude.INHERIT_MARKER);
+    assert.deepStrictEqual(args.slice(args.indexOf('--print')), routineArgv('', sessionOf(child), c.agent, true).slice(2), 'started as the probe started it');
+    connectors(child, 'connected');
+    lists(child, ...c.observed.listed.split(', '));
+    assert.deepStrictEqual([prompts(child), signals], c.observed.loaded ? [['do the work'], []] : [[], [[0, 'SIGTERM']]]);
+    child.emit('exit', 0);
+    assert.deepStrictEqual(children.slice(1).map((next) => next.args.at(-1)), c.observed.loaded ? [] : ['do the work']);
+  });
+}
 
 test('stdin stays open while a connector holds the prompt', () => {
   const child = start();
