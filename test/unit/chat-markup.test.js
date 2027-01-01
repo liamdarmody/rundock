@@ -147,7 +147,7 @@ test('userBubbleHtml renders a bare bubble with no sender line', () => {
 
 // ── module shape ────────────────────────────────────────────────────────────
 
-test('module exports exactly its ten helpers and nothing else', () => {
+test('module exports exactly its eleven helpers and nothing else', () => {
   // The surface is enumerated so adding a public helper is a deliberate edit
   // to this test rather than a side effect.
   assert.deepStrictEqual(Object.keys(require('../../public/chat-markup.js')).sort(), [
@@ -162,6 +162,7 @@ test('module exports exactly its ten helpers and nothing else', () => {
     // tests reach the rule itself rather than only its effect on one builder.
     'safeColour',
     'thinkingIndicatorHtml',
+    'thinkingWords',
     'userBubbleHtml',
   ]);
 });

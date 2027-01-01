@@ -79,6 +79,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
+const { answering } = require('../helpers/routine-child.js');
 const { execFileSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -166,13 +167,16 @@ async function aRun(t, drive, { seam = true } = {}) {
   const prevClaudeDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
   const children = [];
   const signalled = [];
-  claude.spawnClaude = (args, options) => {
+  // The process started with the prompt held ends at once, its agent not
+  // loaded, so `children` starts with the one given its prompt on the command
+  // line, which is the one Claude Code refuses.
+  claude.spawnClaude = answering((args, options) => {
     const child = new EventEmitter();
     children.push({ fd: options.stdio[2], child });
     // The plain session a refused run falls back to ends by itself.
     if (children.length > 1) setImmediate(() => child.emit('close', 0));
     return child;
-  };
+  }, { loads: false });
   claude.killProcessTree = (...how) => { signalled.push(how); };
 
   const cached = require.cache[SCHEDULER_KEY];
@@ -229,11 +233,11 @@ async function aRun(t, drive, { seam = true } = {}) {
     });
     assert.ok(ended(), 'every case ends its run');
     assert.deepStrictEqual(signalled, [], 'nothing was stopped, so nothing was signalled');
-    assert.strictEqual(taken.length, children.length, 'the ending read back each child\'s capture once');
+    assert.strictEqual(taken.length, children.length + 1, 'the ending read back each child\'s capture once, the held one\'s first');
     const runs = path.join(ws, '.rundock', 'runs');
     const [record] = fs.readdirSync(runs).filter((n) => n.endsWith('.json'))
       .map((n) => JSON.parse(fs.readFileSync(path.join(runs, n), 'utf8')));
-    return { record, children: children.length, captureLeft: fs.existsSync(file), said: taken[0] };
+    return { record, children: children.length, captureLeft: fs.existsSync(file), said: taken[1] };
   } finally {
     claude.spawnClaude = realSpawn;
     claude.killProcessTree = realKill;

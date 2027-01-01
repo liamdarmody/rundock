@@ -79,11 +79,10 @@ after(async () => {
   await h.shutdown();
 });
 
-// The child the routine with this prompt started. The prompt is the last
-// argument, so a spawn is identified by what it was asked to do rather than by
-// a flag this file is asserting about.
+// The child the routine with this prompt started. A spawn is identified by
+// what it was asked to do rather than by a flag this file is asserting about.
 async function spawnFor(prompt, previous = 0) {
-  const matching = () => h.readInvocations().filter(i => Array.isArray(i.argv) && i.argv[i.argv.length - 1] === prompt);
+  const matching = () => h.readInvocations().filter(i => h.askedFor(i) === prompt);
   assert.ok(await h.waitUntil(() => matching().length > previous, 10000), `a child was started for "${prompt}"`);
   return matching()[previous];
 }
@@ -115,7 +114,7 @@ test('a file that loads is run as its agent, once, with no fallback and no notic
   assert.strictEqual(agentFlag(spawn.argv), WRITER);
   await settle(`${WRITER}:sweep`);
   await h.delay(200);
-  const spawns = h.readInvocations().filter(i => Array.isArray(i.argv) && i.argv[i.argv.length - 1] === 'writer sweep');
+  const spawns = h.readInvocations().filter(i => h.askedFor(i) === 'writer sweep');
   assert.strictEqual(spawns.length, 1, 'one child, and no plain session after it');
   const record = scheduler.readRunRecords().find(r => r.sessionId === spawn.argv[spawn.argv.indexOf('--session-id') + 1]);
   assert.ok(record, 'the run left its record');

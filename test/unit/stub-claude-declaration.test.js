@@ -172,3 +172,16 @@ test('each line read is logged only when the scenario asks, and an initialize is
   assert.deepStrictEqual(asked.log('stub-stdin.jsonl').map((l) => [l.agent, l.convo, l.line]), [['wren', 'c1', JSON.stringify(declare())], ['wren', 'c1', JSON.stringify(interrupt())]]);
   assert.deepStrictEqual(other.log('stub-stdin.jsonl'), []);
 });
+
+test('an mcp_status line is answered with no list unless the scenario gives one, in turn, and is never logged as a stop is', async () => {
+  const ask = (id) => ({ type: 'control_request', request_id: id, request: { subtype: 'mcp_status' } });
+  const answered = async (stub, id) => { stub.send(ask(id)); return (await stub.wait(answerTo(id), id)).response; };
+  const plain = start({ rules: [] });
+  assert.deepStrictEqual(await answered(plain, 'a'), { subtype: 'success', request_id: 'a' });
+  const loading = [{ name: 'notes', status: 'pending', config: { url: 'https://example.com' } }];
+  const listed = start({ rules: [], control: { mcp_status: [{ servers: loading }, { servers: [] }, 'error'] } });
+  assert.deepStrictEqual((await answered(listed, 'a')).response, { mcpServers: loading });
+  assert.deepStrictEqual((await answered(listed, 'b')).response, { mcpServers: [] });
+  assert.deepStrictEqual([(await answered(listed, 'c')).subtype, (await answered(listed, 'd')).subtype], ['error', 'error'], 'the last one is kept');
+  for (const stub of [plain, listed]) assert.deepStrictEqual(stub.log('stub-control.jsonl'), []);
+});

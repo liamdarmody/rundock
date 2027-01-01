@@ -835,7 +835,7 @@ function replayConversationInto(el, c) {
     const m = c.messages[i];
     if (m.role === 'user') addUserMsg(m.content, false, c.id);
     else if (m.role === 'agent') addAgentMsg(m.content, m.agentId, false, m.timestamp || null);
-    else if (m.type === 'compaction') { if (typeof m.key === 'string' && m.key) el.appendChild(createSummarisedDivider({ key: m.key })); }
+    else if (m.type === 'compaction') appendSummarised(el, m.key);
     else if (m.type === 'delegation') { const n = buildDelegateStoppedNotice(m.content || ''); n.style.animation = 'none'; el.appendChild(n); }
     else if (m.type === 'overlap') { const n = buildOverlapNotice(m.content || ''); n.style.animation = 'none'; el.appendChild(n); }
     else if (m.type === 'helpers') { const p = typeof RundockRoomPanel !== 'undefined' && RundockRoomPanel.recorded(c.id, m.helpers, m.agentId); if (p) el.appendChild(p); }
@@ -936,7 +936,7 @@ function openConversation(id, withAnchor) {
       // shows a bare "Thinking", and the activity can land in the wrong one.
       const stale2 = document.getElementById('thinking-indicator'); if (stale2) stale2.remove();
       const d=document.createElement('div'); d.className='msg msg-agent'; d.id='thinking-indicator';
-      d.innerHTML=RundockChatMarkup.thinkingIndicatorHtml(a);
+      d.innerHTML=RundockChatMarkup.thinkingIndicatorHtml(a, state.gettingReady);
       m2.appendChild(d);
     }
   } else {

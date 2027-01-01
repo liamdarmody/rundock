@@ -19,7 +19,7 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SERVER = path.join(REPO_ROOT, 'server.js');
 const SCHEDULER = path.join(REPO_ROOT, 'lib', 'scheduler.js');
 
-// Dedicated capture port, deliberately distinct from the e2e port (34517) so
+// Dedicated capture port. The e2e suite takes a free port of its own, so
 // captures and the e2e suite can run at the same time.
 export const CAPTURE_PORT = Number(process.env.RUNDOCK_CAPTURE_PORT || 34519);
 

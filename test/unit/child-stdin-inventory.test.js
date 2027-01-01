@@ -17,6 +17,8 @@
 //   - `an entry's process`: the process of a conversation entry, and every
 //     entry is given its process from spawnClaude (checked below, for every
 //     entry the app makes);
+//   - `handed by its start`: the process spawnClaude hands on, or returns,
+//     once its stdin has its handler (checked below);
 //   - `the app-server`: the Codex app-server, whose process is set in one
 //     place, from the spawn that is guarded.
 // Then the start paths themselves: spawnClaude and the app-server's spawn give
@@ -41,6 +43,7 @@ const STARTED_HERE = 'started here';
 const OWN_START = 'its own start';
 const ENTRY = "an entry's process";
 const APP_SERVER = 'the app-server';
+const HANDED = 'handed by its start';
 
 const WRITES = [
   { at: 'server.js | message chat | existing.process.stdin.write', from: ENTRY, what: "a follow-up to the conversation's live process" },
@@ -59,6 +62,9 @@ const WRITES = [
   { at: 'lib/delegation/helpers.js | sendStop | entry.process.stdin.write', from: ENTRY, what: 'the control line that stops one helper, to the lead it runs under' },
   { at: 'lib/protocol/handlers/process-control.js | stopReply | entry.process.stdin.write', from: ENTRY, what: "the control line that ends a lead's reply while its helpers run" },
   { at: 'lib/runtime/claude.js | spawnClaude | proc.stdin.write', from: OWN_START, what: "what each conversation's process is told before its first message" },
+  { at: 'lib/runtime/connector-wait.js | waitForConnectors | proc.stdin.write', from: HANDED, what: 'the question whether its connectors have loaded' },
+  { at: 'lib/runtime/held-prompt.js | holdPrompt | proc.stdin.write #1', from: HANDED, what: "a routine's prompt, once it may have it" },
+  { at: 'lib/runtime/held-prompt.js | holdPrompt | proc.stdin.write #2', from: HANDED, what: "the question which agents a routine's process loaded" },
   { at: 'codex-appserver.js | _writeLine | proc.stdin.write', from: APP_SERVER, what: 'every request and notification to the Codex app-server' },
 ];
 
@@ -77,14 +83,16 @@ const GUARDED_STAND_INS = [
   { file: 'lib/runtime/claude.js', fn: 'spawnClaude', made: 'unstarted(refusal)', name: 'standIn', stands: 'a Claude Code below the version floor' },
 ];
 
-// The three places that replace a stdin's write: the handler itself, the
+// The four places that replace a stdin's write: the handler itself, the
 // answer-file guard, which wraps the write the handler has already wrapped,
-// and the note of what Rundock did with the last reply's team markers, which
-// wraps both and calls through to them.
+// the note of what Rundock did with the last reply's team markers, which
+// wraps both and calls through to them, and the wait for connectors, which
+// wraps all three and calls through once a message is let go.
 const WRITE_WRAPPERS = [
   'lib/runtime/child-stdin.js | guardChildStdin',
   'lib/runtime/claude-turn-guard.js | watchClaudeTurns',
   'lib/agents/team-notes.js | noteOnNextMessage',
+  'lib/runtime/connector-wait.js | waitForConnectors',
 ];
 
 // ── Reading the source ──
@@ -296,7 +304,7 @@ describe('every write to a child\'s stdin goes to a child whose stdin was given 
     // A pattern that stopped matching would find nothing and pass the lines
     // above; the scan is held to the inventory's exact size.
     assert.strictEqual(found.length, listed.length);
-    assert.strictEqual(found.length, 17);
+    assert.strictEqual(found.length, 20);
   });
 
   test('a write to a child started here writes to what spawnClaude returned', () => {
@@ -317,6 +325,19 @@ describe('every write to a child\'s stdin goes to a child whose stdin was given 
       const guardAt = s.lines.findIndex((l, i) => i > s.start && /(?<![\w$.])guardChildStdin\(proc\b/.test(l));
       assert.ok(guardAt > s.start && guardAt < s.line, `${s.at} (line ${s.line + 1}) comes after guardChildStdin(proc) (line ${guardAt + 1})`);
     }
+  });
+
+  test('the process the wait for connectors writes to is handed to it by its start, after its stdin was given its handler', () => {
+    const calls = sitesOf(/(?<![\w$])(waitForConnectors\(proc)(?=[,)])/g).filter((s) => s.file !== 'lib/runtime/connector-wait.js');
+    assert.deepStrictEqual(calls.map((s) => [s.file, s.fn]), [['lib/runtime/claude.js', 'spawnClaude'], ['lib/runtime/held-prompt.js', 'holdPrompt']]);
+    const guardAt = calls[0].lines.findIndex((l, i) => i > calls[0].start && /(?<![\w$.])guardChildStdin\(proc\b/.test(l));
+    assert.ok(guardAt > calls[0].start && guardAt < calls[0].line);
+    // A routine's process reaches holdPrompt as what spawnClaude returned.
+    const held = sitesOf(/(?<![\w$.])(holdPrompt\(proc)(?=,)/g).filter((s) => s.file !== 'lib/runtime/held-prompt.js');
+    assert.deepStrictEqual(held.map((s) => [s.file, s.fn]), [['lib/scheduler.js', 'beginRun']]);
+    const sets = held[0].lines.slice(held[0].start, held[0].line).filter((l) => /(?<![\w$.])proc\s*=(?!=)/.test(l));
+    assert.strictEqual(sets.length, 1, 'set once');
+    assert.match(sets[0], /(?<![\w$.])spawnClaude\(/);
   });
 
   test('every conversation entry the app makes is given its process from spawnClaude', () => {

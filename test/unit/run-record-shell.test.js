@@ -18,6 +18,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
+const { answering } = require('../helpers/routine-child.js');
 
 const { _internal: srv } = require('../../server.js');
 const { makeWorkspace, standardTeam, cleanup } = require('../helpers/workspace.js');
@@ -48,7 +49,7 @@ function withReader(observation, workspace, fn) {
   const cachedScheduler = require.cache[SCHEDULER_KEY];
   const prevClaudeDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
   const seen = { child: null, reads: 0 };
-  claude.spawnClaude = () => { seen.child = new EventEmitter(); return seen.child; };
+  claude.spawnClaude = answering(() => { seen.child = new EventEmitter(); return seen.child; });
   transcript.readSessionTranscript = () => { seen.reads++; return observation; };
   try {
     delete require.cache[SCHEDULER_KEY];

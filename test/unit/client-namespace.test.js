@@ -32,6 +32,7 @@ const MANIFEST = {
     "addSystemMsg",
     "addUserMsg",
     "agentDisplayName",
+    "appendSummarised",
     "buildActivitySummary",
     "buildDelegateStoppedNotice",
     "buildDelegationDivider",

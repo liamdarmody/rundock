@@ -86,12 +86,14 @@ const spawns = (convo) => h.readInvocations().filter((i) => i.env && i.env.RUNDO
 
 // What each process of a conversation read on its stdin, in the order the
 // processes started: a declaration as its exact request, and anything else as
-// its type. Only for a scenario that logs it.
+// its type. Only for a scenario that logs it. Each is also asked, once it is
+// declared to, whether its connectors have loaded.
 const read = (convo) => spawns(convo).map((i) => h.readStdinLines().filter((l) => l.pid === i.pid).map((l) => {
   const line = JSON.parse(l.line);
   return line.type === 'control_request' ? line.request : line.type;
 }));
 const DECLARED = { subtype: 'initialize', perTaskStopAffordance: true };
+const CONNECTORS = { subtype: 'mcp_status' };
 const LOGGED = { logStdin: true };
 
 test('a lead, the teammate it hands over to and the lead started again are each declared to once, before their first message', async () => {
@@ -105,7 +107,7 @@ test('a lead, the teammate it hands over to and the lead started again are each 
   say(convo, 'declare the chain');
   await until(() => read(convo).length === 3 && read(convo).every((lines) => lines.includes('user')), 'Wren, Ash and Wren again each read a message');
   assert.deepStrictEqual(spawns(convo).map((i) => [i.agent, i.resume !== null]), [['wren', false], ['ash', false], ['wren', true]]);
-  assert.deepStrictEqual(read(convo), Array(3).fill([DECLARED, 'user']));
+  assert.deepStrictEqual(read(convo), Array(3).fill([DECLARED, CONNECTORS, 'user']));
 });
 
 test('a resumed lead, and one started for a single message, are declared to once, before that message', async () => {
@@ -114,10 +116,10 @@ test('a resumed lead, and one started for a single message, are declared to once
   const since = say(convo, 'carry on', { sessionId: 'stub-prior-session' });
   await until(() => dones(convo, since).length === 1, 'the resumed lead answered');
   assert.strictEqual(spawns(convo)[0].resume, 'stub-prior-session');
-  assert.deepStrictEqual(read(convo), [[DECLARED, 'user']]);
+  assert.deepStrictEqual(read(convo), [[DECLARED, CONNECTORS, 'user']]);
   const next = say(convo, 'carry on, and on');
   await until(() => dones(convo, next).length === 1, 'and answered again');
-  assert.deepStrictEqual(read(convo), [[DECLARED, 'user', 'user']], 'a later message is declared to nobody');
+  assert.deepStrictEqual(read(convo), [[DECLARED, CONNECTORS, 'user', 'user']], 'a later message is declared to nobody');
 
   const single = open('declare-single');
   process.env.RUNDOCK_LEGACY_SPAWN = '1';
@@ -128,7 +130,7 @@ test('a resumed lead, and one started for a single message, are declared to once
     delete process.env.RUNDOCK_LEGACY_SPAWN;
   }
   assert.ok(spawns(single)[0].print, 'by a process of its own');
-  assert.deepStrictEqual(read(single), [[DECLARED, 'user']]);
+  assert.deepStrictEqual(read(single), [[DECLARED, CONNECTORS, 'user']]);
 });
 
 // By design this passes before anything was declared. Its sibling, "a resumed
@@ -157,7 +159,7 @@ for (const [how, tail] of [['whole', ANSWER], ['cut short', ANSWER.slice(0, -30)
     const since = say(convo, 'end with it');
     await until(() => dones(convo, since).length === 1, 'its process ended');
     assert.deepStrictEqual(of(convo, since, (m) => m.type === 'control_response' || m.type === 'raw'), []);
-    assert.deepStrictEqual(read(convo), [[DECLARED, 'user']], 'and it was declared to');
+    assert.deepStrictEqual(read(convo), [[DECLARED, CONNECTORS, 'user']], 'and it was declared to');
   });
 }
 

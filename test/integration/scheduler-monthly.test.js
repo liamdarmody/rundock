@@ -40,8 +40,8 @@ const ROUTINES = {
   ledger: { name: 'report', prompt: 'ledger report body' },
   // Its child crashes.
   breaker: { name: 'report', prompt: 'breaker report body' },
-  // Its start throws: the prompt reaches spawn as an argument Node refuses.
-  thrower: { name: 'report', prompt: `thrower${NUL}body` },
+  // Its start throws: the model reaches spawn as an argument Node refuses.
+  thrower: { name: 'report', prompt: 'thrower body', model: `thrower${NUL}model` },
 };
 const KEYS = { ledger: 'ledger:report', breaker: 'breaker:report', thrower: 'thrower:report' };
 const QUIET = 'on day 1 of every month at 00:00';
@@ -57,7 +57,7 @@ let prevDeps = null;
 function fileFor(slug, schedule, fields = {}) {
   const r = ROUTINES[slug];
   return agentFile({
-    name: slug, type: 'specialist', order: Object.keys(ROUTINES).indexOf(slug) + 1,
+    name: slug, type: 'specialist', model: r.model, order: Object.keys(ROUTINES).indexOf(slug) + 1,
     routines: [{ name: r.name, schedule, prompt: r.prompt, enabled: true, ...fields }],
   });
 }

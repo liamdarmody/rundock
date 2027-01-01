@@ -1031,6 +1031,7 @@ describe('a monthly row, out of a real roster', () => {
 const SCHEDULER_KEY = require.resolve('../../lib/scheduler.js');
 const CLAUDE_KEY = require.resolve('../../lib/runtime/claude.js');
 const { EventEmitter } = require('node:events');
+const { answering } = require('../helpers/routine-child.js');
 const { handleSaveRoutine, handleSetRoutineSchedule } = require('../../lib/protocol/handlers/team.js');
 
 function withPrivateScheduler(fn) {
@@ -1038,13 +1039,13 @@ function withPrivateScheduler(fn) {
   const claude = require(CLAUDE_KEY);
   const real = { spawnClaude: claude.spawnClaude, killProcessTree: claude.killProcessTree };
   const prevClaudeDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
-  claude.spawnClaude = () => {
+  claude.spawnClaude = answering(() => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
     children.push(child);
     return child;
-  };
+  });
   claude.killProcessTree = () => {};
   const cached = require.cache[SCHEDULER_KEY];
   delete require.cache[SCHEDULER_KEY];

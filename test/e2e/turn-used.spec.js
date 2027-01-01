@@ -28,7 +28,7 @@ const credentials = require('./credentials.js');
 // Playwright hides Chromium's scrollbars, and then they take no space.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
-const PORT = Number(process.env.E2E_PORT || 34517);
+const { PORT } = credentials;
 const STUB_VERSION = '2.1.318-stub';
 const CODEX_STUB_VERSION = '0.0.0-stub';
 const CODEX_AGENT = 'ash';

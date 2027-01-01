@@ -59,23 +59,26 @@ const QUIET_BODY = 'quiet body';
 // Every envelope the stub emits carries the stdout payload (two text deltas,
 // the consolidated assistant message, the result), so what reaches stdout is
 // several times this. The assertions below read the real figures.
-const PAYLOAD = 'v'.repeat(200 * 1024);
+const PAYLOAD = 'v'.repeat(400 * 1024);
 const ERR_PAYLOAD = 'e'.repeat(300 * 1024);
 
 // The two volumes the hazard was characterised by, when the pipes were open
 // and unread: 128 KB of output finished in 26 ms, 160 KB never finished at
 // all.
 //
-// WHAT THESE CAN AND CANNOT MEAN HERE. Under the fix the child's output goes
-// to the null device, so nothing in this file observes a buffer filling: what
-// is asserted below is volume EMITTED, and these two numbers are the reason
-// that figure is worth asserting rather than a capacity being measured. They
+// WHAT THESE CAN AND CANNOT MEAN HERE. The child's stdout is a pipe the
+// scheduler reads to the end, and its stderr a file, so nothing in this file
+// observes a buffer filling: what is asserted below is volume EMITTED, and
+// these two numbers are the reason that figure is worth asserting rather than
+// a capacity being measured. They
 // are the thresholds a piped run was measured against, kept so that a run
 // which emits far more than the larger one is known to be a run the hazard
 // would have caught. Both margins here are several times the observed
 // capacity.
 const FINISHED_WHEN_PIPED = 128 * 1024;
 const HUNG_WHEN_PIPED = 160 * 1024;
+// A volume no buffer between the two processes could be holding.
+const A_LOT = 1024 * 1024;
 
 // October 2026, local components, so the fixture is timezone-independent.
 function dayAt(day, hour, minute) { return new Date(2026, 9, day, hour, minute, 0); }
@@ -163,10 +166,9 @@ function settled(key) {
   });
 }
 
-// Every spawn carrying this prompt. The routine spawn passes the prompt as the
-// last positional argument and the stub logs its whole argv.
+// Every spawn that was given this prompt.
 function spawns(prompt) {
-  return h.readInvocations().filter(i => (i.argv || []).includes(prompt));
+  return h.readInvocations().filter(i => h.askedFor(i) === prompt);
 }
 
 function outputsFor(agent) {
@@ -203,8 +205,8 @@ test('a routine whose output floods the pipe completes, records its outcome, and
   // both and only one of them is on the obvious path back.
   const loudOut = outputsFor('loud');
   assert.strictEqual(loudOut.length, 1, 'the loud child finished writing exactly once');
-  assert.ok(loudOut[0].stdoutBytes > HUNG_WHEN_PIPED,
-    `the child emitted ${loudOut[0].stdoutBytes} bytes on stdout, which is past the `
+  assert.ok(loudOut[0].stdoutBytes > A_LOT,
+    `the child emitted ${loudOut[0].stdoutBytes} bytes on stdout, which is far past the `
     + `${HUNG_WHEN_PIPED} that never closed while the pipes were open and unread`);
   assert.ok(loudOut[0].stderrBytes > HUNG_WHEN_PIPED,
     `and ${loudOut[0].stderrBytes} bytes on stderr, past the same figure: an unread `

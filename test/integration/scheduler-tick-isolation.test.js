@@ -12,7 +12,7 @@
 // the same thing happened again.
 //
 // THE THROW HERE IS REAL, which is why this sits at the integration level
-// rather than against the unit suite's fake spawn. A prompt carrying a NUL
+// rather than against the unit suite's fake spawn. A model carrying a NUL
 // byte reaches spawn as an argument Node refuses, and spawn throws
 // ERR_INVALID_ARG_VALUE synchronously, through the whole production path with
 // nothing stood in for. Measured against the unfixed tick: the tick threw out
@@ -80,10 +80,10 @@ before(async () => {
         name: 'mute', type: 'specialist', order: 1,
         routines: [{ name: 'mute-check', schedule: 'every day at 09:00', enabled: true }],
       }),
-      // The thrower. Its prompt reaches spawn as an argument Node refuses.
+      // The thrower. Its model reaches spawn as an argument Node refuses.
       faulty: agentFile({
-        name: 'faulty', type: 'specialist', order: 2,
-        routines: [{ name: 'faulty-check', schedule: 'every day at 09:00', prompt: `bad${NUL}body`, enabled: true }],
+        name: 'faulty', type: 'specialist', order: 2, model: `bad${NUL}model`,
+        routines: [{ name: 'faulty-check', schedule: 'every day at 09:00', prompt: 'faulty body', enabled: true }],
       }),
       // The control, declared LAST so it is only ever reached by a pass that
       // survived both of the routines above it.
