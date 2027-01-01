@@ -289,7 +289,7 @@ What Rundock does record:
 - A `notice` on the run's record, written only when Claude Code could not load the agent file and the run went ahead as a plain session: see [Scheduler behaviour](#scheduler-behaviour).
 - An `error` string, written only when a start never produced a subprocess at all. A routine whose spawn throws is recorded as `failed` with the reason the failure gave, and with a `duration` of zero, because nothing ran. Its `lastRun` is the instant the start was attempted, so the ordinary guard holds it for the rest of its period rather than retrying it every 60 seconds; the next period attempts it again. One routine failing this way does not stop any other routine on the same tick.
 
-These fields update in the Routines panel and on the agent profile in real time over the WebSocket, except after a failed start, which the next update carries.
+These fields update in the Routines panel and on the agent profile in real time over the WebSocket, after a failed start as after any other.
 
 ### A run can say it failed
 

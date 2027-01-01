@@ -104,6 +104,8 @@ const EXPECTED_TYPES = [
   // Routines off on this computer, for the open workspace. Pressed by
   // test/unit/routines-here.test.js.
   'set_routines_here',
+  // Pressed by test/integration/failing-routine-notice.test.js.
+  'dismiss_failing_routine',
   'search_conversations', 'search_universal', 'get_session_history',
   'save_file', 'create_path', 'reveal_in_finder',
   // Named sources for an extension view, pressed by
