@@ -81,8 +81,11 @@ describe('the innerHTML inventory', () => {
     // file path and every diff line through esc(), the rest fixed copy and a
     // constant icon), and the reply bubble below it, emptied before the reply
     // streams in.
-    assert.strictEqual(t.total, 130, 'first-party assignments under public/');
-    assert.strictEqual(t.byGroup.a, 92, 'group (a): closed with a stated reason');
+    //
+    // 131 when the notice that a routine is failing took one (a: its constant
+    // warning icon; every word in it is set as text).
+    assert.strictEqual(t.total, 131, 'first-party assignments under public/');
+    assert.strictEqual(t.byGroup.a, 93, 'group (a): closed with a stated reason');
     assert.strictEqual(t.byGroup.b, 38, 'group (b): fixed');
     assert.strictEqual(t.byGroup.a + t.byGroup.b, t.total, 'every site is in exactly one group');
   });

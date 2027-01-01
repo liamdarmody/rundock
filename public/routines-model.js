@@ -1506,7 +1506,7 @@
   return {
     OUTCOMES, LEAD, HERE, EMPTY, ACTION_PROBLEM, NOT_ENABLED, SCHEDULE_PROBLEM, PROMPT_PROBLEM, NOT_SERVED, CATCH_UP_AFTER_MS,
     actionProblem, emptyState, header, hereSwitch, hereProblem,
-    dayWords, clockWords, zoneWords, timeWords, workspaceWords, workspaceNames,
+    dayWords, clockWords, dateWords, rowClock, zoneWords, timeWords, workspaceWords, workspaceNames,
     scheduleWords, routineSentence, sentenceParts,
     RUN_STATUS_WORDS, REFUSALS_UNDERSTOOD, PAUSED_WORDS, RUNNING_WORDS,
     outcomeOf, lastCompletedRunFailed, anyFailure, runStatus, nextRunLabel, enableOffer, approvalOffer, pausedState, liveRun, runControl, scheduleProblem, promptProblem, isServed, workspaceNote, somethingElseStopsIt, orderByNextRun, row, deleteConfirmation,
