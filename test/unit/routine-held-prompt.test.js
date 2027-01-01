@@ -58,6 +58,7 @@ afterEach(() => {
 
 const start = () => { sched.executeRoutine(AGENT, { name: 'r', prompt: 'do the work' }, KEY); return children[0]; };
 const fire = (ms) => { const [t] = [...timers.values()].filter((x) => x.ms === ms).slice(-1); assert.ok(t, `a timer of ${ms} ms`); timers.delete(t); t.fn(); };
+const delays = () => [...timers.values()].map((t) => t.ms);
 const asked = (child, subtype) => child.wrote.find((l) => l.request && l.request.subtype === subtype).request_id;
 const line = (child, subtype, response) => Buffer.from(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: asked(child, subtype), response } }) + '\n');
 const lists = (child, ...names) => child.stdout.emit('data', line(child, 'initialize', { agents: names.map((name) => ({ name })) }));
@@ -127,16 +128,17 @@ test('with no answer 20 seconds after the start the process is stopped, by force
   assert.deepStrictEqual([children.length, timers.size], [2, 0]);
 });
 
-for (const [when, reach, signal] of [
-  ['before the agents are known', () => {}, 'SIGTERM'],
-  ['while a connector is loading', (c) => { lists(c, NAME); connectors(c, 'pending'); }, 'SIGTERM'],
-  ['while the process is being stopped to start the routine again', (c) => lists(c, 'claude'), 'SIGKILL'],
+for (const [when, reach, signal, left] of [
+  ['before the agents are known', () => {}, 'SIGTERM', [2000]],
+  ['while a connector is loading', (c) => { lists(c, NAME); connectors(c, 'pending'); }, 'SIGTERM', [2000]],
+  ['while the process is being stopped to start the routine again', (c) => lists(c, 'claude'), 'SIGKILL', []],
 ]) {
   test(`a stop ${when}: no prompt, no second process, no timer, and a run recorded as stopped`, () => {
     const child = start();
     reach(child);
     assert.strictEqual(sched.cancelRun(sched.runningRuns()[0].id), true);
-    assert.deepStrictEqual([signals.at(-1), timers.size], [[0, signal], 0]);
+    // The one timer left forces the end, and goes with the process.
+    assert.deepStrictEqual([signals.at(-1), delays()], [[0, signal], left]);
     // Answers already on their way.
     lists(child, NAME);
     connectors(child, 'connected');
@@ -145,6 +147,28 @@ for (const [when, reach, signal] of [
     assert.deepStrictEqual([prompts(child), children.length, timers.size, record().status], [[], 1, 0, 'cancelled']);
   });
 }
+
+test('a process that ignores a stop while its prompt is held is ended by force, with no second request', () => {
+  const child = start();
+  lists(child, NAME);
+  connectors(child, 'pending');
+  sched.cancelRun(sched.runningRuns()[0].id);
+  fire(2000);
+  assert.deepStrictEqual(signals, [[0, 'SIGTERM'], [0, 'SIGKILL']]);
+  child.emit('exit', null);
+  assert.deepStrictEqual([record().status, sched.runningRuns().length, children.length, timers.size], ['cancelled', 0, 1, 0]);
+});
+
+test('a stop once the prompt is written asks the process to end, and nothing forces it', () => {
+  const child = start();
+  lists(child, NAME);
+  connectors(child, 'connected');
+  assert.deepStrictEqual(prompts(child), ['do the work']);
+  sched.cancelRun(sched.runningRuns()[0].id);
+  assert.deepStrictEqual([signals, timers.size], [[[0, 'SIGTERM']], 0]);
+  child.emit('exit', null);
+  assert.strictEqual(record().status, 'cancelled');
+});
 
 test('a process that ends cleanly with its prompt still held did nothing, and the run says so', () => {
   const child = start();
