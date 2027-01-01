@@ -8,20 +8,24 @@
 // person's file with an empty one, or made a new empty file.
 //
 // WHAT IS ASSERTED, AND WHERE. On the files in the workspace, byte for byte,
-// on the line a window is sent and the one the history keeps, on the cards
-// raised in a hand-off, and on the exact prompt the next turn is sent.
+// on the line each of two windows is sent, on the history a window is sent when
+// it opens the conversation again, on the cards raised in a hand-off, and on
+// the exact prompt the next turn is sent.
 const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const h = require('../helpers/harness.js');
+const fx = require('../fixtures/stream-json.js');
 const { agentFile, standardTeam } = require('../helpers/workspace.js');
 
-let client;
+let client; // the window that sends every message
+let other; // a second window, which only watches
 before(async () => {
   await h.boot({ agents: standardTeam() });
   client = await h.connect();
+  other = await h.connect();
 });
 after(async () => h.shutdown());
 
@@ -68,30 +72,48 @@ async function chat(convoId, agent, content) {
   client.send({ type: 'chat', conversationId: convoId, agent, content });
   await client.waitFor((m) => m.type === 'result' && m._conversationId === convoId, { since, timeout: 8000, label: `the reply to "${content}"` });
 }
-// What the conversation's windows were sent for its changes, once `n` have come.
+// What a window was sent for the conversation's changes, once `n` have come.
 const OUTCOMES = ['agent_saved', 'skill_saved', 'agent_deleted', 'skill_deleted', 'agent_error', 'skill_error'];
-async function sent(convoId, n) {
-  const mine = () => client.messages.filter((m) => OUTCOMES.includes(m.type) && m.conversationId === convoId);
+async function sent(convoId, n, from = client) {
+  const mine = () => from.messages.filter((m) => OUTCOMES.includes(m.type) && m.conversationId === convoId);
   assert.ok(await h.waitUntil(() => mine().length >= n, { timeout: 8000 }), `${n} outcome(s) sent (got ${JSON.stringify(mine())})`);
   return mine();
 }
 const error = (kind, convoId, message) => ({ type: `${kind}_error`, message, conversationId: convoId });
-const storedLines = (convoId) => (h.internal.convoTranscripts.get(convoId) || []).filter((t) => t.type === 'team').map((t) => t.text);
+// The lines about the team in the history a window is sent when it opens the
+// conversation again. The server answers from its copy in memory when it has
+// one, so that copy is dropped first and the answer comes from the stored file.
+async function reopened(convoId, from) {
+  h.internal.convoTranscripts.delete(convoId);
+  const since = from.messages.length;
+  from.send({ type: 'get_session_history', conversationId: convoId, sessionIds: [], limit: 200 });
+  const { msg } = await from.waitFor((m) => m.type === 'session_history' && m.conversationId === convoId, { since, label: 'the history' });
+  assert.ok(msg.messages.some((m) => m.role === 'user'), 'the history holds the conversation');
+  return msg.messages.filter((m) => m.type === 'team').map((m) => m.content);
+}
+// Each window was sent exactly these refusals, and the history keeps exactly
+// their lines. The history is asked for on the same socket, so anything sent
+// before its answer has arrived by the time the window's messages are read.
+async function toldAndKept(kind, convoId, lines) {
+  for (const [label, window] of [['the window that sent the message', client], ['the other window', other]]) {
+    await sent(convoId, lines.length, window);
+    assert.deepStrictEqual(await reopened(convoId, window), lines, `${label}: the history keeps one line for each`);
+    assert.deepStrictEqual(await sent(convoId, lines.length, window), lines.map((l) => error(kind, convoId, l)), `${label}: one line for each, to this conversation`);
+  }
+}
 const promptWith = (token) => h.readPrompts().filter((p) => p.prompt.includes(token)).map((p) => p.prompt);
 
 for (const kind of ['agent', 'skill']) {
   describe(`In a conversation with Doc, an empty ${kind} save`, () => {
     for (const [what, body] of Object.entries(NOTHING)) {
-      test(`${what}: the file is as it was, and the person is told live and in the history`, async () => {
+      test(`${what}: the file is as it was, and each window is told live and in the history`, async () => {
         const convoId = h.freshConvoId('empty');
         const before = seed(kind, 'helper');
         replies('rundock-guide', { 'EMPTY-ONE': `Updating it.\n${save(kind, 'helper', body)}` });
         try {
           await chat(convoId, 'rundock-guide', 'EMPTY-ONE update it');
-          const told = await sent(convoId, 1);
+          await toldAndKept(kind, convoId, [line(kind, 'helper')]);
           assert.deepStrictEqual(fs.readFileSync(KINDS[kind].file('helper')), before, 'the file is byte for byte as it was');
-          assert.deepStrictEqual(told, [error(kind, convoId, line(kind, 'helper'))], 'one line, to this conversation');
-          assert.deepStrictEqual(storedLines(convoId), [line(kind, 'helper')], 'and the history keeps it');
         } finally {
           clear(convoId, kind, 'helper');
         }
@@ -138,6 +160,35 @@ for (const kind of ['agent', 'skill']) {
         h.clearPrompts();
       }
     });
+
+    // Rundock acts on a reply when its result arrives. One that never gets
+    // there asked for nothing, so there is nothing to refuse or to tell.
+    test('in a turn that dies before its result changes nothing, and nothing is sent or kept about it', async () => {
+      const convoId = h.freshConvoId('died');
+      const before = seed(kind, 'helper');
+      const streamed = [fx.contentBlockStartText(), fx.textDelta(`Updating it.\n${save(kind, 'helper', '')}`)].map((e) => JSON.stringify(e)).join('\n');
+      h.writeScenario([
+        { match: { agent: 'rundock-guide', promptIncludes: 'DIED-ONE' }, crash: 1, crashTail: `${streamed}\n{"type":"stream_event"` },
+        { match: { agent: 'rundock-guide', promptIncludes: 'DIED-TWO' }, turn: [{ text: 'Here again.' }] },
+      ]);
+      try {
+        const since = client.messages.length;
+        client.send({ type: 'chat', conversationId: convoId, agent: 'rundock-guide', content: 'DIED-ONE update it' });
+        await client.waitFor((m) => m.type === 'stream_event' && m._conversationId === convoId && JSON.stringify(m).includes(`/RUNDOCK:${KINDS[kind].marker}`), { since, label: 'the whole save block' });
+        const { msg: done } = await client.waitFor((m) => m.type === 'system' && m.subtype === 'done' && m._conversationId === convoId, { since, label: 'the end of the turn' });
+        assert.strictEqual(done.code, 1, 'the runtime died');
+        await h.delay(300);
+        assert.deepStrictEqual(client.messages.filter((m) => m.type === 'result' && m._conversationId === convoId), [], 'with no result');
+        assert.deepStrictEqual(fs.readFileSync(KINDS[kind].file('helper')), before, 'the file is byte for byte as it was');
+        await toldAndKept(kind, convoId, []);
+        await chat(convoId, 'rundock-guide', 'DIED-TWO are you there?');
+        const [next] = promptWith('DIED-TWO');
+        assert.ok(next && !next.includes('WHAT RUNDOCK DID'), `the next message says nothing of it (got ${JSON.stringify(next)})`);
+      } finally {
+        clear(convoId, kind, 'helper');
+        h.clearPrompts();
+      }
+    });
   });
 }
 
@@ -165,10 +216,10 @@ describe('An empty save refused for another reason keeps that reason\'s line', (
   });
 });
 
+const isCard = (convoId) => (m) => m.type === 'control_request' && m._conversationId === convoId;
 describe('In a hand-off, an empty save raises no card', () => {
-  const isCard = (convoId) => (m) => m.type === 'control_request' && m._conversationId === convoId;
   for (const kind of ['agent', 'skill']) {
-    test(`${kind}: nothing is changed or made, the person is told, and so is the agent handed the conversation back`, async () => {
+    test(`${kind}: nothing is changed or made, each window is told, and so is the agent handed the conversation back`, async () => {
       const convoId = h.freshConvoId('handoff');
       const before = seed(kind, 'helper');
       h.writeScenario([
@@ -185,13 +236,39 @@ describe('In a hand-off, an empty save raises no card', () => {
         assert.ok(await h.waitUntil(() => cards().length > 0 || handBacks().length > 0, { timeout: 15000 }), 'Doc\'s reply was acted on');
         assert.deepStrictEqual(cards(), [], 'no card was raised');
         const lines = [line(kind, 'helper'), line(kind, 'notes')];
-        assert.deepStrictEqual(await sent(convoId, 2), lines.map((l) => error(kind, convoId, l)), 'one line for each, to this conversation');
-        assert.deepStrictEqual(storedLines(convoId), lines, 'and the history keeps both');
+        await toldAndKept(kind, convoId, lines);
         assert.ok(handBacks()[0].startsWith(note(failed(kind, 'helper'), failed(kind, 'notes'))), `the hand-back opens with both (got ${JSON.stringify(handBacks()[0].slice(0, 400))})`);
         assert.deepStrictEqual(fs.readFileSync(KINDS[kind].file('helper')), before, 'the file is byte for byte as it was');
         assert.strictEqual(fs.existsSync(KINDS[kind].root('notes')), false, 'and nothing was made');
       } finally {
         clear(convoId, kind, 'helper', 'notes');
+        h.clearPrompts();
+      }
+    });
+  }
+});
+
+describe('In a hand-off, a save with content is written once its card is allowed', () => {
+  for (const kind of ['agent', 'skill']) {
+    test(`${kind}: the file holds exactly the bytes of the save`, async () => {
+      const convoId = h.freshConvoId('allowed');
+      const before = seed(kind, 'helper');
+      h.writeScenario([
+        { match: { agent: 'chief-of-staff', promptIncludes: 'ALLOWED-ASK' },
+          turn: [{ agentTool: { subagent_type: 'rundock-guide', prompt: 'ALLOWED-BRIEF change the team' } }] },
+        { match: { agent: 'rundock-guide', promptIncludes: 'ALLOWED-BRIEF' }, turn: [{ text: `Updating it.\n${saveWhole(kind, 'helper', 'After.')}` }] },
+        { match: { agent: 'chief-of-staff', promptIncludes: '[SYSTEM: pipeline-complete]' }, turn: [{ text: '<silent>' }] },
+      ]);
+      try {
+        const since = client.messages.length;
+        client.send({ type: 'chat', conversationId: convoId, agent: 'chief-of-staff', content: 'ALLOWED-ASK change the team' });
+        const { msg: card } = await client.waitFor(isCard(convoId), { since, timeout: 15000, label: 'the card' });
+        assert.deepStrictEqual(fs.readFileSync(KINDS[kind].file('helper')), before, 'nothing is written while the card waits');
+        client.send({ type: 'permission_response', requestId: card.request_id, conversationId: convoId, allow: true, card: true });
+        assert.deepStrictEqual((await sent(convoId, 1)).map((m) => [m.type, m.updated]), [[`${kind}_saved`, true]], 'saved over the one there');
+        assert.deepStrictEqual(fs.readFileSync(KINDS[kind].file('helper')), Buffer.from(KINDS[kind].body('helper', 'After.')), 'byte for byte what was saved');
+      } finally {
+        clear(convoId, kind, 'helper');
         h.clearPrompts();
       }
     });
