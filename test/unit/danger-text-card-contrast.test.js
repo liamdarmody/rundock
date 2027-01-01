@@ -93,6 +93,7 @@ const twoPlaces = (x) => Math.round(x * 100) / 100;
 // [use, token, surface, needs, dark, light]
 const USES = [
   ['notice lead', '--danger-text-card', '--card', 4.5, 4.97, 5.31],
+  ['failed row', '--danger-text-card', '--card', 4.5, 4.97, 5.31],
   ['notice body', '--text-2-strong', '--card', 4.5, 4.70, 5.02],
   ['late line, lead word', '--text-1', '--elevated', 4.5, 12.79, 17.40],
   ['late line, text', '--text-2-strong', '--elevated', 4.5, 5.55, 5.86],
@@ -145,6 +146,12 @@ describe('the rules that draw them read those tokens', () => {
     assert.strictEqual(css.get('.schedule-problem-lead').get('color'), 'var(--danger-text-card)');
     assert.ok(css.has('.schedule-problem-body'), 'routines.css has no rule for the notice body');
     assert.strictEqual(css.get('.schedule-problem-body').get('color'), 'var(--text-2-strong)');
+  });
+
+  test('a failed run on a routine\'s row, whose surface is the card', () => {
+    const css = rules('public/styles/views/routines.css');
+    assert.strictEqual(css.get('.run-status.failed').get('color'), 'var(--danger-text-card)');
+    assert.strictEqual(css.get('.routine-row').get('background'), 'var(--card)');
   });
 
   test('the late line on a run, on its elevated surface', () => {

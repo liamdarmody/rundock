@@ -96,12 +96,12 @@ const MUTATIONS = [
   // ===== MATCHING THE TRANSCRIPT'S TURNS =====
   // Matched among the earlier lines too, a turn said in the same words as an
   // earlier one takes the earlier lines, and its own vanish.
-  [MERGE, 'a turn\'s message is matched among the earlier lines too',
-    "const match = pool.find(m => !m._used && m.role === 'user' &&",
-    "const match = jsonlPool.find(m => !m._used && m.role === 'user' &&"],
+  [MERGE_SERVER, 'a turn\'s message is matched among the earlier lines too',
+    'let match = lineFor(pool, transcript, i);',
+    'let match = lineFor(jsonlPool, transcript, i);'],
   [MERGE, 'a turn\'s reply is matched among the earlier lines too',
-    "const match = pool.find(m => !m._used && m.role === 'assistant' &&",
-    "const match = jsonlPool.find(m => !m._used && m.role === 'assistant' &&"],
+    'const match = pool.find((m) => isReplyLine(m, cleanPrefix));',
+    'const match = jsonlPool.find((m) => isReplyLine(m, cleanPrefix));'],
   // Walked from its place in a list that still holds the earlier history, a
   // turn's later stretches are skipped and lost.
   [MERGE, 'a turn\'s stretches are walked from its place in the whole list',
@@ -115,7 +115,7 @@ const MUTATIONS = [
     'jsonlPool.filter((m) => m._earlier);'],
   // A resumed session's new file repeats the lines before it.
   [MERGE, 'a line a resumed file repeats is shown twice',
-    '      if (seenLines.has(line)) continue;\n',
+    '          if (m.timestamp && nth <= (keptLines.get(line) || 0)) continue;\n',
     ''],
   // ===== RUNDOCK'S OWN LINES =====
   // A prompt behind a catch-up heading opens with the heading, not its tag:

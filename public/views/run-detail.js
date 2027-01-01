@@ -366,15 +366,15 @@ function runDetailTreeUpdated() {
  * run records are a separate store by design. The server resolves the newest
  * record for that routine, which is the same question the reader is asking.
  */
-function openRunDetail(agentId, routine) {
-  asked = { agentId, routine };
+function openRunDetail(agentId, routine, runId = null) {
+  asked = { agentId, routine, runId };
   record = undefined;
   stopRequested = false;
   // No section named here: showView resolves it from NAV_FOR_VIEW, which maps
   // run-detail to Routines because a run belongs to a routine.
   if (typeof showView === 'function') showView('run-detail');
   renderRunDetail();
-  if (typeof ws !== 'undefined' && ws) ws.send(JSON.stringify({ type: 'get_run', agentId, routine }));
+  if (typeof ws !== 'undefined' && ws) ws.send(JSON.stringify({ type: 'get_run', agentId, routine, ...(runId ? { runId } : {}) }));
 }
 
 /**
@@ -388,6 +388,9 @@ function openRunDetail(agentId, routine) {
 function runArrived(reply) {
   if (!asked || !reply) return;
   if (reply.agentId !== asked.agentId || reply.routine !== asked.routine) return;
+  // Nor is the routine's latest run, when one run was asked for by its id. A
+  // run asked for that way has ended, so neither ask again below names one.
+  if ((reply.runId || null) !== asked.runId) return;
   // `null` is kept as `null`: it means no record, which is a state of its own
   // and is not a run that changed nothing.
   record = reply.run === undefined ? null : reply.run;

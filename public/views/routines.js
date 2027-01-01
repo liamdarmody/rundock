@@ -345,6 +345,9 @@ function rowHtml(entry, index, withActions) {
     // r.state.lastRun, which is when a finished run ENDED.
     lastStart: r.lastStart,
     lastRunStatus: r.state ? r.state.status : null,
+    // Its failures in a row, kept here when its notice has been dismissed.
+    streak: typeof rosterFailing === 'undefined' ? null
+      : rosterFailing.find((f) => f.agentId === a.id && f.routine === r.name),
     lastSlot: r.lastSlot,
     missedSlot: r.missedSlot,
     nextRun: r.nextRun,
@@ -1130,8 +1133,83 @@ function renderHeldStrip(routines) {
   el.hidden = false;
 }
 
+// ONE NOTICE FOR EACH FAILING ROUTINE, above every view, from the list on the
+// roster. Drawn only in a window showing the workspace the server has open:
+// the list is that workspace's. `drawn` keeps each notice's element with what
+// it was drawn from, so a roster that changes nothing touches nothing, and a
+// screen reader is read only the notice that changed. Nothing here moves the
+// focus.
+let drawn = new Map();
+
+const WARNING = '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>'
+  + '<line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>';
+
+function failingHere() {
+  const roster = routinesRosterWorkspace();
+  const showing = typeof currentWorkspacePath !== 'undefined' ? currentWorkspacePath : null;
+  return roster && roster === showing && roster === routinesServingWorkspace() ? rosterFailing : [];
+}
+
+function renderFailingRoutines() {
+  const el = document.getElementById('failing-notices');
+  if (!el) return;
+  const clock = { now: routinesClock(), zone: routinesZone(), serverZone: routinesServerZone() };
+  const before = drawn;
+  drawn = new Map();
+  for (const failing of failingHere()) {
+    if (failing.dismissed) continue;
+    const words = RundockFailingRoutines.noticeWords(failing, clock);
+    const from = JSON.stringify([words, failing.runId, failing.streak]);
+    const key = JSON.stringify([failing.agentId, failing.routine]);
+    const old = before.get(key);
+    drawn.set(key, old && old.from === from ? old : { from, el: failingNotice(failing, words) });
+  }
+  const notices = [...drawn.values()].map((n) => n.el);
+  for (const child of [...el.children]) if (!notices.includes(child)) child.remove();
+  notices.forEach((notice, i) => { if (el.children[i] !== notice) el.insertBefore(notice, el.children[i] || null); });
+}
+
+// One notice, built from elements and text, so a routine's name, an agent's
+// and the reason the agent gave are never read as markup.
+function failingNotice(failing, words) {
+  const part = (tag, name, text) => {
+    const made = document.createElement(tag);
+    made.className = `failing-notice${name}`;
+    if (text) made.textContent = text;
+    return made;
+  };
+  const button = (name, text, label, onclick) => {
+    const made = part('button', name, text);
+    made.type = 'button';
+    made.setAttribute('aria-label', label);
+    made.onclick = onclick;
+    return made;
+  };
+  const icon = part('span', '-icon');
+  icon.setAttribute('aria-hidden', 'true');
+  icon.innerHTML = iconSvg(WARNING);
+  const reason = part('div', '-reason', words.said);
+  reason.append(part('span', '-said', words.reason));
+  const text = part('div', '-text');
+  text.append(part('div', '-title', words.title), ...(words.detail ? [part('div', '-detail', words.detail)] : []), reason);
+  const body = part('div', '-body');
+  body.append(text, button('-view', words.viewLabel, `${words.viewLabel} of ${failing.routine}`,
+    () => openRunDetail(failing.agentId, failing.routine, failing.runId)));
+  const notice = part('div', '');
+  notice.append(icon, body, button('-close', '\u00d7', words.closeLabel, () => {
+    if (typeof ws === 'undefined' || !ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({ type: 'dismiss_failing_routine', workspace: routinesRosterWorkspace(),
+      agentId: failing.agentId, routine: failing.routine, streak: failing.streak }));
+  }));
+  return notice;
+}
+
+// "today" is only true today: said again when a window left open overnight is
+// next looked at.
+if (typeof window !== 'undefined') window.addEventListener('focus', renderFailingRoutines);
+
 return {
-  renderRoutines, showRoutinesForAgent, renderHeldStrip,
+  renderRoutines, showRoutinesForAgent, renderHeldStrip, renderFailingRoutines,
   routinesAskDelete, routinesCancelDelete, routinesConfirmDelete, routinesSetPaused, routinesSetEnabled,
   routinesApprovePlan, routinesRunNow, routinesOpenSkill, routinesEditSchedule,
   routinesActionFailed, routinesActionCleared, routinesViewLastRun,

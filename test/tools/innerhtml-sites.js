@@ -234,6 +234,7 @@ const TABLE = {
     ['b', 'attr-escaper', 'the delete confirmation'],
     ['b', 'attr-escaper', 'the empty routines pane'],
     ['b', 'attr-escaper', 'the routines list'],
+    ['a', 'iconConst', 'the warning icon of a failing routine\'s notice'],
   ],
   'views/run-detail.js': [
     ['b', 'attr-escaper', 'the run detail, waiting state'],

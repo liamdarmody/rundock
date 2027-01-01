@@ -97,7 +97,7 @@
 .run-status.ok { font-weight: 600; color: var(--success-text); }
 .run-status.ok-quiet { font-weight: 500; color: var(--success-text); }
 .run-status.neutral { font-weight: 500; color: var(--text-2-strong); }
-.run-status.failed { font-weight: 600; color: var(--danger-text); }
+.run-status.failed { font-weight: 600; color: var(--danger-text-card); }
 /* A run in progress. Not one of the model's four tones (outcomeOf never
    returns while lastRunStatus is 'running'): this is the row's own "Still
    going" line, styled to match run-detail's .rd-chip.live on the same token. */
