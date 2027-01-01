@@ -363,6 +363,33 @@ test('the notice "You stopped rates" is drawn once, as a system notice, and isn\
   assert.deepStrictEqual(convoOf(convo).messages.map((m) => m.content), ['hello', 'One.']);
 });
 
+// A warning Claude Code wrote, as the server sends it, through the page's own
+// notice dispatch.
+function warned(convoId, content) {
+  const body = cut("if(d.subtype==='notice' && d.content && convoId) {", '\n      }', 'the notice dispatch');
+  new Function('d', 'convoId', 'convoState', 'executeEffects', body)(
+    { type: 'system', subtype: 'notice', content, _conversationId: convoId }, convoId, states, executeEffects);
+}
+
+test('a Claude Code warning in the conversation on screen is drawn there as it is, without "Error:"', () => {
+  for (const warning of ['\u26a0 The notes folder is nearly full', 'Warning: the notes folder is nearly full']) {
+    document.getElementById('messages').replaceChildren();
+    warned(fresh(), warning);
+    assert.strictEqual(document.getElementById('messages').textContent, warning);
+    assert.strictEqual(document.querySelectorAll('#messages .msg-system').length, 1);
+  }
+});
+
+test('a Claude Code warning in another conversation draws nothing in the one on screen', () => {
+  const other = fresh();
+  const onScreen = fresh(ASH);
+  lead(onScreen, 'One.');
+  const before = document.getElementById('messages').innerHTML;
+  assert.ok(before.includes('One.'));
+  warned(other, '\u26a0 The notes folder is nearly full');
+  assert.strictEqual(document.getElementById('messages').innerHTML, before);
+});
+
 // ── The composer's Stop ────────────────────────────────────────────────────
 
 describe('the composer\'s Stop', () => {

@@ -380,6 +380,202 @@ describe('stderr handling', () => {
   });
 });
 
+// Claude Code writes its warnings and its errors to the same stream. A line
+// that opens as a warning is a notice; every other line is still an error.
+describe('a warning on stderr is a notice, not an error', () => {
+  const YELLOW = '\x1b[33m';
+  const RESET = '\x1b[39m';
+  const SIGN = '\u26a0 Sandboxed commands can\'t read some files by default';
+  const WORDS = 'Warning: the notes folder is nearly full';
+
+  /** A process whose stderr is written as given, each write a string or bytes. */
+  function running(...writes) {
+    const entry = makeEntry();
+    const buf = srv.wireProcessHandlers(entry, 'convo-1', null, {});
+    const write = (...more) => { for (const w of more) entry.process.stderr.emit('data', Buffer.from(w)); };
+    write(...writes);
+    return { buf, write, end: () => entry.process.stderr.emit('end') };
+  }
+  const shown = (kind) => captured.filter(m => (kind === 'error' ? m.type === 'error' : m.type === 'system' && m.subtype === 'notice')).map(m => m.content);
+  const inOrder = () => captured.map(m => [m.type === 'error' ? 'error' : m.subtype, m.content]);
+
+  for (const [name, line, text] of [
+    ['the warning sign', SIGN, SIGN],
+    ['"Warning:"', WORDS, WORDS],
+    ['the warning sign after a color code', `${YELLOW}${SIGN}${RESET}`, SIGN],
+    ['"Warning:" after a color code', `\x1b[1;33mWarning:\x1b[0m the notes folder is nearly full`, WORDS],
+    ['"Warning:" after spaces and a color code', `  ${YELLOW} ${WORDS}`, `   ${WORDS}`],
+  ]) {
+    test(`a line that opens with ${name} is one notice with the whole line, and no error`, () => {
+      running(`${line}\n`);
+      assert.deepStrictEqual(captured, [{ type: 'system', subtype: 'notice', content: text, _conversationId: 'convo-1' }]);
+    });
+  }
+
+  test('color codes and blank lines around a warning add no empty error', () => {
+    running(`\n${YELLOW}${SIGN}${RESET}\n${YELLOW}${RESET}\n\n${WORDS}\n`);
+    assert.deepStrictEqual(inOrder(), [['notice', SIGN], ['notice', WORDS]]);
+  });
+
+  test('an error alone is an error, its blank lines and color codes kept', () => {
+    const text = `${YELLOW}Error: helper failed${RESET}\n\n    at notes.js:1\n`;
+    running(text);
+    assert.deepStrictEqual(inOrder(), [['error', text]]);
+  });
+
+  test('an error before a warning in the same write is an error, and the warning a notice', () => {
+    running(`helper failed\n${WORDS}\n`);
+    assert.deepStrictEqual(inOrder(), [['error', 'helper failed\n'], ['notice', WORDS]]);
+  });
+
+  test('an error after a warning in the same write is an error, and the warning a notice', () => {
+    running(`${SIGN}\nhelper failed\nat notes.js:1\n`);
+    assert.deepStrictEqual(inOrder(), [['notice', SIGN], ['error', 'helper failed\nat notes.js:1\n']]);
+  });
+
+  test('an error with "Warning:" or the warning sign later in its line is an error', () => {
+    const text = `helper failed: ${WORDS}\nnotes lost ${SIGN}\n`;
+    running(text);
+    assert.deepStrictEqual(inOrder(), [['error', text]]);
+  });
+
+  // The pipe can cut a line anywhere, the sign's three bytes included.
+  for (const [name, line, text, at] of [
+    ['after the first byte of the warning sign', SIGN, SIGN, 1],
+    ['after the second byte of the warning sign', SIGN, SIGN, 2],
+    ['inside "Warning:"', WORDS, WORDS, 'Warn'.length],
+    ['just after "Warning:"', WORDS, WORDS, 'Warning:'.length],
+    ['later in a line that opens with the sign', SIGN, SIGN, 20],
+    ['later in a line that opens with "Warning:"', WORDS, WORDS, 20],
+    ['inside the color code before it', `${YELLOW}${WORDS}`, WORDS, 3],
+    ['after the spaces before it', `  ${WORDS}`, `  ${WORDS}`, 2],
+  ]) {
+    test(`a warning cut ${name} is one notice with the whole line, sent when the line ends`, () => {
+      const bytes = Buffer.from(`${line}\n`);
+      const p = running(bytes.subarray(0, at), bytes.subarray(at, -1));
+      assert.deepStrictEqual(captured, [], 'nothing is shown while the line is unfinished');
+      p.write(bytes.subarray(-1));
+      p.end();
+      assert.deepStrictEqual(inOrder(), [['notice', text]]);
+      assert.strictEqual(p.buf.value, `${line}\n`, 'what callers read holds the whole line, its characters unbroken');
+
+      captured = [];
+      running(bytes.subarray(0, at), bytes.subarray(at));
+      assert.deepStrictEqual(inOrder(), [['notice', text]], 'and the same when its second write ends the line');
+    });
+  }
+
+  for (const [name, line] of [['the warning sign', SIGN], ['"Warning:"', WORDS]]) {
+    test(`a warning that opens with ${name} and never ends is a notice when the stream ends`, () => {
+      const p = running(`helper failed\n${line.slice(0, 15)}`, line.slice(15));
+      assert.deepStrictEqual(inOrder(), [['error', 'helper failed\n']]);
+      p.end();
+      assert.deepStrictEqual(inOrder(), [['error', 'helper failed\n'], ['notice', line]]);
+    });
+  }
+
+  test('an error cut into pieces loses nothing, and its start is shown with the words that proved it is no warning', () => {
+    const p = running('Warn', 'ed twice: ', ' ', `${WORDS}`, '\n', '  ', '\x1b[3', '1mhelper failed', '\n');
+    p.end();
+    assert.deepStrictEqual(shown('notice'), []);
+    assert.strictEqual(shown('error').join(''), `Warned twice:  ${WORDS}\n  \x1b[31mhelper failed\n`);
+    assert.strictEqual(shown('error')[0], 'Warned twice: ');
+  });
+
+  test('a character of an error cut between writes is shown unbroken', () => {
+    const bytes = Buffer.from('the caf\u00e9 notes are gone\n');
+    running(bytes.subarray(0, 8), bytes.subarray(8));
+    assert.strictEqual(shown('error').join(''), 'the caf\u00e9 notes are gone\n');
+  });
+
+  test('a stream that ends inside the warning sign shows no error', () => {
+    running(Buffer.from(SIGN).subarray(0, 2)).end();
+    assert.deepStrictEqual(captured, []);
+  });
+
+  test('a warning held beside what could still be a refused resume goes out in order, each line as its own kind', () => {
+    const p = running(`${SIGN}\nhelper failed\n${WORDS}\nNo con`);
+    assert.deepStrictEqual(captured, []);
+    p.write('nection to the service\n');
+    assert.deepStrictEqual(inOrder(), [
+      ['notice', SIGN], ['error', 'helper failed\n'], ['notice', WORDS], ['error', 'No connection to the service\n'],
+    ]);
+  });
+
+  // WHAT RUNDOCK ALREADY HANDLES COMES FIRST, an ordinary warning beside it.
+  for (const [name, line] of [
+    ['whole', 'Warning: no stdin data received in 3s, proceeding without it\n'],
+    ['whole, in other words', 'Warning: proceeding without input\n'],
+    ['after a color code', `${YELLOW}Warning: no stdin data received in 3s${RESET}\n`],
+    ['unfinished', 'Warning: no stdin da'],
+    ['unfinished just after "Warning:"', 'Warning:'],
+    ['unfinished after a color code', `${YELLOW}Warning: no std`],
+    ['in other words, unfinished early', 'Warning: pro'],
+    ['in other words, unfinished inside "without"', 'Warning: proceeding withou'],
+    ['in other words, unfinished after a color code', `${YELLOW}Warning: proceeding with`],
+  ]) {
+    test(`the no stdin warning, ${name}, is never shown, and the warning beside it is a notice`, () => {
+      running(`${SIGN}\n${line}`).end();
+      assert.deepStrictEqual(inOrder(), [['notice', SIGN]]);
+    });
+  }
+
+  for (const line of ['Warn', 'Warning: proceeding with']) {
+    test(`a stream that ends after "${line}", which could still be the no stdin warning, shows nothing`, () => {
+      running(line).end();
+      assert.deepStrictEqual(captured, []);
+    });
+  }
+
+  for (const line of ['Warning: processing the notes', 'Warning: proceeding to the next note']) {
+    test(`"${line}", which only begins like the no stdin warning, is a notice when the stream ends`, () => {
+      running(line).end();
+      assert.deepStrictEqual(inOrder(), [['notice', line]]);
+    });
+  }
+
+  const SIGN_IN = 'OAuth token has expired';
+  const MODEL = 'There is an issue with the selected model';
+  const signInCard = (m) => m.subtype === 'auth_error';
+  const modelCard = (m) => m.type === 'error' && !m.content.includes(MODEL);
+  for (const [name, words, isCard] of [['a sign-in failure', SIGN_IN, signInCard], ['a wrong model', MODEL, modelCard]]) {
+    const onlyTheCard = () => {
+      assert.strictEqual(captured.length, 1, `the card and nothing beside it: ${JSON.stringify(captured)}`);
+      assert.ok(isCard(captured[0]), JSON.stringify(captured[0]));
+    };
+
+    test(`${name} gives its card, and no warning from the same write is shown beside it`, () => {
+      running(`${SIGN}\n${words}\n${WORDS}\n`).end();
+      onlyTheCard();
+    });
+
+    test(`${name} in a warning line gives its card, and nothing is shown beside it`, () => {
+      running(`${SIGN}\nWarning: ${words}\n`).end();
+      onlyTheCard();
+    });
+
+    test(`${name} in a warning line that is not finished gives its card at once, and no piece of the line is shown`, () => {
+      const p = running(`${SIGN}\nWarning: ${words}`);
+      onlyTheCard();
+      p.write(', see the notes\n');
+      p.end();
+      onlyTheCard();
+    });
+
+    test(`a warning left unfinished in the write that showed ${name} is not shown when the stream ends`, () => {
+      running(`${words}\n${WORDS}`).end();
+      onlyTheCard();
+    });
+
+    test(`after the card for ${name}, a later warning is a notice, and an error begun beside the card is shown whole`, () => {
+      const p = running(`${words}\nW`, 'riting notes failed\n', `${WORDS}\n`);
+      p.end();
+      assert.ok(isCard(captured[0]));
+      assert.deepStrictEqual(inOrder().slice(1), [['error', 'Writing notes failed\n'], ['notice', WORDS]]);
+    });
+  }
+});
+
 describe('safeSend buffering', () => {
   test('disconnectBuffer is a newest-500 ring so terminal signals survive when full', () => {
     srv.connectedClients.clear();
