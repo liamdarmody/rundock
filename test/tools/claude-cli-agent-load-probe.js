@@ -36,6 +36,12 @@
 // those instructions came with it. Every folder the case made is removed
 // afterwards.
 //
+// AND STARTED WITH ITS PROMPT HELD, as the scheduler first starts a routine.
+// Each case with an agent is started once more with no prompt and
+// --input-format stream-json, asked with an `initialize` control request which
+// agents it loaded, and its stdin ended. Only the names it lists are kept
+// (`listed`): the answer also holds the account's details.
+//
 // RUN BY HAND, NEVER BY THE SUITE OR CI: it needs a real Claude Code install,
 // and it is not a *.test.js file, so `npm test` does not collect it.
 //
@@ -53,6 +59,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const readline = require('node:readline');
 const { randomUUID } = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const { appendRoutineBlock } = require('../../lib/agents/routines.js');
@@ -114,10 +121,11 @@ const CASES = [
 ];
 
 // What the scheduler passes a routine started as `agent` in `dir`, or, with
-// no agent, the plain session a fallback starts.
-function routineArgv(dir, sessionId, agent) {
+// no agent, the plain session a fallback starts. `held` is the start whose
+// prompt follows on stdin.
+function routineArgv(dir, sessionId, agent, held = false) {
   return ['--add-dir', dir, '--print', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions',
-    '--append-system-prompt', UNATTENDED_RUN, '--session-id', sessionId, ...(agent == null ? [] : ['--agent', agent]), PROMPT];
+    '--append-system-prompt', UNATTENDED_RUN, '--session-id', sessionId, ...(agent == null ? [] : ['--agent', agent]), ...(held ? ['--input-format', 'stream-json'] : [PROMPT])];
 }
 
 function resolveClaude() {
@@ -224,6 +232,27 @@ function cleanEnv(port, home, config, tmp) {
   };
 }
 
+// The names of the agents Claude Code says it loaded when its prompt is held,
+// in one line, or null when it gave no list.
+async function agentsListed(bin, dir, env, agent) {
+  const child = spawn(bin, routineArgv(dir, randomUUID(), agent, true), { cwd: dir, env, stdio: ['pipe', 'pipe', 'ignore'] });
+  const timer = setTimeout(() => child.kill('SIGKILL'), CASE_TIMEOUT_MS);
+  let names = null;
+  child.stdin.on('error', () => { /* it ended first: no list */ });
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    let said = null;
+    try { said = JSON.parse(line).response; } catch (e) { return; }
+    if (!said || said.request_id !== 'loaded') return;
+    const agents = said.response && said.response.agents;
+    if (Array.isArray(agents)) names = agents.map(a => a.name).sort().join(', ');
+    child.stdin.end();
+  });
+  child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: 'loaded', request: { subtype: 'initialize' } })}\n`);
+  await new Promise((resolve) => child.on('close', resolve));
+  clearTimeout(timer);
+  return names;
+}
+
 async function runCase(bin, c) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rundock-agent-load-probe-'));
   const work = path.join(root, 'work');
@@ -237,7 +266,8 @@ async function runCase(bin, c) {
   const scrub = scrubber([work, home, config, tmp, root]);
   const api = await standIn(c.steps || []);
 
-  const child = spawn(bin, routineArgv(dir, randomUUID(), c.agent), { cwd: dir, env: cleanEnv(api.port, home, config, tmp), stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = cleanEnv(api.port, home, config, tmp);
+  const child = spawn(bin, routineArgv(dir, randomUUID(), c.agent), { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   child.stdout.resume();
   child.stderr.on('data', (d) => { err += d; });
@@ -245,9 +275,9 @@ async function runCase(bin, c) {
     const timer = setTimeout(() => { child.kill('SIGKILL'); resolve('timeout'); }, CASE_TIMEOUT_MS);
     child.on('close', (code) => { clearTimeout(timer); resolve(code); });
   });
-  api.server.close();
-
   const observed = { exitCode, loaded: api.seen.loaded, stderr: scrub(err.trim()) };
+  if (c.agent !== null) observed.listed = await agentsListed(bin, dir, env, c.agent);
+  api.server.close();
   if (c.steps) {
     observed.toolsOffered = api.seen.toolsOffered;
     observed.results = c.steps.map((s, i) => {
@@ -266,7 +296,7 @@ function leaks(text) {
   const names = [os.homedir(), os.tmpdir(), fs.realpathSync(os.tmpdir()), os.hostname(), os.userInfo().username]
     .filter(n => n && n.length > 2);
   const found = names.filter(n => text.includes(n));
-  for (const re of [/\/Users\//, /\/home\//, /\/private\//, /\/tmp\//, /\/var\/folders\//, /[A-Z]:\\/, /[\u2013\u2014]/]) {
+  for (const re of [/\/Users\//, /\/home\//, /\/private\//, /\/tmp\//, /\/var\/folders\//, /[A-Z]:\\/, /[\u2013\u2014]/, /\S@\S+\.\w/]) {
     if (re.test(text)) found.push(String(re));
   }
   return found;
@@ -286,7 +316,7 @@ async function main() {
   const record = {
     about: 'Which agent files the installed Claude Code loaded and refused, measured by test/tools/claude-cli-agent-load-probe.js. test/unit/claude-cli-agent-load.test.js holds lib/agents/claude-code-load.js and the test stub to it.',
     claudeCode: version,
-    method: 'The real CLI spawned as the scheduler spawns a routine (--add-dir, --print, --output-format stream-json, --verbose, --dangerously-skip-permissions, --append-system-prompt, --session-id, --agent, the prompt last), in a fresh folder holding the case\'s agent file in .claude/agents (as probe.md unless the case names it), with empty home and config folders, a placeholder API key, and a stand-in for the messages API on 127.0.0.1. No account was used and no model was called. A file counts as loaded when a request carrying its instructions reached the stand-in. On the run\'s own turn the stand-in asked for each case\'s tool calls in turn. A case with no agent was run as the plain session a fallback starts, with no --agent.',
+    method: 'The real CLI spawned as the scheduler spawns a routine (--add-dir, --print, --output-format stream-json, --verbose, --dangerously-skip-permissions, --append-system-prompt, --session-id, --agent, the prompt last), in a fresh folder holding the case\'s agent file in .claude/agents (as probe.md unless the case names it), with empty home and config folders, a placeholder API key, and a stand-in for the messages API on 127.0.0.1. No account was used and no model was called. A file counts as loaded when a request carrying its instructions reached the stand-in. On the run\'s own turn the stand-in asked for each case\'s tool calls in turn. A case with no agent was run as the plain session a fallback starts, with no --agent. Each case with an agent was then started with its prompt held (--input-format stream-json in place of the prompt), and the names of the agents it listed in answer to an initialize request are in listed.',
     cases,
   };
   const body = `${JSON.stringify(record, null, 2)}\n`;

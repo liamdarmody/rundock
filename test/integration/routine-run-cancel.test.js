@@ -80,7 +80,7 @@ function driveTick(t) {
 }
 
 function spawns() {
-  return h.readInvocations().filter(i => (i.argv || []).includes(PROMPT));
+  return h.readInvocations().filter(i => h.askedFor(i) === PROMPT);
 }
 
 async function waitForSpawn() {

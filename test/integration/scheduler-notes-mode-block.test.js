@@ -160,9 +160,9 @@ describe('a Notes-mode routine', () => {
     assert.strictEqual(argv.lastIndexOf('--disallowed-tools'), i, 'and appears once');
   });
 
-  test('still gets its prompt: the last argument, read by the run, and the run completes', async () => {
+  test('still gets its prompt, read by the run on stdin, and the run completes', async () => {
     const { argv, prompt, status } = await runRoutine();
-    assert.strictEqual(argv[argv.length - 1], prompt, 'the prompt is the last argument');
+    assert.ok(!argv.includes(prompt), 'the prompt is not on the command line');
     assert.deepStrictEqual(h.promptsFor(AGENT), [prompt], 'the run read the prompt as its input');
     assert.strictEqual(status, 'completed');
   });
@@ -308,7 +308,7 @@ describe('a Code-mode routine', () => {
       // Nothing new sits between the spawn plumbing and --print.
       const head = argv.slice(0, argv.indexOf('--print'));
       assert.deepStrictEqual(head.filter((a) => a.startsWith('--')), ['--add-dir', '--settings']);
-      assert.strictEqual(argv[argv.length - 1], prompt);
+      assert.deepStrictEqual(h.promptsFor(AGENT), [prompt]);
       assert.ok(w.has('tool.py'), 'Code mode writes executable files');
       assert.ok(!w.has('old.py'), 'and deletes them');
     } finally {

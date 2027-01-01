@@ -535,12 +535,14 @@ test(`a run that falls back after a switch runs its plain session in its own wor
   await choose(a.dir);
   clock.at = dayAt(14, 9, 30);
   tick(t);
-  await h.waitUntil(() => invocationsIn(a.dir).length === 1);
+  // Two starts before the refusal: the first, whose prompt is held, is stopped
+  // without it because the agent is not listed, and the second is refused.
+  await h.waitUntil(() => invocationsIn(a.dir).length === 2);
   await choose(b.dir);
   fs.writeFileSync(refusal, '');
   await h.waitUntil(() => closedIn(a.dir) === 1);
 
-  const [asAgent, plain] = invocationsIn(a.dir);
+  const [, asAgent, plain] = invocationsIn(a.dir);
   assert.strictEqual(argAfter(asAgent.argv, '--agent'), AGENT, 'the run started as its agent, and was refused');
   assert.ok(plain && !plain.argv.includes('--agent'), `the plain session started, and it started in A: ${JSON.stringify(invocationsIn(b.dir))}`);
   assert.strictEqual(real(plain.cwd), real(a.dir), 'its working folder is the workspace the run started in');
@@ -751,7 +753,8 @@ const { makeTempDir } = require('../helpers/workspace.js');
 
 // The first Rundock: starts the run in A, switches to B as the open path does
 // (stop the conversation children, set the workspace, clean up orphans), says
-// so, and waits to be stopped.
+// so, and waits to be stopped. It switches once the run has its prompt: a run
+// still waiting for one ends with the Rundock that holds it, and is no orphan.
 const FIRST_RUNDOCK = `
 const fs = require('fs');
 const path = require('path');
@@ -761,7 +764,7 @@ srv.setWorkspace(a);
 const keeper = srv.discoverAgents().find(agent => agent.id === ${JSON.stringify(AGENT)});
 srv.executeRoutine(keeper, keeper.routines.find(r => r.name === ${JSON.stringify(ROUTINE)}), ${JSON.stringify(KEY)});
 const started = setInterval(() => {
-  if (!fs.existsSync(path.join(a, 'stub-invocations.jsonl'))) return;
+  if (!fs.existsSync(path.join(a, 'stub-prompts.jsonl'))) return;
   clearInterval(started);
   srv.killAllChildren();
   srv.setWorkspace(b);

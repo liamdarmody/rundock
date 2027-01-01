@@ -101,7 +101,7 @@ function withFakeSpawn(fn) {
   const realSpawn = claude.spawnClaude;
   const prevDeps = claude.wireClaudeRuntimeDeps({ getActualPort: () => 0 });
   const started = [];
-  claude.spawnClaude = (args, opts) => {
+  claude.spawnClaude = require('../helpers/routine-child.js').answering((args, opts) => {
     started.push({ args, opts });
     const { EventEmitter } = require('node:events');
     const child = new EventEmitter();
@@ -109,7 +109,7 @@ function withFakeSpawn(fn) {
     child.stderr = new EventEmitter();
     child.kill = () => {};
     return child;
-  };
+  });
   try {
     return fn(started);
   } finally {
