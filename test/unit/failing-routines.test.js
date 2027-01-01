@@ -428,6 +428,228 @@ describe('the notice above every view', () => {
   });
 });
 
+describe('reconnecting a connector from the notice', () => {
+  const FERNMAIL = 'claude.ai Fernmail';
+  const LAPSED = entry({ ...TEN, connector: FERNMAIL });
+  const LATER = { ...LAPSED, runId: idOf(11), count: 11, last: day(16, 11) };
+  const INVOICES = entry({ routine: 'Invoice Check', streak: idOf(20), runId: idOf(20), connector: 'Larkbook' });
+  const ROW = { name: 'Inbox Triage', schedule: 'every day at 09:00', prompt: 'p', enabled: true, nextRun: day(21), running: null };
+  const BOTH = ["I've reconnected", 'Open the browser again'];
+  const OWN = ["Inbox Triage can't use Fernmail", "Fernmail's sign-in has lapsed. 10 runs in a row have failed since 7 December, the last one today at 9:00am.", 'Reconnect Fernmail', 'View run'];
+  const WAITING = ['Waiting for Fernmail', "Your browser opens at Fernmail's sign-in. Finish there, then come back and press I've reconnected.", ...BOTH];
+  const CHECKING = ['Checking Fernmail', 'Asking Claude Code whether Fernmail is connected. This takes about 12 seconds.', 'Checking (off)'];
+  const NOT_YET = ["Fernmail isn't connected yet", "Claude Code still can't use it, so nothing has changed. Finish signing in, then press I've reconnected again.", ...BOTH];
+  const UNCHECKED = ['Waiting for Fernmail', "Rundock couldn't check whether Fernmail is connected. Wait a moment, then press I've reconnected again.", ...BOTH];
+  const NOT_OPENED = ['Rundock could not open the sign-in', 'Something stopped it opening. Try again.', 'Try again'];
+  const AGAIN = ['Fernmail is connected again', 'Inbox Triage next runs on Monday at 9:00am. This notice goes when a run works.', 'Run now'];
+
+  // The page with a lapsed notice and another beside it, and the server
+  // answered for by hand. `keyboard` puts the focus on each button pressed.
+  async function lapsed({ first = LAPSED, row = ROW, keyboard = false, drops = false } = {}) {
+    const p = await page();
+    const asked = [];
+    p.w.fetch = (url, init) => new Promise((resolve, reject) => asked.push({ url, body: JSON.parse(init.body), resolve, reject }));
+    const show = (f = first, over = {}) => p.roster([f, INVOICES], { routines: [{ ...row, ...over }] });
+    show();
+    const el = () => p.notices()[0];
+    const buttons = () => [...el().querySelectorAll('button')];
+    const now = () => {
+      assert.strictEqual(buttons().at(-1).getAttribute('aria-label'), 'Dismiss the notice about Inbox Triage', 'the close button is there');
+      return [...[...el().querySelectorAll('.failing-notice-title, .failing-notice-detail, .failing-notice-reason')].map((n) => n.textContent),
+        ...buttons().slice(0, -1).map((b) => b.textContent + (b.disabled ? ' (off)' : ''))];
+    };
+    const press = (label) => {
+      const b = buttons().find((x) => x.textContent === label);
+      assert.ok(b && !b.disabled, `${label} can be pressed`);
+      if (keyboard) b.focus();
+      b.click();
+      // As a browser does with a focused button that is switched off.
+      if (drops && b.disabled) b.blur();
+    };
+    const answer = async (body, ok = true) => {
+      const { resolve, reject, ...request } = asked.shift();
+      if (body) resolve({ ok, json: async () => body }); else reject(new Error('no answer'));
+      for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+      return request;
+    };
+    return { ...p, asked, show, el, buttons, now, press, answer, pulses: () => !!el().querySelector('.failing-notice-icon .auth-pulse') };
+  }
+  const OPENED = { ok: true };
+  // How each step is reached from the notice's own words.
+  const REACH = {
+    waiting: [WAITING, async (p) => { p.press('Reconnect Fernmail'); await p.answer(OPENED); }],
+    checking: [CHECKING, async (p) => { await REACH.waiting[1](p); p.press("I've reconnected"); }],
+    'not yet': [NOT_YET, async (p) => { await REACH.checking[1](p); await p.answer({ result: 'not-yet' }); }],
+    "couldn't check": [UNCHECKED, async (p) => { await REACH.checking[1](p); await p.answer({ result: 'unknown' }); }],
+    "couldn't open": [NOT_OPENED, async (p) => { p.press('Reconnect Fernmail'); await p.answer({ ok: false }); }],
+    connected: [AGAIN, async (p) => { await REACH.checking[1](p); await p.answer({ result: 'connected' }); }],
+  };
+
+  test('each press asks for that run\'s connector, and nothing is asked before one', async () => {
+    const p = await lapsed();
+    assert.deepStrictEqual([p.now(), p.pulses(), p.asked], [OWN, false, []]);
+    const SIGN_IN = { url: '/api/connector/sign-in', body: { run: idOf(10), name: FERNMAIL } };
+    p.press('Reconnect Fernmail');
+    assert.deepStrictEqual(p.now(), [...OWN.slice(0, 2), 'Reconnect Fernmail (off)', 'View run']);
+    p.show();
+    p.show(LATER);
+    assert.strictEqual(p.now()[2], 'Reconnect Fernmail (off)', 'and a roster leaves it off until the answer');
+    assert.deepStrictEqual(await p.answer(OPENED), SIGN_IN);
+    p.press('Open the browser again');
+    assert.deepStrictEqual(await p.answer(OPENED), SIGN_IN, 'the run that was pressed, though a later one has failed');
+    assert.deepStrictEqual(p.now(), WAITING);
+    p.press("I've reconnected");
+    assert.deepStrictEqual(await p.answer({ result: 'connected' }), { ...SIGN_IN, url: '/api/connector/check' });
+  });
+
+  for (const [step, [words, reach]] of Object.entries(REACH)) {
+    test(`the step is in its own words, stays, can be dismissed and leaves the other notice alone: ${step}`, async () => {
+      const p = await lapsed();
+      const box = p.doc.getElementById('msg-input');
+      box.focus();
+      const other = p.notices()[1];
+      await reach(p);
+      assert.deepStrictEqual(p.now(), words);
+      assert.strictEqual(p.pulses(), words[0].startsWith('Waiting') || words[0].startsWith('Checking'));
+      assert.strictEqual(!!p.el().querySelector('button[aria-busy="true"] .auth-pulse'), step === 'checking');
+      const shown = p.el();
+      p.show();
+      for (const view of ['routines', 'settings', 'chat']) p.w.showView(view);
+      assert.strictEqual(p.el(), shown, 'the same roster and another screen touch nothing');
+      p.show(LATER);
+      if (step === 'connected') assert.match(p.now()[1], /^Fernmail's sign-in has lapsed\. 11 runs in a row have failed/, 'a later failure has its own words');
+      else assert.deepStrictEqual(p.now(), words, 'a later failure leaves it');
+      assert.strictEqual(p.notices()[1], other);
+      assert.strictEqual(p.doc.activeElement, box, 'the focus stays where the person had it');
+      p.sent.length = 0;
+      p.buttons().at(-1).click();
+      assert.deepStrictEqual(p.sent, [{ type: 'dismiss_failing_routine', workspace: HERE, agentId: 'wren', routine: 'Inbox Triage', streak: idOf(1) }]);
+    });
+  }
+
+  test('a failure that came while it waited is not news once it is connected, and the next one is', async () => {
+    const p = await lapsed();
+    await REACH.waiting[1](p);
+    p.show(LATER);
+    p.press("I've reconnected");
+    await p.answer({ result: 'connected' });
+    p.show(LATER);
+    assert.deepStrictEqual(p.now(), AGAIN);
+    p.show({ ...LATER, runId: idOf(12), count: 12, connector: null });
+    assert.deepStrictEqual(p.now(), ['Inbox Triage has failed 12 runs in a row', 'Failing since 7 December. Last failed today at 11:00am.', 'Wren said: \u201cFernmail was shut\u201d', 'View run']);
+  });
+
+  test('a sign-in that is refused or has no answer could not be opened, Try again asks again, and one that is not needed says it is connected', async () => {
+    const p = await lapsed();
+    p.press('Reconnect Fernmail');
+    for (const [body, ok] of [[{ ok: false }, true], [OPENED, false], [null, false]]) {
+      await p.answer(body, ok);
+      assert.deepStrictEqual(p.now(), NOT_OPENED);
+      p.press('Try again');
+    }
+    await p.answer({ ok: false, connected: true });
+    assert.deepStrictEqual(p.now(), AGAIN);
+  });
+
+  test('Run now starts the routine as its row does, is off while it runs, and a run that works takes the notice away', async () => {
+    const p = await lapsed();
+    await REACH.connected[1](p);
+    p.sent.length = 0;
+    p.press('Run now');
+    assert.deepStrictEqual(p.sent, [{ type: 'run_routine_now', agentId: 'wren', name: 'Inbox Triage', occurrence: 0 }]);
+    assert.deepStrictEqual(p.now().slice(2), ['Run now (off)']);
+    for (const [running, label] of [[{ trigger: 'manual' }, 'Run now (off)'], [null, 'Run now'], [{ trigger: 'scheduled' }, 'Run now (off)']]) {
+      p.show(LAPSED, { running });
+      assert.deepStrictEqual(p.now().slice(2), [label]);
+    }
+    p.roster([INVOICES]);
+    assert.deepStrictEqual(p.titles(), ["Invoice Check can't use Larkbook"]);
+  });
+
+  test('where the server refuses the run the notice says why, and the row is not told', async () => {
+    const p = await lapsed();
+    await REACH.connected[1](p);
+    const refusal = { type: 'routine_action_error', agentId: 'wren', name: 'Inbox Triage', message: 'It has <b>nothing</b> to send.' };
+    p.press('Run now');
+    p.receive(refusal);
+    assert.deepStrictEqual(p.now(), [AGAIN[0], AGAIN[1], refusal.message, 'Run now']);
+    assert.strictEqual(p.doc.querySelector('[data-routines-problem]'), null);
+    p.receive(refusal);
+    assert.ok(p.doc.querySelector('[data-routines-problem]'), 'one the notice did not ask for is the row\'s');
+    p.press('Run now');
+    p.show(LAPSED, { running: { trigger: 'manual' } });
+    assert.deepStrictEqual(p.now(), [...AGAIN.slice(0, 2), 'Run now (off)'], 'and it goes once a run starts');
+  });
+
+  test('a routine whose row shows no next run has the second sentence alone', async () => {
+    const p = await lapsed({ row: { ...ROW, paused: true } });
+    await REACH.connected[1](p);
+    assert.strictEqual(p.now()[1], 'This notice goes when a run works.');
+  });
+
+  test('a connector\'s name that holds HTML is text in every step', async () => {
+    const name = '<img src=x onerror="window.ran = true"><b>x</b>';
+    for (const [, [, reach]] of Object.entries(REACH)) {
+      const p = await lapsed({ first: { ...LAPSED, connector: name } });
+      const press = p.press;
+      await reach({ ...p, press: (label) => press(label.replace('Fernmail', name)) });
+      assert.strictEqual(p.el().querySelector('img, b'), null);
+      if (p.now()[0] !== NOT_OPENED[0]) assert.ok(p.now()[0].includes(name));
+      assert.strictEqual(p.w.ran, undefined);
+    }
+  });
+
+  // A browser takes the focus off a button that is switched off; some keep it.
+  for (const drops of [true, false]) {
+    test(`the focus goes with the steps when it was on the button pressed, and a button that is switched off ${drops ? 'drops' : 'keeps'} it`, async () => {
+      const p = await lapsed({ keyboard: true, drops });
+      const at = () => { const a = p.doc.activeElement; return p.el().contains(a) ? a.textContent : a.tagName; };
+      const CLOSE = '\u00d7';
+      p.press('Reconnect Fernmail');
+      await p.answer({ ok: false });
+      assert.strictEqual(at(), 'Try again');
+      p.press('Try again');
+      await p.answer(OPENED);
+      assert.strictEqual(at(), BOTH[0]);
+      p.press(BOTH[1]);
+      await p.answer(OPENED);
+      assert.strictEqual(at(), BOTH[0]);
+      for (const result of ['not-yet', 'unknown', 'connected']) {
+        p.press(BOTH[0]);
+        assert.strictEqual(at(), CLOSE, 'Checking has no other to give it to');
+        p.show(LATER);
+        assert.strictEqual(at(), CLOSE);
+        await p.answer({ result });
+        assert.strictEqual(at(), result === 'connected' ? 'Run now' : BOTH[0], result);
+      }
+      p.press('Run now');
+      p.show(LATER, { running: { trigger: 'manual' } });
+      assert.strictEqual(at(), CLOSE);
+      p.show({ ...LATER, runId: idOf(12) });
+      assert.strictEqual(at(), CLOSE, 'and stays there, where its own words have one too');
+    });
+
+    test(`the focus is left where the person moved it while a step was coming, and a button that is switched off ${drops ? 'drops' : 'keeps'} it`, async () => {
+      const box = (p) => p.doc.getElementById('msg-input');
+      for (const [where, still] of [
+        [box, box],
+        [(p) => p.buttons().at(-1), (p) => p.buttons().at(-1)],
+        [(p) => p.notices()[1].querySelector('button'), (p) => p.notices()[1].querySelector('button')],
+      ]) {
+        const p = await lapsed({ keyboard: true, drops });
+        p.press('Reconnect Fernmail');
+        where(p).focus();
+        await p.answer(OPENED);
+        assert.strictEqual(p.doc.activeElement, still(p));
+        p.press(BOTH[0]);
+        box(p).focus();
+        await p.answer({ result: 'connected' });
+        assert.strictEqual(p.doc.activeElement, box(p));
+      }
+    });
+  }
+});
+
 describe('how the notice looks', () => {
   const CSS = rules('public/styles/components/failing-routines.css');
   const value = (selector, property) => {
@@ -461,6 +683,15 @@ describe('how the notice looks', () => {
       clears('.failing-notice', 'border', 3, rgb('var(--elevated)', theme, 'around it'));
     });
   }
+
+  test('the words of a filled button read on it, pointed at or not', () => {
+    for (const selector of ['.failing-notice-act', '.failing-notice-act:hover:not(:disabled)']) {
+      for (const [name, theme] of Object.entries(THEMES)) {
+        assert.ok(ratio([255, 255, 255], rgb(value(selector, 'background'), theme, selector)) >= 4.5, `${selector}, ${name}`);
+      }
+    }
+    assert.strictEqual(value('.failing-notice-act', 'color'), 'white');
+  });
 
   test('it takes its own space, and only the reason is cut, at two lines', () => {
     for (const [selector, decls] of CSS) {

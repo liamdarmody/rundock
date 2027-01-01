@@ -507,9 +507,14 @@ const CONNECTOR_STEPS = {
   unsure: (x, agent) => ({ title: `${agent} couldn't reach ${x}`, body: `Rundock can't tell why. It may be a short fault at ${x}, so try again in a few minutes. If it keeps happening, check it in Connectors.`,
     buttons: [['Open Connectors', 'connectors', true]] }),
 };
+// One step's words and buttons, each [label, action, whether it is quiet]. The
+// notice of a failing routine says the same ones (public/views/routines.js).
+function connectorStep(step, connector, agent) {
+  return CONNECTOR_STEPS[step](RundockFailingRoutines.shortName(connector), agent);
+}
 function drawConnectorCard(el, m) {
   const step = m.step || (m.lapsed ? 'lapsed' : 'unsure');
-  const { tone = '', pulse, title, body, buttons = [], foot = '' } = CONNECTOR_STEPS[step](m.connector.replace(/^claude\.ai /i, ''), agentDisplayName(m.agentId));
+  const { tone = '', pulse, title, body, buttons = [], foot = '' } = connectorStep(step, m.connector, agentDisplayName(m.agentId));
   el.className = step === 'unsure' ? 'connector-unsure' : `auth-error-card${tone}`;
   el.dataset.connector = m.connector;
   el.innerHTML = authTitle('', pulse) + authBody('') + (buttons.length ? authActions(...buttons.map(([, action, ghost]) => authButton('', action, ghost))) : '')
@@ -538,11 +543,16 @@ function redrawConnectorCard(m) {
   const shown = [...document.getElementById('messages').children].find(n => n.dataset.connector === m.connector);
   if (shown) drawConnectorCard(shown, m);
 }
-// One press. Only the latest one's answer moves the card on.
-async function connectorCardAction(el, m, action) {
-  const press = m.press = (m.press || 0) + 1;
-  const reach = (step) => { if (m.press === press) { m.step = step; redrawConnectorCard(m); } };
-  const ask = (route) => fetch(route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversation: m.convoId, name: m.connector }) })
+function connectorCardAction(el, m, action) {
+  if (action === 'open') el.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  return connectorPress(m, action, { conversation: m.convoId, name: m.connector }, (step) => { m.step = step; redrawConnectorCard(m); });
+}
+// One press, asking the server what `asked` says. `draw` is given each step it
+// reaches. Only the latest press on `kept` moves it on.
+async function connectorPress(kept, action, asked, draw) {
+  const press = kept.press = (kept.press || 0) + 1;
+  const reach = (step) => { if (kept.press === press) draw(step); };
+  const ask = (route) => fetch(route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(asked) })
     .then(r => (r.ok ? r.json() : null)).catch(() => null);
   if (action === 'check') {
     reach('checking');
@@ -550,9 +560,9 @@ async function connectorCardAction(el, m, action) {
     reach({ connected: 'reconnected', 'not-yet': 'notyet' }[r && r.result] || 'unchecked');
     return;
   }
-  el.querySelectorAll('button').forEach(b => { b.disabled = true; });
   const r = await ask('/api/connector/sign-in');
-  reach(r && r.ok ? 'waiting' : 'failed');
+  // A failed run's connector may need no sign-in by now, and the server says so.
+  reach(r && r.connected ? 'reconnected' : r && r.ok ? 'waiting' : 'failed');
 }
 
 // One card for each connector, kept with its own conversation so that opening
@@ -2502,7 +2512,7 @@ return {
   dispatchMessage, sendMessage, startProcessing, finishProcessing,
   cancelProcessing, handleActiveProcesses, addAgentMsg, addUserMsg,
   addSystemMsg, addDelegateStoppedMsg, addOverlapMsg, toolAllowFailed, streamTextAfterCut, buildDelegationDivider, buildDelegateStoppedNotice, buildOverlapNotice, renderAuthErrorCard, copyAuthCmd, agentDisplayName,
-  renderCodexQuotaCard, renderCodexGuidanceCard, renderCodexErrorPill, buildConnectorCard, addConnectorCard,
+  renderCodexQuotaCard, renderCodexGuidanceCard, renderCodexErrorPill, buildConnectorCard, addConnectorCard, connectorStep, connectorPress,
   createHistoryDivider, renderSessionHistory, classifyRisk,
   describeToolRequest, toolAllowKey, handlePermissionRequest, setStandingToolAllows,
   renderPermissionCard, renderPendingPermissionCards, respondPermission,
