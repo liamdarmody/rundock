@@ -1306,10 +1306,14 @@ function toolError(id, said) {
 // that log too. With no answer of its own it is a "success" that holds no list.
 // A scenario opts in to one with `{ "servers": [{ "name": ..., "status": ...,
 // "config": {...} }] }` in place of a word, which is answered as Claude Code
-// lists its connectors, each with its settings.
+// lists its connectors, each with its settings. "mcp_reconnect" is answered and
+// kept out of the log as it is. Whatever its answer, a connector that gives
+// "reconnected" (a status, or a list used in turn, the last one kept) has that
+// status from then on, in the process that was asked.
 const CONTROL_LOG = path.join(process.cwd(), 'stub-control.jsonl');
 const TASKS = new Map();
 const controlSeen = {};
+const reconnectedAs = new Map(); // a connector's name -> how often it has been listed since
 let declared = false;
 function answerInitialize(msg, control, answer) {
   whenFileExists(control.initializeUntilFile, () => {
@@ -1336,7 +1340,7 @@ function interruptHelpers() {
 function answerControl(msg) {
   const request = msg.request || {};
   try {
-    if (request.subtype !== 'initialize' && request.subtype !== 'mcp_status') fs.appendFileSync(CONTROL_LOG, JSON.stringify({ pid: process.pid, agent: AGENT, convo: process.env.RUNDOCK_CONVO_ID || null, ts: Date.now(), line: msg }) + '\n');
+    if (!['initialize', 'mcp_status', 'mcp_reconnect'].includes(request.subtype)) fs.appendFileSync(CONTROL_LOG, JSON.stringify({ pid: process.pid, agent: AGENT, convo: process.env.RUNDOCK_CONVO_ID || null, ts: Date.now(), line: msg }) + '\n');
   } catch (e) { /* logging is best-effort */ }
   const control = scenarioTop().control || {};
   const said = [].concat(control[request.subtype] || 'success');
@@ -1344,10 +1348,21 @@ function answerControl(msg) {
   controlSeen[request.subtype] = n + 1;
   const task = TASKS.get(request.task_id);
   let answer = said[Math.min(n, said.length - 1)];
+  if (request.subtype === 'mcp_reconnect') reconnectedAs.set(request.serverName, 0);
   if (answer === 'success' && request.subtype === 'stop_task' && !task) answer = 'error';
   if (answer === 'none') return;
   if (request.subtype === 'initialize') { answerInitialize(msg, control, answer); return; }
-  if (answer.servers) { writeOut(JSON.stringify(fx.controlResponse(msg.request_id, 'success', { mcpServers: answer.servers })) + '\n'); return; }
+  if (answer.servers) {
+    const mcpServers = answer.servers.map(({ reconnected, ...server }) => {
+      if (!reconnected || !reconnectedAs.has(server.name)) return server;
+      const since = [].concat(reconnected);
+      const at = reconnectedAs.get(server.name);
+      reconnectedAs.set(server.name, at + 1);
+      return { ...server, status: since[Math.min(at, since.length - 1)] };
+    });
+    writeOut(JSON.stringify(fx.controlResponse(msg.request_id, 'success', { mcpServers })) + '\n');
+    return;
+  }
   writeOut(JSON.stringify(fx.controlResponse(msg.request_id, answer)) + '\n');
   if (answer !== 'success') return;
   if (request.subtype === 'stop_task') {

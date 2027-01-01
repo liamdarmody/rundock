@@ -387,3 +387,130 @@ test('a sign-in that fails, or cannot be started, is answered so, and nothing th
   assert.deepStrictEqual(answers.at(-1), OK);
   plantedNowhere(client.messages, answers);
 });
+
+// ── checking it once the person has signed in ───────────────────────────────
+
+const check = (conversation, name, headers) => post('/api/connector/check', { conversation, name }, headers);
+const RECONNECT = { type: 'control_request', request: { subtype: 'mcp_reconnect', serverName: FERNMAIL } };
+// The processes started for a check since `before` of them were.
+const checkers = (before = 0) => h.readInvocations().filter((i) => i.argv.includes('--print') && i.argv[0] !== 'mcp').slice(before);
+const linesOf = (pid) => h.readStdinLines().filter((l) => l.pid === pid).map((l) => JSON.parse(l.line));
+const end = async (convo) => {
+  const { process: proc } = h.internal.chatProcesses.get(convo);
+  proc.kill('SIGKILL');
+  await until(() => !h.internal.chatProcesses.has(convo), 'its process has gone');
+};
+const LISTING = (reconnected, status = 'needs-auth') => [{ servers: [{ ...connector(status, FERNMAIL), reconnected }] }];
+
+for (const gone of [false, true]) {
+  for (const [what, reconnected, answer, sure, extra = {}] of [
+    ['connected is connected', 'connected', 'success', 'connected'],
+    ['connected is connected, though the reconnect said it failed', 'connected', 'error', 'connected'],
+    ['still signed out is not yet, though the reconnect said it worked', 'needs-auth', 'success', 'not-yet'],
+    ['failed is not yet', 'failed', 'error', 'not-yet'],
+    ['pending is asked for again until it changes', ['pending', 'pending', 'connected'], 'success', 'connected'],
+    ['pending to the end is not known', 'pending', 'success', 'unknown', { limit: 1500 }],
+    ['one that is no longer listed is not known', null, 'success', 'unknown', { limit: 1500, status: [{ servers: [connector('connected')] }] }],
+    ['an error for the status is not known', null, 'success', 'unknown', { status: 'error' }],
+    ['a reconnect with no answer is not known', 'connected', 'none', 'unknown', { limit: 1500 }],
+  ]) {
+    test(`a check by ${gone ? 'a new process, the conversation\'s having gone' : "the conversation's process"}: ${what}`, async () => {
+      const convo = `check-${gone}-${what.replace(/\W+/g, '-')}`;
+      const before = checkers().length;
+      await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+      const { pid } = started(convo)[0];
+      if (gone) await end(convo);
+      if (extra.limit) reconnect.CHECK_LIMIT_MS = extra.limit;
+      const stored = () => fs.readdirSync(path.join(h.workspaceDir, '.rundock'), { recursive: true }).filter((f) => f.includes(convo)).map((f) => fs.readFileSync(path.join(h.workspaceDir, '.rundock', f), 'utf8'));
+      const history = stored();
+      assert.ok(history.length > 0);
+      scenario(ANSWERS, extra.status || LISTING(reconnected), { control: { mcp_status: extra.status || LISTING(reconnected), mcp_reconnect: answer } });
+      assert.deepStrictEqual(await check(convo, FERNMAIL), { result: sure });
+
+      const own = checkers(before);
+      assert.strictEqual(own.length, gone ? 1 : 0);
+      const lines = linesOf(gone ? own[0].pid : pid);
+      const at = lines.findLastIndex((l) => l.request?.subtype === 'mcp_reconnect');
+      assert.deepStrictEqual({ ...lines[at], request_id: undefined }, { ...RECONNECT, request_id: undefined });
+      if (answer !== 'none') assert.strictEqual(lines[at + 1].request.subtype, 'mcp_status', 'the status is asked for after the reconnect');
+      if (gone) {
+        assert.ok(lines.every((l) => l.type === 'control_request'), 'it is sent no message');
+        assert.ok(!own[0].resume && !own[0].agent && !own[0].env.RUNDOCK_CONVO_ID, "and is not the conversation's");
+        assert.ok(await h.waitForPidExit(own[0].pid), 'and is ended');
+        assert.ok(!h.internal.chatProcesses.has(convo));
+      }
+      assert.deepStrictEqual(stored(), history, 'the conversation is as it was');
+      assert.deepStrictEqual(await signIn(convo, FERNMAIL), sure === 'connected' ? REFUSED : OK, 'and it may be signed in to again unless it is connected');
+    });
+  }
+}
+
+test('a check is given 30 seconds, and only a window may ask for one, for a connector the conversation was told about', async () => {
+  assert.strictEqual(shippedReconnect.CHECK_LIMIT_MS, 30000);
+  const convo = 'check-who';
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth', notes: 'failed' });
+  await end(convo);
+  const before = checkers().length;
+  assert.strictEqual(await check(convo, FERNMAIL, h.hookHeaders(convo)), 401);
+  assert.strictEqual(await check(convo, FERNMAIL, {}), 401);
+  for (const name of ['Larkbook', 'notes', undefined]) assert.deepStrictEqual(await check(convo, name), { result: 'unknown' });
+  assert.strictEqual(checkers().length, before, 'and nothing was started');
+});
+
+test('a message after a check goes to the process that answered, or to a new one that resumes the session', async () => {
+  const convo = 'check-then';
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  scenario(ANSWERS, LISTING('connected'));
+  assert.deepStrictEqual(await check(convo, FERNMAIL), { result: 'connected' });
+  const since = say(convo, 'hello again');
+  const { session_id: sessionId } = (await result(convo, since)).msg || of(convo, since, (m) => m.type === 'result')[0];
+  assert.strictEqual(started(convo).length, 1, 'the same process');
+  assert.deepStrictEqual(read(convo)[0].slice(-3), ['mcp_reconnect', 'mcp_status', 'message']);
+
+  await end(convo);
+  assert.deepStrictEqual(await check(convo, FERNMAIL), { result: 'connected' });
+  scenario(ANSWERS, [{ servers: [connector('pending', FERNMAIL)] }, { servers: [connector('connected', FERNMAIL)] }]);
+  await result(convo, say(convo, 'hello once more', { sessionId }));
+  assert.strictEqual(started(convo).length, 2);
+  assert.strictEqual(started(convo)[1].resume, sessionId);
+  assert.deepStrictEqual(read(convo)[1], ['mcp_status', 'mcp_status', 'message'], 'after the usual wait');
+});
+
+test("a check during a turn is answered by the conversation's process, and the turn goes on", async () => {
+  const convo = 'check-busy';
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  const untilFile = path.join(h.workspaceDir, 'stub-turn-over');
+  scenario([{ match: { promptIncludes: 'take your time' }, untilFile, turn: [{ text: 'There.' }] }], LISTING('connected'));
+  const since = say(convo, 'take your time');
+  await until(() => read(convo)[0].at(-1) === 'message', 'the turn has started');
+  assert.deepStrictEqual(await check(convo, FERNMAIL), { result: 'connected' });
+  assert.deepStrictEqual(of(convo, since, (m) => m.type === 'result'), []);
+  fs.writeFileSync(untilFile, '');
+  await result(convo, since);
+  assert.strictEqual(started(convo).length, 1);
+});
+
+test('a check whose process ends before it answers asks a new one, and one left running goes with the workspace', async () => {
+  const convo = 'check-ends';
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  const held = (answer) => scenario(ANSWERS, [], { control: { mcp_status: LISTING('connected'), mcp_reconnect: answer } });
+  held('none');
+  let asked = check(convo, FERNMAIL);
+  await until(() => read(convo)[0].at(-1) === 'mcp_reconnect', 'it was asked');
+  held('success');
+  await end(convo);
+  assert.deepStrictEqual(await asked, { result: 'connected' });
+
+  held('none');
+  const before = checkers().length;
+  asked = Promise.all([check(convo, FERNMAIL), check(convo, FERNMAIL)]);
+  await until(() => checkers(before).some((i) => linesOf(i.pid).at(-1)?.request.subtype === 'mcp_reconnect'), 'a new one was asked');
+  h.internal.killAllChildren();
+  assert.deepStrictEqual(await asked, [{ result: 'unknown' }, { result: 'unknown' }]);
+  assert.strictEqual(checkers(before).length, 1, 'two asks share one');
+  assert.ok(await h.waitForPidExit(checkers(before)[0].pid));
+});
+
+test('nothing but each name and status leaves a check', () => {
+  plantedNowhere(client.messages);
+});
