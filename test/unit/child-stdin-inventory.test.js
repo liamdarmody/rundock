@@ -62,7 +62,7 @@ const WRITES = [
   { at: 'lib/delegation/helpers.js | sendStop | entry.process.stdin.write', from: ENTRY, what: 'the control line that stops one helper, to the lead it runs under' },
   { at: 'lib/protocol/handlers/process-control.js | stopReply | entry.process.stdin.write', from: ENTRY, what: "the control line that ends a lead's reply while its helpers run" },
   { at: 'lib/runtime/claude.js | spawnClaude | proc.stdin.write', from: OWN_START, what: "what each conversation's process is told before its first message" },
-  { at: 'lib/runtime/connector-wait.js | waitForConnectors | proc.stdin.write', from: HANDED, what: 'the question whether its connectors have loaded' },
+  { at: 'lib/runtime/connector-wait.js | ask | proc.stdin.write', from: HANDED, what: 'the question what state its connectors are in' },
   { at: 'lib/runtime/held-prompt.js | holdPrompt | proc.stdin.write #1', from: HANDED, what: "a routine's prompt, once it may have it" },
   { at: 'lib/runtime/held-prompt.js | holdPrompt | proc.stdin.write #2', from: HANDED, what: "the question which agents a routine's process loaded" },
   { at: 'codex-appserver.js | _writeLine | proc.stdin.write', from: APP_SERVER, what: 'every request and notification to the Codex app-server' },
