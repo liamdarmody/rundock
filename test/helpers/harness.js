@@ -125,6 +125,14 @@ function readInvocations() {
   return readAppendedLog(path.join(workspaceDir, 'stub-invocations.jsonl'));
 }
 
+// What a --print child was asked to do: its last argument, or what it read on
+// stdin when it takes its messages there. Undefined while it has read nothing.
+function askedFor(invocation) {
+  const argv = invocation.argv || [];
+  if (!argv.includes('--input-format')) return argv[argv.length - 1];
+  return (readPrompts().find(p => p.pid === invocation.pid) || {}).prompt;
+}
+
 function clearInvocations() {
   try { fs.unlinkSync(path.join(workspaceDir, 'stub-invocations.jsonl')); } catch (e) {}
   try { fs.unlinkSync(path.join(workspaceDir, 'stub-grandchildren.jsonl')); } catch (e) {}
@@ -434,7 +442,7 @@ function freshConvoId(prefix = 'it') {
 
 module.exports = {
   boot, shutdown, connect, writeScenario, writeCodexScenario, codexTurnPrompts,
-  readInvocations, clearInvocations, readAppendedLog,
+  readInvocations, askedFor, clearInvocations, readAppendedLog,
   readGrandchildren, readStubOutputs, readHookAnswers, pidAlive, waitForPidExit,
   readPrompts, readControlLines, readStdinLines, promptsFor, unmatchedPrompts, assertAllPromptsMatched, clearPrompts,
   delay, waitUntil, freshConvoId, helpersOff, reapConvo, asDoc,
