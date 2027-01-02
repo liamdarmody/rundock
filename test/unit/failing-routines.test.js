@@ -580,18 +580,14 @@ describe('reconnecting a connector from the notice', () => {
     const p = await lapsed(options);
     p.press('Reconnect Fernmail');
     await p.answer(GOING);
-    return { ...p, signal: p.asked[0].signal };
+    // A press that is answered while the earlier request still waits.
+    const meanwhile = async (label, said) => { p.press(label); p.asked.push(p.asked.shift()); await p.answer(said); };
+    return { ...p, meanwhile, signal: p.asked[0].signal };
   }
-
   for (const [when, result, words] of [['opened', null, WAITING], ['opened, and a check that said not yet', 'not-yet', NOT_YET], ["opened, and a check that couldn't tell", 'unknown', UNCHECKED]]) {
     test(`a sign-in that fails after it ${when}, says so, on another screen and once a later run has failed too`, async () => {
       const p = await running();
-      if (result) {
-        p.press(BOTH[0]);
-        p.asked.push(p.asked.shift());
-        await p.answer({ result });
-      }
-      p.show();
+      if (result) await p.meanwhile(BOTH[0], { result });
       p.show(LATER);
       p.w.showView('settings');
       assert.deepStrictEqual(p.now(), words);
@@ -615,9 +611,7 @@ describe('reconnecting a connector from the notice', () => {
   for (const [who, label, said] of [['a check', BOTH[0], { result: 'connected' }], ['the answer to another press', BOTH[1], { ok: false, connected: true }]]) {
     test(`connected again, by ${who}, is not changed by a late failure, and waits to hear of none`, async () => {
       const p = await running();
-      p.press(label);
-      p.asked.push(p.asked.shift());
-      await p.answer(said);
+      await p.meanwhile(label, said);
       assert.deepStrictEqual([p.now(), p.signal.aborted], [AGAIN, true]);
       await p.answer(REFUSED);
       assert.deepStrictEqual([p.now(), p.asked], [AGAIN, []]);
@@ -626,9 +620,7 @@ describe('reconnecting a connector from the notice', () => {
 
   test('opening the browser again is asked about anew, and only the latest sign-in can fail the notice', async () => {
     const p = await running();
-    p.press(BOTH[1]);
-    p.asked.push(p.asked.shift());
-    await p.answer(GOING);
+    await p.meanwhile(BOTH[1], GOING);
     await p.answer(REFUSED);
     assert.deepStrictEqual(p.now(), WAITING, 'an earlier one that failed');
     assert.deepStrictEqual(await p.answer(REFUSED), ENDED);
@@ -655,12 +647,8 @@ describe('reconnecting a connector from the notice', () => {
   }
 
   test('a late failure takes the focus only from what it replaces', async () => {
-    for (const [where, to] of [
-      [(p) => p.buttons()[1], (p) => p.buttons()[0]],
-      [(p) => p.buttons().at(-1), (p) => p.buttons().at(-1)],
-      [(p) => p.doc.getElementById('msg-input'), (p) => p.doc.getElementById('msg-input')],
-      [(p) => p.notices()[1].querySelector('button'), (p) => p.notices()[1].querySelector('button')],
-    ]) {
+    const stays = [(p) => p.buttons().at(-1), (p) => p.doc.getElementById('msg-input'), (p) => p.notices()[1].querySelector('button')];
+    for (const [where, to] of [[(p) => p.buttons()[1], (p) => p.buttons()[0]], ...stays.map((at) => [at, at])]) {
       const p = await running({ keyboard: true, drops: true });
       where(p).focus();
       await p.answer(REFUSED);
