@@ -600,9 +600,9 @@ for (const [what, lists, then, answer, asked] of [
       setImmediate(() => proc.stdout.emit('data', JSON.stringify({ type: 'control_response', response }) + '\n'));
       return true;
     } };
-    reconnect.noteListed(getWorkspace(), convo, [{ name: FERNMAIL, status: 'needs-auth' }]);
+    reconnect.noteListed(getWorkspace(), { conversation: convo }, [{ name: FERNMAIL, status: 'needs-auth' }]);
     reconnect.CHECK_LIMIT_MS = 3000;
-    assert.deepStrictEqual(await reconnect.check(convo, FERNMAIL, () => proc), { result: answer });
+    assert.deepStrictEqual(await reconnect.check({ conversation: convo }, FERNMAIL, () => proc), { result: answer });
     assert.strictEqual(seen[0], 'mcp_reconnect');
     assert.strictEqual(seen.filter((s) => s === 'mcp_reconnect').length, asked);
   });
@@ -832,6 +832,57 @@ test("a check for a run asks a new process, never the conversation's named besid
   assert.deepStrictEqual(await post('/api/connector/check', { run: id, conversation: convo, name: FERNMAIL }), { result: 'connected' });
   assert.strictEqual(checkers(before).length, 1);
   assert.strictEqual(read(convo)[0].length, had);
+});
+
+// An agent can write a run's record under any id, a conversation's included.
+function recordedAs(id) {
+  const from = recorded(FERNMAIL);
+  const file = (name) => path.join(h.workspaceDir, '.rundock', 'runs', `${name}.json`);
+  fs.writeFileSync(file(id), JSON.stringify({ ...JSON.parse(fs.readFileSync(file(from), 'utf8')), id }));
+}
+const checkRun = (run) => post('/api/connector/check', { run, name: FERNMAIL });
+
+test("what a conversation was told is no leave to sign in for a run with its id, and the run's answer changes nothing for it", async () => {
+  const convo = 'one-id-conversation';
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  recordedAs(convo);
+  const logged0 = logins().length;
+  for (const [status, answer] of [['failed', REFUSED], ['connected', CONNECTED]]) {
+    scenario(ANSWERS, [servers(status, 'failed')]);
+    const before = checkers().length;
+    assert.deepStrictEqual(await signInRun(convo, FERNMAIL), answer);
+    assert.deepStrictEqual([logins().length, checkers().length], [logged0, before + 1], 'a new process is asked, and no sign-in starts');
+  }
+  const now = counts();
+  assert.deepStrictEqual(await checkRun(convo), { result: 'unknown' }, 'nor was the run ever told that it is signed out');
+  assert.deepStrictEqual(counts(), now);
+  assert.deepStrictEqual(await signIn(convo, FERNMAIL), OK, "the conversation's own still does");
+  assert.strictEqual(logins().length, logged0 + 1);
+});
+
+test("what a run was told is no leave to sign in for a conversation with its id, and the conversation's answer changes nothing for it", async () => {
+  const id = await failedHere();
+  const before = counts();
+  assert.deepStrictEqual(await signIn(id, FERNMAIL), REFUSED);
+  assert.deepStrictEqual(await check(id, FERNMAIL), { result: 'unknown' });
+  assert.deepStrictEqual(counts(), before, 'no process is started');
+  await listedIn(id, { [FERNMAIL]: 'needs-auth' });
+  await listedIn(id, { [FERNMAIL]: 'connected' });
+  assert.deepStrictEqual(await signIn(id, FERNMAIL), REFUSED, 'the conversation has it connected');
+  const now = counts();
+  assert.deepStrictEqual(await signInRun(id, FERNMAIL), OK);
+  assert.deepStrictEqual(counts(), [now[0] + 1, now[1]], "and the run's sign-in starts at once, as before");
+});
+
+test('a check of a run and one of a conversation with its id are two questions', async () => {
+  const id = await failedHere();
+  await listedIn(id, { [FERNMAIL]: 'needs-auth' });
+  scenario(ANSWERS, LISTING('connected'));
+  const [, asked0] = counts();
+  const connected = { result: 'connected' };
+  assert.deepStrictEqual(await Promise.all([check(id, FERNMAIL), checkRun(id)]), [connected, connected]);
+  assert.strictEqual(checkers(asked0).length, 1, 'a new process for the run');
+  assert.ok(read(id)[0].includes('mcp_reconnect'), "and the conversation's own for it");
 });
 
 test('nothing but each name and status leaves a check, or a run that is signed in for', () => {

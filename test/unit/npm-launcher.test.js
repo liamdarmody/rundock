@@ -630,14 +630,14 @@ test('a sign-in to a connector starts Node with the entry, and nothing for a pac
     return child;
   };
   Object.assign(reconnect, { platform: 'win32', spawn });
-  reconnect.noteListed(config.getWorkspace(), 'c1', [{ name: 'Fernmail', status: 'needs-auth' }]);
+  reconnect.noteListed(config.getWorkspace(), { conversation: 'c1' }, [{ name: 'Fernmail', status: 'needs-auth' }]);
   const npm = npmFolder(CLAUDE_CODE, { pkg: claudePackage(), files: { 'cli.js': '' } });
   const prev = rt.wireClaudeRuntimeDeps({ lookupPlatform: () => 'win32', execSync: () => npm.bin, isThere: () => true });
   try {
-    assert.deepStrictEqual(await reconnect.signIn('c1', 'Fernmail'), { ok: true });
+    assert.deepStrictEqual(await reconnect.signIn({ conversation: 'c1' }, 'Fernmail'), { ok: true });
     assert.deepStrictEqual(calls, [[process.execPath, [npm.entry('cli.js'), 'mcp', 'login', 'Fernmail'], false]]);
     fs.writeFileSync(path.join(npm.folder, 'package.json'), 'not json');
-    assert.deepStrictEqual(await reconnect.signIn('c1', 'Fernmail'), { ok: false });
+    assert.deepStrictEqual(await reconnect.signIn({ conversation: 'c1' }, 'Fernmail'), { ok: false });
     assert.strictEqual(calls.length, 1);
   } finally {
     rt.wireClaudeRuntimeDeps(prev);
