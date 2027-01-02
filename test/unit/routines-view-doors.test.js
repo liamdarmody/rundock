@@ -237,6 +237,12 @@ const ENTRIES = [
     surface: "a routine row in the Routines box on an agent's profile",
     pressedBy: 'a routine row on a profile opens this list scoped to that agent',
   },
+  {
+    call: 'renderFailingRoutines',
+    from: 'public/app.js',
+    surface: 'the notices that a routine is failing, drawn on every roster and every switch',
+    pressedBy: 'the workspace the server has open draws its failing routines, and another clears them',
+  },
 ];
 
 // Ways in that exist in the flow and are deliberately not pressed here, each
@@ -1370,6 +1376,22 @@ describe('the shell can actually show what it navigates to', () => {
     assert.match(APP_SRC, /showView\(v\) \{[\s\S]*?'routines'/, 'showView does not list the routines panel');
     dom.window.close();
   });
+});
+
+test('the workspace the server has open draws its failing routines, and another clears them', () => {
+  const { w, doc, dom } = shell();
+  doc.body.insertAdjacentHTML('beforeend', '<div id="failing-notices"></div>');
+  w.RundockFailingRoutines = require(path.join(ROOT, 'public', 'failing-routines-model.js'));
+  w.rosterFailing = [{ agentId: 'piper', agent: 'Piper', routine: 'Compile the ops summary', streak: 'a', runId: 'a',
+    count: 1, since: new Date().toISOString(), last: new Date().toISOString(), reason: null, dismissed: false }];
+  w.currentWorkspacePath = w.rosterWorkspacePath = '/w/one';
+  const serve = appPiece(/(function setServingWorkspace\(path\) \{[\s\S]*?\n\})/, 'setServingWorkspace');
+  w.eval(`${serve}; window.serve = setServingWorkspace;`);
+  w.serve('/w/one');
+  assert.match(doc.getElementById('failing-notices').textContent, /Compile the ops summary failed/);
+  w.serve('/w/two');
+  assert.strictEqual(doc.getElementById('failing-notices').textContent, '');
+  dom.window.close();
 });
 
 test('the held routines arriving from the server draw the strip, and an empty list hides it', () => {

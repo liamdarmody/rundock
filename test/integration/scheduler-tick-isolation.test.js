@@ -363,19 +363,14 @@ test('a failed start survives the restart it will be read after', async (t) => {
   assert.match(restored.error, /null byte/i, 'reason included, rather than dropped by a reader that never expected it');
 });
 
-// THE TWO THINGS THE FAILURE PATH MUST NOT DO. Both were stated in a comment
-// at recordFailedStart and enforced by nothing, which is a comment rather than
-// a requirement. Measured before these tests existed: adding both calls left
-// every test in this file green, and every test in the signals and scheduler
-// suites green with them.
+// WHAT THE FAILURE PATH TELLS, AND WHAT IT MUST NOT.
 //
-// The broadcast is the serious half. broadcastRoutineUpdate reaches a
+// It tells the clients once, so a window left open shows the failure, and its
+// notice, without waiting for another run. broadcastRoutineUpdate reaches a
 // dependency that throws when it is unwired, and this path runs INSIDE the
-// catch that keeps the pass alive, so a throw raised here escapes exactly as
-// the original one did and silently re-opens the defect this card closes. It
-// is a regression guard rather than a live defect, because today's boot always
-// wires it, and that is precisely why nothing would catch it.
-test('a failed start tells the clients nothing', async (t) => {
+// catch that keeps the pass alive, so the call is guarded: 'a start that
+// throws away from the spawn is isolated too' drives it to a throw.
+test('a failed start tells the clients once that it failed', async (t) => {
   // The thrower alone, so the count is the whole pass and is decided inside
   // one synchronous tick rather than by whenever a child happens to end.
   begin(9, [FAULTY]);
@@ -389,8 +384,8 @@ test('a failed start tells the clients nothing', async (t) => {
   }
 
   assert.strictEqual(h.internal.routineState[FAULTY].status, 'failed', 'this pass met the throwing start');
-  assert.strictEqual(broadcasts, 1,
-    'one broadcast, the one the start itself makes before spawning; the failure adds none');
+  assert.strictEqual(broadcasts, 2,
+    'one the start itself makes before spawning, and one that says it failed');
 });
 
 // The other half, and it matters on its own. A failed start emitted as a run
@@ -421,9 +416,8 @@ test('a failed start is not counted among the runs', async (t) => {
 
 // The requirement above, stated as the consequence rather than as the rule: a
 // start can throw somewhere other than the spawn, and when it does the catch
-// still has to hold. This drives the very dependency the failure path is
-// forbidden to touch, so a broadcast added there throws while handling a throw
-// and leaves the pass exactly as broken as it was before this card.
+// still has to hold. This drives the very dependency the failure path then
+// calls again, so that call throws too, while handling a throw.
 test('a start that throws away from the spawn is isolated too', async (t) => {
   begin(11, [FAULTY, STEADY]);
 
