@@ -617,6 +617,34 @@ describe('a chat started through spawnClaude', () => {
   });
 });
 
+test('a sign-in to a connector starts Node with the entry, and nothing for a package that cannot be read', async () => {
+  const { CLAUDE_CODE } = launcher();
+  const rt = require('../../lib/runtime/claude.js');
+  const reconnect = require('../../lib/runtime/connector-reconnect.js');
+  const shipped = { ...reconnect };
+  const calls = [];
+  const spawn = (file, args, options) => {
+    calls.push([file, args, 'shell' in options]);
+    const child = new EventEmitter();
+    setImmediate(() => child.emit('exit', 0));
+    return child;
+  };
+  Object.assign(reconnect, { platform: 'win32', spawn });
+  reconnect.noteListed(config.getWorkspace(), 'c1', [{ name: 'Fernmail', status: 'needs-auth' }]);
+  const npm = npmFolder(CLAUDE_CODE, { pkg: claudePackage(), files: { 'cli.js': '' } });
+  const prev = rt.wireClaudeRuntimeDeps({ lookupPlatform: () => 'win32', execSync: () => npm.bin, isThere: () => true });
+  try {
+    assert.deepStrictEqual(await reconnect.signIn('c1', 'Fernmail'), { ok: true });
+    assert.deepStrictEqual(calls, [[process.execPath, [npm.entry('cli.js'), 'mcp', 'login', 'Fernmail'], false]]);
+    fs.writeFileSync(path.join(npm.folder, 'package.json'), 'not json');
+    assert.deepStrictEqual(await reconnect.signIn('c1', 'Fernmail'), { ok: false });
+    assert.strictEqual(calls.length, 1);
+  } finally {
+    rt.wireClaudeRuntimeDeps(prev);
+    Object.assign(reconnect, shipped);
+  }
+});
+
 describe('the connection check', () => {
   test('with only an npm claude.cmd found on Windows, it starts this Node with the entry point first, as a chat does, and no shell', async () => {
     const { CLAUDE_CODE } = launcher();

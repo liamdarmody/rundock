@@ -686,6 +686,7 @@ const {
 const codexGlue = require('./lib/runtime/codex-glue.js');
 const { watchClaudeTurns } = require('./lib/runtime/claude-turn-guard.js');
 const { isWaiting } = require('./lib/runtime/connector-wait.js');
+const connectorReconnect = require('./lib/runtime/connector-reconnect.js');
 const {
   startingFresh, noteUnstartedWrite, takeUnstartedWrites, withFreshCatchUp, storeHeldCatchUp, takeStoredCatchUp,
 } = require('./lib/runtime/missing-session.js');
@@ -2601,6 +2602,7 @@ function killAllChildren() {
     if (!entry.exited) stopEntryProcess(entry, 'SIGTERM');
   }
   chatProcesses.clear();
+  connectorReconnect.endAll();
   // The shared Codex app-server goes down with the rest; the next Codex
   // turn recreates it lazily (against the new workspace after a switch).
   shutdownCodexAppServer();
@@ -2898,6 +2900,7 @@ process.on('exit', () => {
       try { killProcessTree(entry.process, 'SIGKILL'); } catch (e) {}
     }
   }
+  connectorReconnect.endAll();
   // The shared Codex app-server may still be draining its graceful
   // SIGTERM, and one a routine turn held past a switch may still be running;
   // neither may outlive the server process.

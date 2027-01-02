@@ -62,7 +62,7 @@ const WRITES = [
   { at: 'lib/delegation/helpers.js | sendStop | entry.process.stdin.write', from: ENTRY, what: 'the control line that stops one helper, to the lead it runs under' },
   { at: 'lib/protocol/handlers/process-control.js | stopReply | entry.process.stdin.write', from: ENTRY, what: "the control line that ends a lead's reply while its helpers run" },
   { at: 'lib/runtime/claude.js | spawnClaude | proc.stdin.write', from: OWN_START, what: "what each conversation's process is told before its first message" },
-  { at: 'lib/runtime/connector-wait.js | ask | proc.stdin.write', from: HANDED, what: 'the question what state its connectors are in' },
+  { at: 'lib/runtime/connector-wait.js | ask | proc.stdin.write', from: HANDED, what: 'the question what state its connectors are in, and the request to reconnect one' },
   { at: 'lib/runtime/held-prompt.js | holdPrompt | proc.stdin.write #1', from: HANDED, what: "a routine's prompt, once it may have it" },
   { at: 'lib/runtime/held-prompt.js | holdPrompt | proc.stdin.write #2', from: HANDED, what: "the question which agents a routine's process loaded" },
   { at: 'codex-appserver.js | _writeLine | proc.stdin.write', from: APP_SERVER, what: 'every request and notification to the Codex app-server' },
@@ -72,6 +72,7 @@ const WRITES = [
 // starts it, in the one function each kind of child is started through.
 const GUARDED_STARTS = [
   { file: 'lib/runtime/claude.js', fn: 'spawnClaude', spawn: 'deps.spawn(launch.program', starts: 'every Claude agent process' },
+  { file: 'lib/runtime/connector-reconnect.js', fn: 'start', spawn: 'module.exports.spawn(launch.program', starts: 'the Claude Code that signs in to a connector or checks one' },
   { file: 'codex-appserver.js', fn: '_spawn', spawn: 'launch.refusal ? unstarted(launch.refusal) : spawn(launch.program', starts: 'the Codex app-server' },
 ];
 

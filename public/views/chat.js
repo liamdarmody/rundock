@@ -488,21 +488,91 @@ function agentDisplayName(agentId) {
 // name and which card it is, both from Claude Code's own answer
 // (lib/agents/connector-cards.js). Every word is set as text. Drawn here alone,
 // and drawn again in place when a newer answer changes what it says.
+//
+// ONE WHOSE SIGN-IN HAS LAPSED IS RECONNECTED FROM IT, through the same steps
+// as Claude Code's own card above. The step reached is kept on the message, so
+// it is there when the conversation is opened again. Whether it worked is
+// Claude Code's answer, asked for when the person says they have finished
+// (lib/runtime/connector-reconnect.js).
+const CONNECTOR_BUTTONS = [["I've reconnected", 'check'], ['Open the browser again', 'open', true]];
+const CONNECTOR_STEPS = {
+  lapsed: (x, agent) => ({ title: `${x} needs reconnecting`, body: `Its sign-in has lapsed, so ${agent} can't use it. Your conversation is safe. Reconnect, then resend your message.`,
+    buttons: [[`Reconnect ${x}`, 'open']], foot: `Your browser opens so you can sign in to ${x}.` }),
+  waiting: (x) => ({ pulse: true, title: `Waiting for ${x}`, body: `Your browser opens at ${x}'s sign-in. Finish there, then come back and press I've reconnected.`, buttons: CONNECTOR_BUTTONS }),
+  checking: (x) => ({ pulse: true, title: `Checking ${x}`, body: `Asking Claude Code whether ${x} is connected. This takes about 12 seconds.`, buttons: [['Checking', '']] }),
+  reconnected: (x) => ({ tone: ' auth-ok', title: 'Reconnected', body: `${x} is connected again. Resend your message to carry on.` }),
+  notyet: (x) => ({ title: `${x} isn't connected yet`, body: "Claude Code still can't use it, so nothing has changed. Finish signing in, then press I've reconnected again.", buttons: CONNECTOR_BUTTONS }),
+  unchecked: (x) => ({ pulse: true, title: `Waiting for ${x}`, body: `Rundock couldn't check whether ${x} is connected. Wait a moment, then press I've reconnected again.`, buttons: CONNECTOR_BUTTONS }),
+  failed: () => ({ tone: ' auth-bad', title: 'Rundock could not open the sign-in', body: 'Something stopped it opening. Try again.', buttons: [['Try again', 'open', true]] }),
+  unsure: (x, agent) => ({ title: `${agent} couldn't reach ${x}`, body: `Rundock can't tell why. It may be a short fault at ${x}, so try again in a few minutes. If it keeps happening, check it in Connectors.`,
+    buttons: [['Open Connectors', 'connectors', true]] }),
+};
 function drawConnectorCard(el, m) {
-  const named = m.connector.replace(/^claude\.ai /i, '');
-  const agent = agentDisplayName(m.agentId);
-  const [title, body] = m.lapsed
-    ? [`${named} needs reconnecting`, `Its sign-in has lapsed, so ${agent} can't use it. Your conversation is safe.`]
-    : [`${agent} couldn't reach ${named}`, `Rundock can't tell why. It may be a short fault at ${named}, so try again in a few minutes. If it keeps happening, check it in Connectors.`];
-  el.className = m.lapsed ? 'auth-error-card' : 'connector-unsure';
+  const step = m.step || (m.lapsed ? 'lapsed' : 'unsure');
+  const { tone = '', pulse, title, body, buttons = [], foot = '' } = CONNECTOR_STEPS[step](m.connector.replace(/^claude\.ai /i, ''), agentDisplayName(m.agentId));
+  el.className = step === 'unsure' ? 'connector-unsure' : `auth-error-card${tone}`;
   el.dataset.connector = m.connector;
-  el.innerHTML = authTitle('') + authBody('') + authActions(authButton('Open Connectors', 'connectors', !m.lapsed));
-  el.querySelector('.auth-error-title').textContent = title;
+  el.innerHTML = authTitle('', pulse) + authBody('') + (buttons.length ? authActions(...buttons.map(([, action, ghost]) => authButton('', action, ghost))) : '')
+    + (foot ? '<div class="auth-error-foot"></div>' : '');
+  el.querySelector('.auth-error-title').append(title);
   el.querySelector('.auth-error-body').textContent = body;
-  el.querySelector('button').addEventListener('click', () => { showView('settings'); showSettingsSection('connectors'); });
+  if (foot) el.querySelector('.auth-error-foot').textContent = foot;
+  el.querySelectorAll('button').forEach((b, i) => {
+    const [label, action] = buttons[i];
+    b.textContent = label;
+    if (!action) {
+      b.disabled = true;
+      b.setAttribute('aria-busy', 'true');
+      b.prepend(el.querySelector('.auth-pulse').cloneNode());
+    }
+    b.addEventListener('click', () => {
+      if (action === 'connectors') { showView('settings'); showSettingsSection('connectors'); } else connectorCardAction(el, m, action);
+    });
+  });
   return el;
 }
 function buildConnectorCard(m) { return drawConnectorCard(document.createElement('div'), m); }
+// Draw a card again where it stands, when its conversation is the one on screen.
+function redrawConnectorCard(m) {
+  if (activeConversation?.id !== m.convoId) return;
+  const shown = [...document.getElementById('messages').children].find(n => n.dataset.connector === m.connector);
+  if (shown) drawConnectorCard(shown, m);
+}
+// One press. Only the latest one's answer moves the card on, but the latest
+// sign-in can fail long after it opened, and then the card says so whatever has
+// been pressed since, unless the connector is connected. While it is checked,
+// the check's answer comes first.
+async function connectorCardAction(el, m, action) {
+  const press = m.press = (m.press || 0) + 1;
+  const reach = (step) => { m.step = step; redrawConnectorCard(m); };
+  const ask = (route, signal) => fetch(route, { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversation: m.convoId, name: m.connector }) })
+    .then(r => (r.ok ? r.json() : null)).catch(() => null);
+  if (action === 'check') {
+    reach('checking');
+    const r = await ask('/api/connector/check');
+    const found = { connected: 'reconnected', 'not-yet': 'notyet' }[r && r.result] || 'unchecked';
+    // How the sign-in ends no longer matters, so nothing waits to hear.
+    if (found === 'reconnected') m.signIn?.abort();
+    reach(found !== 'reconnected' && m.signInFailed ? 'failed' : found);
+    return;
+  }
+  el.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  // One still running is what the server answers with, and is asked about anew.
+  m.signIn?.abort();
+  const { signal } = m.signIn = new AbortController();
+  m.signInFailed = false;
+  const r = await ask('/api/connector/sign-in', signal);
+  if (signal.aborted) return;
+  if (r && r.ok) {
+    if (m.press === press) reach('waiting');
+    if (!r.going) return;
+    // It was still running, and may yet fail.
+    const end = await ask('/api/connector/sign-in-ended', signal);
+    if (signal.aborted || !end || end.ok !== false) return;
+  }
+  m.signInFailed = true;
+  if (m.step !== 'checking') reach('failed');
+}
 
 // One card for each connector, kept with its own conversation so that opening
 // it draws the card again. One for a conversation whose history is still to
@@ -515,12 +585,13 @@ function addConnectorCard(convoId, m) {
   const el = !waits && activeConversation?.id === convoId ? document.getElementById('messages') : null;
   const had = kept.find(x => x.type === 'connector' && x.connector === m.connector);
   if (had) {
-    Object.assign(had, m);
-    const shown = el && [...el.children].find(n => n.dataset.connector === m.connector);
-    if (shown) drawConnectorCard(shown, had);
+    // The person is part way through reconnecting it: the check will tell.
+    if (had.step && had.step !== 'reconnected') return;
+    Object.assign(had, m, { step: '' });
+    redrawConnectorCard(had);
     return;
   }
-  const card = { role: 'system', type: 'connector', content: '', ...m };
+  const card = { role: 'system', type: 'connector', content: '', convoId, ...m };
   kept.push(card);
   if (el) { el.appendChild(buildConnectorCard(card)); scrollBottom(); }
 }
