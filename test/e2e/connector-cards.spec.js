@@ -1,6 +1,6 @@
 'use strict';
-// A connector's email card and the reconnect card, in the real client against
-// the real server.
+// A connector's email card, Claude Code's reconnect card and a connector's own,
+// in the real client against the real server.
 //
 // THE EMAIL CARD. A send is raised for the open conversation exactly as the
 // permission hook raises one. The card must show its recipients, three at a
@@ -14,7 +14,13 @@
 // opens on the machine running the suite. "I've reconnected" then runs the real
 // check through the real server, against the stub, which answers connected.
 //
-// THAT TURN IS SENT IN A CONVERSATION OF ITS OWN, deleted afterwards, never in
+// A CONNECTOR'S RECONNECT CARD. The stub lists a connector as signed out, and an
+// agent's reply says it couldn't use it. The press goes from the page to the
+// server as it does in use, with the page's own session and nothing answered
+// for it, and the sign-in the server starts is the stub's, which opens no
+// browser.
+//
+// EACH TURN IS SENT IN A CONVERSATION OF ITS OWN, deleted afterwards, never in
 // a seeded one. The specs share one server and one seeded workspace, and a
 // turn gives its conversation a transcript, which from then on decides what
 // that conversation's history shows. Sent in the seeded "Board prep planning"
@@ -95,7 +101,8 @@ test('an email send shows who it goes to and what it says, and asks every time',
   await expect(card.locator('.permission-resolved')).toBeVisible();
 });
 
-test('an expired session draws the reconnect card, and reconnecting needs no terminal', async ({ page }) => {
+// The workspace, once the server is known to run the stub and no real runtime.
+async function stubWorkspace() {
   const workspace = await overWs(async ({ send, waitFor }) => {
     send({ type: 'get_runtime_status' });
     const status = await waitFor((m) => m.type === 'runtime_status');
@@ -105,6 +112,11 @@ test('an expired session draws the reconnect card, and reconnecting needs no ter
     return set.current;
   });
   expect(workspace, 'the server must resolve the stub runtime, or nothing may be pressed').toBeTruthy();
+  return workspace;
+}
+
+test('an expired session draws the reconnect card, and reconnecting needs no terminal', async ({ page }) => {
+  const workspace = await stubWorkspace();
   const scenario = path.join(workspace, 'stub-scenario.json');
   fs.writeFileSync(scenario, JSON.stringify({
     rules: [{ match: { promptIncludes: PROMPT }, isError: true, turn: [{ text: 'authentication_error: OAuth token has expired' }] }],
@@ -137,6 +149,39 @@ test('an expired session draws the reconnect card, and reconnecting needs no ter
   } finally {
     fs.rmSync(scenario, { force: true });
     // Leave the shared workspace as the next spec expects it.
+    if (convoId) await page.evaluate((id) => deleteConversation(id, { stopPropagation() {} }), convoId).catch(() => {});
+  }
+});
+
+test('pressing Reconnect on a connector\'s card starts its sign-in, once, and the marker alone starts none', async ({ page }) => {
+  const workspace = await stubWorkspace();
+  const name = 'claude.ai Fernmail';
+  const ask = 'connector card e2e';
+  const scenario = path.join(workspace, 'stub-scenario.json');
+  const log = path.join(workspace, 'stub-invocations.jsonl');
+  const logins = () => fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line).argv).filter((argv) => argv[0] === 'mcp');
+  fs.writeFileSync(scenario, JSON.stringify({
+    control: { mcp_status: [{ servers: [{ name, status: 'needs-auth' }] }] },
+    rules: [{ match: { promptIncludes: ask }, turn: [{ text: "I couldn't look.\n<!-- RUNDOCK:CONNECTOR_ISSUE name=Fernmail -->" }] }],
+  }));
+  let convoId = null;
+  try {
+    await page.goto('/');
+    await expect(page.locator('.convo-item').first()).toBeVisible();
+    convoId = await page.evaluate(() => createConversation('default', 'Connector card e2e').id);
+    await page.locator('#msg-input').fill(ask);
+    await page.locator('#send-btn').click();
+
+    const card = page.locator('#messages .auth-error-card');
+    await expect(card.locator('.auth-error-title')).toHaveText('Fernmail needs reconnecting');
+    await page.waitForTimeout(500); // long enough for one the marker started to show
+    expect(logins()).toEqual([]);
+
+    await card.getByRole('button', { name: 'Reconnect Fernmail' }).click();
+    await expect(card.locator('.auth-error-title')).toHaveText('Waiting for Fernmail');
+    expect(logins()).toEqual([['mcp', 'login', name]]);
+  } finally {
+    fs.rmSync(scenario, { force: true });
     if (convoId) await page.evaluate((id) => deleteConversation(id, { stopPropagation() {} }), convoId).catch(() => {});
   }
 });
