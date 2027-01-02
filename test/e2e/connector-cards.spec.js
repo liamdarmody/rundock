@@ -28,6 +28,7 @@
 const { test, expect } = require('@playwright/test');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readAppendedLog } = require('../helpers/appended-log.js');
 const WebSocket = require('ws');
 const credentials = require('./credentials.js');
 
@@ -159,7 +160,7 @@ test('pressing Reconnect on a connector\'s card starts its sign-in, once, and th
   const ask = 'connector card e2e';
   const scenario = path.join(workspace, 'stub-scenario.json');
   const log = path.join(workspace, 'stub-invocations.jsonl');
-  const logins = () => fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line).argv).filter((argv) => argv[0] === 'mcp');
+  const logins = () => readAppendedLog(log).map((started) => started.argv).filter((argv) => argv[0] === 'mcp');
   fs.writeFileSync(scenario, JSON.stringify({
     control: { mcp_status: [{ servers: [{ name, status: 'needs-auth' }] }] },
     rules: [{ match: { promptIncludes: ask }, turn: [{ text: "I couldn't look.\n<!-- RUNDOCK:CONNECTOR_ISSUE name=Fernmail -->" }] }],
