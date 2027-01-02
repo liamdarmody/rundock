@@ -242,16 +242,30 @@ for (const [what, agent, turn] of [
   });
 }
 
-test('the conversation list\'s preview never shows the marker', async () => {
-  const convo = 'issue-preview';
-  scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: `I couldn't look. ${issues('Fernmail')}` }] }], [LOADED]);
-  await result(convo, say(convo, 'hello there'));
-  client.send({ type: 'save_conversation', conversation: { id: convo, agentId: COS, title: 'A look', status: 'active' } });
-  const since = client.messages.length;
-  client.send({ type: 'get_conversations' });
-  const { msg } = await client.waitFor((m) => m.type === 'conversations', { since });
-  assert.strictEqual(msg.conversations.find((c) => c.id === convo).lastMessagePreview, "I couldn't look.");
+test('a handover that names one connector in the agent\'s words and another in the call\'s description has a card for each', async () => {
+  const convo = 'issue-over-both';
+  scenario([
+    { match: { agent: COS, promptIncludes: 'hello' }, turn: [{ text: `I couldn't look.\n${issues('notes')}` }, { agentTool: { ...HANDED, description: `Handing this over. ${issues('Fernmail')}` }, id: 'toolu_issue_both' }] },
+    { match: {}, turn: [{ text: 'Thank you.' }] },
+  ], [servers('needs-auth', 'failed'), 'none']);
+  const since = say(convo, 'hello there');
+  await client.waitForEvent('system', 'agent_switch', convo, { since, timeout: 20000 });
+  await until(() => cards(convo).length > 0, 'the cards came');
+  assert.deepStrictEqual(cards(convo), [['notes', false, COS], [FERNMAIL, true, COS]]);
 });
+
+for (const [what, marker] of [['whole', issues('Fernmail')], ['unfinished', '<!-- RUNDOCK:CONNECTOR_ISSUE name=Fernmail']]) {
+  test(`the conversation list's preview never shows the marker, ${what}`, async () => {
+    const convo = `issue-preview-${what}`;
+    scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: `I couldn't look. ${marker}` }] }], [LOADED]);
+    await result(convo, say(convo, 'hello there'));
+    client.send({ type: 'save_conversation', conversation: { id: convo, agentId: COS, title: 'A look', status: 'active' } });
+    const since = client.messages.length;
+    client.send({ type: 'get_conversations' });
+    const { msg } = await client.waitFor((m) => m.type === 'conversations', { since });
+    assert.strictEqual(msg.conversations.find((c) => c.id === convo).lastMessagePreview, "I couldn't look.");
+  });
+}
 
 // Nothing planted has reached what the windows were sent, a log or a stored file.
 function plantedNowhere(...sent) {
@@ -271,8 +285,8 @@ for (const on of [true, false]) {
     const was = helpers.HELPERS_ENABLED;
     helpers.HELPERS_ENABLED = on;
     const watching = await h.connect();
+    const convo = `wait-planted-${on}`;
     try {
-      const convo = `wait-planted-${on}`;
       scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: issues('notes') }] }], [LOADING, LOADING, LOADED, { servers: [connector('needs-auth')] }]);
       await result(convo, say(convo, 'hello there'));
       await until(() => cards(convo).length === 1, 'and its card came');
@@ -282,7 +296,14 @@ for (const on of [true, false]) {
         await client.waitForEvent('system', 'done', ending, { since: say(ending, 'end with it') });
       }
     } finally { helpers.HELPERS_ENABLED = was; }
+    // Each look is after the card, which only the last answer, its settings with it, calls for.
+    for (const { messages } of [client, watching]) {
+      assert.deepStrictEqual(messages.filter((m) => m.subtype === 'connector_issue' && m._conversationId === convo),
+        [{ type: 'system', subtype: 'connector_issue', name: 'notes', lapsed: true, _agent: COS, _conversationId: convo }]);
+    }
     plantedNowhere(client.messages, watching.messages);
+    const replies = fs.readdirSync(h.workspaceDir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && e.name.includes(convo));
+    assert.ok(replies.some((e) => fs.readFileSync(path.join(e.parentPath, e.name), 'utf8').includes(issues('notes'))), 'the reply is stored');
   });
 }
 

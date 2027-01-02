@@ -67,10 +67,11 @@
     return [...t.matchAll(/<!-- RUNDOCK:CONNECTOR_ISSUE name=((?:(?!<!--|-->)[^\r\n]){1,200}?) -->/g)].map((m) => m[1]);
   }
 
-  // Remove them all, including one the scan above would not read.
+  // Remove them all, including one the scan above would not read. One with no
+  // end goes up to the next comment, or to the end of the text.
   /** @param {string} t */
   function stripConnectorIssues(t) {
-    return t.replace(/<!--\s*RUNDOCK:CONNECTOR_ISSUE\b(?:(?!<!--)[\s\S])*?-->/g, '');
+    return t.replace(/<!--\s*RUNDOCK:CONNECTOR_ISSUE\b(?:(?!<!--)[\s\S])*?(?:-->|(?=<!--)|$)/g, '');
   }
 
   // Scan response text for RUNDOCK markers. Returns:

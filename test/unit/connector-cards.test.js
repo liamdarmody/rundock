@@ -1,6 +1,6 @@
 'use strict';
-// Which connector a reply means when it says its agent couldn't use one, and
-// when Claude Code's answer about it is dropped.
+// Which connector a reply means when it says its agent couldn't use one, when
+// Claude Code's answer about it is dropped, and which of two answers counts.
 const { test, afterEach } = require('node:test');
 const assert = require('node:assert');
 const { EventEmitter } = require('node:events');
@@ -70,4 +70,71 @@ test('the latest answer is used when none comes within 20 seconds', (t) => {
   assert.deepStrictEqual(sent, []);
   t.mock.timers.tick(1);
   assert.deepStrictEqual(sent, [CARD]);
+});
+
+// Two replies, the older first, each about the connectors it names. `listed`
+// is a process's answer, as [name, status] pairs, and `ended` is a process that
+// ends without one. Each reply has its own process, which has listed nothing.
+function replies(...named) {
+  const sent = [];
+  const about = named.map(({ names, convo = 'c1' }) => {
+    const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter() });
+    let id = '';
+    proc.stdin = { write: (line) => { id = JSON.parse(line).request_id; return true; } };
+    showConnectorCards({ process: proc, agentId: 'helper' }, names.map((name) => `<!-- RUNDOCK:CONNECTOR_ISSUE name=${name} -->`).join(' '), convo, (line) => sent.push(JSON.parse(line)));
+    return {
+      listed: (...servers) => proc.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'control_response',
+        response: { subtype: 'success', request_id: id, response: { mcpServers: servers.map(([name, status]) => ({ name, status })) } } }) + '\n')),
+      ended: () => proc.emit('exit', 0),
+    };
+  });
+  return { about, cards: () => sent.map((m) => [m.name, m.lapsed]) };
+}
+const FERNMAIL = 'claude.ai Fernmail';
+
+for (const [what, answer, given] of [
+  ['gave a card', [[FERNMAIL, 'needs-auth']], [[FERNMAIL, true]]],
+  ['found it connected', [[FERNMAIL, 'connected']], []],
+  ['did not list it', [['notes', 'failed']], []],
+  ['listed nothing', [], []],
+]) {
+  test(`an older reply's answer that comes after a newer one that ${what} changes nothing`, () => {
+    const { about: [older, newer], cards } = replies({ names: ['Fernmail'] }, { names: ['claude_ai_Fernmail'] });
+    newer.listed(...answer);
+    assert.deepStrictEqual(cards(), given);
+    older.listed([FERNMAIL, 'failed']);
+    assert.deepStrictEqual(cards(), given);
+  });
+}
+
+test('an older answer still counts for a connector the newer reply did not name, and in another conversation', () => {
+  const { about: [elsewhere, older, newer], cards } = replies({ names: ['Fernmail'], convo: 'c2' }, { names: ['Fernmail', 'notes'] }, { names: ['Fernmail'] });
+  newer.listed([FERNMAIL, 'needs-auth']);
+  older.listed([FERNMAIL, 'failed'], ['notes', 'failed']);
+  assert.deepStrictEqual(cards(), [[FERNMAIL, true], ['notes', false]]);
+  elsewhere.listed([FERNMAIL, 'failed']);
+  assert.deepStrictEqual(cards().slice(2), [[FERNMAIL, false]]);
+});
+
+test('a newer reply whose process never listed its connectors settles nothing', () => {
+  const { about: [older, newer], cards } = replies({ names: ['Fernmail'] }, { names: ['Fernmail'] });
+  newer.ended();
+  older.listed([FERNMAIL, 'failed']);
+  assert.deepStrictEqual(cards(), [[FERNMAIL, false]]);
+});
+
+test('an older reply that falls back on what its process listed before changes nothing after a newer answer', () => {
+  const { proc, sent } = asked();
+  const { about: [newer], cards } = replies({ names: ['Fernmail'] });
+  newer.listed([FERNMAIL, 'failed']);
+  assert.deepStrictEqual(cards(), [[FERNMAIL, false]]);
+  proc.emit('exit', 0);
+  assert.deepStrictEqual(sent, []);
+});
+
+test('answers that come in order each count', () => {
+  const { about: [older, newer], cards } = replies({ names: ['Fernmail'] }, { names: ['Fernmail'] });
+  older.listed([FERNMAIL, 'failed']);
+  newer.listed([FERNMAIL, 'needs-auth']);
+  assert.deepStrictEqual(cards(), [[FERNMAIL, false], [FERNMAIL, true]]);
 });
