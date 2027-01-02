@@ -19,6 +19,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const config = require('../../lib/config.js');
 const scheduler = require('../../lib/scheduler.js');
 const failing = require('../../lib/agents/failing-routines.js');
+const { handleGetRun } = require('../../lib/protocol/handlers/runs.js');
 const { makeTempDir } = require('../helpers/workspace.js');
 const { THEMES, rules, rgb, ratio } = require('../helpers/contrast.js');
 
@@ -415,6 +416,24 @@ describe('the notice above every view', () => {
     assert.strictEqual(shown(), null, 'the routine\'s latest run was drawn in place of the one asked for');
     reply(idOf(10), 'failed');
     assert.ok(shown());
+  });
+
+  test('View run, answered by the server from the records on disk, shows the streak\'s latest run and not a newer one a person started', async () => {
+    const failed = (n, error, over = {}) => run(n, 'failed', { declared: true, error, files: [], filesStatus: 'known', ...over });
+    const list = told(failed(1, 'the earlier failure'), failed(2, 'the latest failure'), failed(3, 'the newer run', { trigger: 'manual' }));
+    const p = await page();
+    p.roster(list);
+    p.notices()[0].querySelector('.failing-notice-view').click();
+    const asks = p.sent.filter((m) => m.type === 'get_run');
+    assert.strictEqual(asks.length, 1);
+    const replies = [];
+    handleGetRun({}, { send: (raw) => replies.push(JSON.parse(raw)) }, asks[0]);
+    assert.strictEqual(replies.length, 1);
+    p.receive(replies[0]);
+    const shown = p.doc.getElementById('run-detail-content').textContent;
+    assert.match(shown, /the latest failure/);
+    assert.doesNotMatch(shown, /the earlier failure|the newer run/);
+    assert.deepStrictEqual([replies[0].runId, replies[0].run.id], [idOf(2), idOf(2)]);
   });
 
   test('the close button names what it dismisses, and asks the server to', async () => {
