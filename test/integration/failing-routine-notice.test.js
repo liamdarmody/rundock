@@ -78,7 +78,7 @@ test('a run started from the notice that works takes it away', async () => {
   h.writeScenario([{ match: { agent: 'wren' }, turn: [{ text: WORKS }] }]);
   const ended = () => scheduler.readRunRecords().filter((r) => r.trigger === 'manual' && r.status === 'succeeded').length;
   const before = ended();
-  assert.deepStrictEqual(await toldAfter(() => windows[0].send({ type: 'run_routine_now', agentId: 'wren', name: TRIAGE, occurrence: 0 }),
+  assert.deepStrictEqual(await toldAfter(() => windows[0].send({ type: 'run_routine_now', agentId: 'wren', name: TRIAGE, only: true }),
     (m) => routineIn(m, TRIAGE).running === null && ended() > before), []);
   await afterRun(FAILS);
 });

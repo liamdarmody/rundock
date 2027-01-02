@@ -354,6 +354,32 @@ describe('the run message, driven through the real dispatch', () => {
       assert.ok(children[0].read.some(l => l.type === 'user' && l.message.content.includes('second body')), 'the run carries the namesake the press pointed at');
     }, { routines: [approvedRoutine({ prompt: 'first body' }), approvedRoutine({ prompt: 'second body' })] });
   });
+  // The notice of a failing routine knows a name and no position, so it asks
+  // for the only routine of that name.
+  const fromNotice = { occurrence: undefined, only: true };
+  test('a press for the only routine of a name starts it', () => {
+    withDispatch(({ press, sent, children }) => {
+      press(fromNotice);
+      assert.strictEqual(refused(sent).length, 0);
+      assert.ok(children[0].read.some(l => l.type === 'user' && l.message.content.includes('the body')));
+    }, { routine: approvedRoutine({ prompt: 'the body' }) });
+  });
+  test('a press for the only routine of a name starts none of two, and says where to press, though the second was written since the roster was read', () => {
+    withDispatch(({ press, sent, children, ws }) => {
+      const file = path.join(ws, '.claude', 'agents', `${AGENT}.md`);
+      const two = agentFile({ name: AGENT, displayName: 'Piper', type: 'specialist', order: 1,
+        routines: [approvedRoutine({ prompt: 'written above it' }), approvedRoutine({ prompt: 'the body' })] });
+      fs.writeFileSync(file, two);
+      assert.strictEqual(require('../../lib/agents/discovery.js').discoverAgents().find(a => a.id === AGENT).routines.length, 1, 'sanity: the roster is the earlier one');
+      press(fromNotice);
+      press({ ...fromNotice, occurrence: 0 });
+      assert.strictEqual(children.length, 0, 'neither was started');
+      assert.deepStrictEqual(refused(sent).map(m => [m.agentId, m.name, m.message]),
+        Array(2).fill([AGENT, ROUTINE, 'Piper has more than one routine called digest. Press Run now on the row of the one you want.']));
+      press({ occurrence: 1 });
+      assert.ok(children[0].read.some(l => l.type === 'user' && l.message.content.includes('the body')), 'and its row still starts its own');
+    }, { routine: approvedRoutine({ prompt: 'the body' }) });
+  });
 });
 
 // ---------------------------------------------------------------------------

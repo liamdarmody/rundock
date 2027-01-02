@@ -1076,11 +1076,13 @@ function routinesRunNow(index) {
   pendingProblem = null;
   const entry = allRoutines()[index];
   if (!entry || typeof ws === 'undefined' || !ws) return;
-  sendRunNow(entry.agent.id, entry.routine.name, entry.occurrence);
+  sendRunNow(entry.agent.id, entry.routine.name, { occurrence: entry.occurrence });
 }
 
-function sendRunNow(agentId, name, occurrence) {
-  ws.send(JSON.stringify({ type: 'run_routine_now', agentId, name, occurrence }));
+// `which` is the routine's position among those of its name, or `only` where
+// it is to be the one there is (lib/protocol/handlers/runs.js).
+function sendRunNow(agentId, name, which) {
+  ws.send(JSON.stringify({ type: 'run_routine_now', agentId, name, ...which }));
 }
 
 /**
@@ -1246,8 +1248,10 @@ function noticeNow(failing, clock) {
     return { ...step, detail, closeLabel, busy, off: busy };
   }
   const agent = agents.find((a) => a.id === failing.agentId);
-  const routine = agent && (agent.routines || []).find((r) => r.name === failing.routine);
-  const off = !!(routine && routine.running);
+  // Of two with one name, which one failed isn't known, so neither's next run is said.
+  const named = ((agent && agent.routines) || []).filter((r) => r.name === failing.routine);
+  const routine = named.length === 1 ? named[0] : null;
+  const off = named.some((r) => r.running);
   if (off) Object.assign(kept, { asked: false, problem: '' });
   const words = RundockFailingRoutines.connectedWords({ ...failing, connector: kept.asks.name }, routine && rowInput({ agent, routine }));
   return { ...words, closeLabel, off, problem: kept.problem };
@@ -1268,7 +1272,7 @@ function noticePress(failing, action, button) {
     // The next roster says whether it is going.
     shown.from = null;
     Object.assign(kept, { asked: true, problem: '' });
-    sendRunNow(failing.agentId, failing.routine, 0);
+    sendRunNow(failing.agentId, failing.routine, { only: true });
     return;
   }
   kept.asking = action === 'open';

@@ -698,12 +698,12 @@ describe('reconnecting a connector from the notice', () => {
     }
   });
 
-  test('Run now starts the routine as its row does, is off while it runs, and a run that works takes the notice away', async () => {
+  test('Run now asks for the only routine of that name, is off while it runs, and a run that works takes the notice away', async () => {
     const p = await lapsed();
     await REACH.connected[1](p);
     p.sent.length = 0;
     p.press('Run now');
-    assert.deepStrictEqual(p.sent, [{ type: 'run_routine_now', agentId: 'wren', name: 'Inbox Triage', occurrence: 0 }]);
+    assert.deepStrictEqual(p.sent, [{ type: 'run_routine_now', agentId: 'wren', name: 'Inbox Triage', only: true }]);
     assert.deepStrictEqual(p.now().slice(2), ['Run now (off)']);
     for (const [running, label] of [[{ trigger: 'manual' }, 'Run now (off)'], [null, 'Run now'], [{ trigger: 'scheduled' }, 'Run now (off)']]) {
       p.show(LAPSED, { running });
@@ -732,6 +732,19 @@ describe('reconnecting a connector from the notice', () => {
     const p = await lapsed({ row: { ...ROW, paused: true } });
     await REACH.connected[1](p);
     assert.strictEqual(p.now()[1], 'This notice goes when a run works.');
+  });
+
+  test('with two routines of its name it says nothing of when it next runs, and is off while either runs', async () => {
+    const p = await lapsed();
+    const show = (...running) => p.roster([LAPSED, INVOICES], { routines: running.map((r, i) => ({ ...ROW, nextRun: day(17 + i), running: r })) });
+    show(null, null);
+    await REACH.connected[1](p);
+    const ALONE = [AGAIN[0], 'This notice goes when a run works.'];
+    assert.deepStrictEqual(p.now(), [...ALONE, 'Run now']);
+    for (const running of [[{ trigger: 'manual' }, null], [null, { trigger: 'manual' }]]) {
+      show(...running);
+      assert.deepStrictEqual(p.now(), [...ALONE, 'Run now (off)']);
+    }
   });
 
   test('a connector\'s name that holds HTML is text in every step', async () => {
