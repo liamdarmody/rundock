@@ -538,28 +538,40 @@ function redrawConnectorCard(m) {
   const shown = [...document.getElementById('messages').children].find(n => n.dataset.connector === m.connector);
   if (shown) drawConnectorCard(shown, m);
 }
-// One press. Only the latest one's answer moves the card on.
+// One press. Only the latest one's answer moves the card on, but the latest
+// sign-in can fail long after it opened, and then the card says so whatever has
+// been pressed since, unless the connector is connected. While it is checked,
+// the check's answer comes first.
 async function connectorCardAction(el, m, action) {
   const press = m.press = (m.press || 0) + 1;
-  const reach = (step) => { if (m.press === press) { m.step = step; redrawConnectorCard(m); } };
+  const reach = (step) => { m.step = step; redrawConnectorCard(m); };
   const ask = (route, signal) => fetch(route, { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversation: m.convoId, name: m.connector }) })
     .then(r => (r.ok ? r.json() : null)).catch(() => null);
-  // What an earlier press still waited to hear no longer matters.
-  if (m.ending) m.ending.abort();
   if (action === 'check') {
     reach('checking');
     const r = await ask('/api/connector/check');
-    reach({ connected: 'reconnected', 'not-yet': 'notyet' }[r && r.result] || 'unchecked');
+    const found = { connected: 'reconnected', 'not-yet': 'notyet' }[r && r.result] || 'unchecked';
+    // How the sign-in ends no longer matters, so nothing waits to hear.
+    if (found === 'reconnected') m.signIn?.abort();
+    reach(found !== 'reconnected' && m.signInFailed ? 'failed' : found);
     return;
   }
   el.querySelectorAll('button').forEach(b => { b.disabled = true; });
-  const r = await ask('/api/connector/sign-in');
-  reach(r && r.ok ? 'waiting' : 'failed');
-  if (!r || !r.going || m.press !== press) return;
-  // It was still running, and may yet fail.
-  m.ending = new AbortController();
-  const end = await ask('/api/connector/sign-in-ended', m.ending.signal);
-  if (end && end.ok === false) reach('failed');
+  // One still running is what the server answers with, and is asked about anew.
+  m.signIn?.abort();
+  const { signal } = m.signIn = new AbortController();
+  m.signInFailed = false;
+  const r = await ask('/api/connector/sign-in', signal);
+  if (signal.aborted) return;
+  if (r && r.ok) {
+    if (m.press === press) reach('waiting');
+    if (!r.going) return;
+    // It was still running, and may yet fail.
+    const end = await ask('/api/connector/sign-in-ended', signal);
+    if (signal.aborted || !end || end.ok !== false) return;
+  }
+  m.signInFailed = true;
+  if (m.step !== 'checking') reach('failed');
 }
 
 // One card for each connector, kept with its own conversation so that opening
