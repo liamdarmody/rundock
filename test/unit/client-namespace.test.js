@@ -45,6 +45,9 @@ const MANIFEST = {
     "cardArming",
     "classifyRisk",
     "clearSummarising",
+    // A connector's reconnect, which the notice of a failing routine shares.
+    "connectorPress",
+    "connectorStep",
     "copyAuthCmd",
     "createHistoryDivider",
     "createSummarisedDivider",

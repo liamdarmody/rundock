@@ -507,9 +507,14 @@ const CONNECTOR_STEPS = {
   unsure: (x, agent) => ({ title: `${agent} couldn't reach ${x}`, body: `Rundock can't tell why. It may be a short fault at ${x}, so try again in a few minutes. If it keeps happening, check it in Connectors.`,
     buttons: [['Open Connectors', 'connectors', true]] }),
 };
+// One step's words and buttons, each [label, action, whether it is quiet]. The
+// notice of a failing routine says the same ones (public/views/routines.js).
+function connectorStep(step, connector, agent) {
+  return CONNECTOR_STEPS[step](RundockFailingRoutines.shortName(connector), agent);
+}
 function drawConnectorCard(el, m) {
   const step = m.step || (m.lapsed ? 'lapsed' : 'unsure');
-  const { tone = '', pulse, title, body, buttons = [], foot = '' } = CONNECTOR_STEPS[step](m.connector.replace(/^claude\.ai /i, ''), agentDisplayName(m.agentId));
+  const { tone = '', pulse, title, body, buttons = [], foot = '' } = connectorStep(step, m.connector, agentDisplayName(m.agentId));
   el.className = step === 'unsure' ? 'connector-unsure' : `auth-error-card${tone}`;
   el.dataset.connector = m.connector;
   el.innerHTML = authTitle('', pulse) + authBody('') + (buttons.length ? authActions(...buttons.map(([, action, ghost]) => authButton('', action, ghost))) : '')
@@ -538,40 +543,44 @@ function redrawConnectorCard(m) {
   const shown = [...document.getElementById('messages').children].find(n => n.dataset.connector === m.connector);
   if (shown) drawConnectorCard(shown, m);
 }
-// One press. Only the latest one's answer moves the card on, but the latest
-// sign-in can fail long after it opened, and then the card says so whatever has
-// been pressed since, unless the connector is connected. While it is checked,
-// the check's answer comes first.
-async function connectorCardAction(el, m, action) {
-  const press = m.press = (m.press || 0) + 1;
-  const reach = (step) => { m.step = step; redrawConnectorCard(m); };
-  const ask = (route, signal) => fetch(route, { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversation: m.convoId, name: m.connector }) })
+function connectorCardAction(el, m, action) {
+  if (action === 'open') el.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  return connectorPress(m, action, { conversation: m.convoId, name: m.connector }, (step) => { m.step = step; redrawConnectorCard(m); });
+}
+// One press, asking the server what `asked` says. `reach` is given each step it
+// gets to, and keeps it as `kept.step`. Only the latest press's answer moves it
+// on, but the latest sign-in can fail long after it opened, and then that is
+// said whatever has been pressed since, unless the connector is connected.
+// While it is checked, the check's answer comes first.
+async function connectorPress(kept, action, asked, reach) {
+  const press = kept.press = (kept.press || 0) + 1;
+  const ask = (route, signal) => fetch(route, { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(asked) })
     .then(r => (r.ok ? r.json() : null)).catch(() => null);
   if (action === 'check') {
     reach('checking');
     const r = await ask('/api/connector/check');
     const found = { connected: 'reconnected', 'not-yet': 'notyet' }[r && r.result] || 'unchecked';
     // How the sign-in ends no longer matters, so nothing waits to hear.
-    if (found === 'reconnected') m.signIn?.abort();
-    reach(found !== 'reconnected' && m.signInFailed ? 'failed' : found);
+    if (found === 'reconnected') kept.signIn?.abort();
+    reach(found !== 'reconnected' && kept.signInFailed ? 'failed' : found);
     return;
   }
-  el.querySelectorAll('button').forEach(b => { b.disabled = true; });
   // One still running is what the server answers with, and is asked about anew.
-  m.signIn?.abort();
-  const { signal } = m.signIn = new AbortController();
-  m.signInFailed = false;
+  kept.signIn?.abort();
+  const { signal } = kept.signIn = new AbortController();
+  kept.signInFailed = false;
   const r = await ask('/api/connector/sign-in', signal);
   if (signal.aborted) return;
-  if (r && r.ok) {
-    if (m.press === press) reach('waiting');
+  // A failed run's connector may need no sign-in by now, and the server says so.
+  if (r && (r.ok || r.connected)) {
+    if (kept.press === press) reach(r.connected ? 'reconnected' : 'waiting');
     if (!r.going) return;
     // It was still running, and may yet fail.
     const end = await ask('/api/connector/sign-in-ended', signal);
     if (signal.aborted || !end || end.ok !== false) return;
   }
-  m.signInFailed = true;
-  if (m.step !== 'checking') reach('failed');
+  kept.signInFailed = true;
+  if (kept.step !== 'checking') reach('failed');
 }
 
 // One card for each connector, kept with its own conversation so that opening
@@ -2521,7 +2530,7 @@ return {
   dispatchMessage, sendMessage, startProcessing, finishProcessing,
   cancelProcessing, handleActiveProcesses, addAgentMsg, addUserMsg,
   addSystemMsg, addDelegateStoppedMsg, addOverlapMsg, toolAllowFailed, streamTextAfterCut, buildDelegationDivider, buildDelegateStoppedNotice, buildOverlapNotice, renderAuthErrorCard, copyAuthCmd, agentDisplayName,
-  renderCodexQuotaCard, renderCodexGuidanceCard, renderCodexErrorPill, buildConnectorCard, addConnectorCard,
+  renderCodexQuotaCard, renderCodexGuidanceCard, renderCodexErrorPill, buildConnectorCard, addConnectorCard, connectorStep, connectorPress,
   createHistoryDivider, renderSessionHistory, classifyRisk,
   describeToolRequest, toolAllowKey, handlePermissionRequest, setStandingToolAllows,
   renderPermissionCard, renderPendingPermissionCards, respondPermission,

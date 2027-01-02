@@ -73,6 +73,16 @@ test('every window is told as runs end and when one window dismisses, and a succ
   }
 });
 
+test('a run started from the notice that works takes it away', async () => {
+  assert.strictEqual((await afterRun(FAILS)).length, 1);
+  h.writeScenario([{ match: { agent: 'wren' }, turn: [{ text: WORKS }] }]);
+  const ended = () => scheduler.readRunRecords().filter((r) => r.trigger === 'manual' && r.status === 'succeeded').length;
+  const before = ended();
+  assert.deepStrictEqual(await toldAfter(() => windows[0].send({ type: 'run_routine_now', agentId: 'wren', name: TRIAGE, only: true }),
+    (m) => routineIn(m, TRIAGE).running === null && ended() > before), []);
+  await afterRun(FAILS);
+});
+
 test('a window left on another workspace cannot dismiss one here', async () => {
   const [f] = rosterMessage().failing;
   dismiss(f, makeWorkspace({}));

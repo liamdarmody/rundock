@@ -61,10 +61,17 @@ const FAILED_LINE = 'RUN STATUS: failed: <one-line reason>';
 // so a Claude Code routine (UNATTENDED_RUN) is told to use them. A Codex
 // routine (UNATTENDED_RUN_CODEX) is not: its thread runs with approvals set to
 // never, so nothing it runs asks, and its tools are not Write and Edit.
+//
+// A Claude Code routine is also asked for the marker that names a connector it
+// couldn't use, as a conversation's agent is (lib/agents/prompt.js). ABOVE THE
+// LAST LINE: only the last line is read as the run's outcome, so a marker after
+// it would record a failed run as one that worked. Codex gives no list of its
+// connectors to match one against, so its routine isn't asked.
 const RUN_OPENS = 'Nobody is watching this run, so nobody can answer a question or approve a step. Do not ask, and do not wait for a reply: work from what you have, and if a step is refused, carry on with the rest of the job without it. Save the work in the workspace as you go.';
 const RUN_FILE_TOOLS = 'To create, change or copy a file in the workspace, use your file tools (Write and Edit) rather than the shell: a shell command that changes files can need an approval that nobody here can give.';
+const RUN_CONNECTOR = 'If you could not use a connector you needed, put this marker in your final message, on a line of its own above the RUN STATUS line and never after it, once for each such connector: <!-- RUNDOCK:CONNECTOR_ISSUE name=<connector> -->, where <connector> is its name as you see it, or the part of its tools\' names between mcp__ and the next double underscore.';
 const RUN_ENDS = 'End your final message with the line RUN STATUS: succeeded, or, if you could not finish, make its last line: ' + FAILED_LINE;
-const UNATTENDED_RUN = `${RUN_OPENS} ${RUN_FILE_TOOLS} ${RUN_ENDS}`;
+const UNATTENDED_RUN = `${RUN_OPENS} ${RUN_FILE_TOOLS} ${RUN_CONNECTOR} ${RUN_ENDS}`;
 const UNATTENDED_RUN_CODEX = `${RUN_OPENS} ${RUN_ENDS}`;
 
 // `kind` is 'denied', 'timeout' or 'sandbox'. Anything else is no refusal,

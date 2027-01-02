@@ -554,14 +554,17 @@ describe('ROUTINES.md: the child\'s output is discarded, and its stderr kept onl
     const FILE_TOOLS = 'To create, change or copy a file in the workspace, use your file tools (Write and Edit) rather than the shell: a shell command that changes files can need an approval that nobody here can give.';
     const { args } = whatTheSpawnIsAskedFor();
     const line = args[args.indexOf('--append-system-prompt') + 1];
-    assert.ok(line.includes(`Save the work in the workspace as you go. ${FILE_TOOLS} End your final message`),
+    assert.ok(line.includes(`Save the work in the workspace as you go. ${FILE_TOOLS} If you could not use a connector you needed, `),
       'the Claude Code line carries the sentence, straight after saving the work');
+    assert.ok(line.indexOf('RUNDOCK:CONNECTOR_ISSUE') < line.indexOf('End your final message'), 'and asks for the connector marker above the last line');
+    assert.ok(!UNATTENDED_RUN_CODEX.includes('CONNECTOR_ISSUE'));
     assert.ok(!UNATTENDED_RUN_CODEX.includes(FILE_TOOLS), 'the Codex line does not');
 
     const paragraph = routinesDoc.split('\n').find(l => l.startsWith('**Every routine run is told that nobody is watching.**'));
     assert.ok(paragraph, 'ROUTINES.md says what every routine run is told');
     assert.ok(paragraph.includes(`A Claude Code routine's line also says, straight after the part about saving its work: "${FILE_TOOLS}"`),
       'the page quotes the sentence word for word, and says where it sits');
+    assert.match(paragraph, /It is also asked to mark each connector it could not use, on a line of its own above the `RUN STATUS` line/);
     assert.match(paragraph, /In Notes mode a shell command that changes files asks for approval/, 'and why it is said');
     assert.match(paragraph, /A Codex routine is not told this: its thread runs with approvals set to never, so nothing it runs asks, and its tools are not called Write and Edit\./,
       'and that Codex is not told it, and why');

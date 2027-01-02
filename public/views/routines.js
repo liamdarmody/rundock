@@ -326,17 +326,10 @@ function sentenceHtml(row, fallbackName, index, withActions) {
     + ` onclick="routinesOpenSkill(${index})">${esc(row.parts.name)}</button>`;
 }
 
-/**
- * One row, in whichever of the two shapes its history earns.
- *
- * `withActions` is false in the delete confirmation, where the row is there to
- * say which routine is about to go rather than to offer anything.
- */
-function rowHtml(entry, index, withActions) {
-  const model = routinesModel();
-  const r = entry.routine;
-  const a = entry.agent;
-  const row = model.row({
+// What a routine's row is drawn from. The notice that it is failing reads the
+// same, so the two agree on when it next runs.
+function rowInput({ routine: r, agent: a }) {
+  return {
     name: r.name,
     schedule: r.schedule,
     agentName: a.displayName || a.name,
@@ -391,7 +384,20 @@ function rowHtml(entry, index, withActions) {
     // where its next run would be.
     offHere: routinesOffHere(),
     serverZone: routinesServerZone(),
-  });
+  };
+}
+
+/**
+ * One row, in whichever of the two shapes its history earns.
+ *
+ * `withActions` is false in the delete confirmation, where the row is there to
+ * say which routine is about to go rather than to offer anything.
+ */
+function rowHtml(entry, index, withActions) {
+  const model = routinesModel();
+  const r = entry.routine;
+  const a = entry.agent;
+  const row = model.row(rowInput(entry));
   // A schedule the editor never offered has no plain words. The routine is
   // still real and still listed, so it reads as its own name rather than as a
   // sentence the product cannot actually assemble.
@@ -908,6 +914,7 @@ function showRoutinesForAgent(agentId) {
  * it sent any, because it knows which of several things went wrong.
  */
 function routinesActionFailed(reply) {
+  if (noticeRunRefused(reply)) return;
   pendingProblem = routinesModel().actionProblem(reply);
   pendingProblemDetail = reply && typeof reply.detail === 'string' && reply.detail ? reply.detail : null;
   renderRoutines();
@@ -1069,10 +1076,13 @@ function routinesRunNow(index) {
   pendingProblem = null;
   const entry = allRoutines()[index];
   if (!entry || typeof ws === 'undefined' || !ws) return;
-  ws.send(JSON.stringify({
-    type: 'run_routine_now', agentId: entry.agent.id, name: entry.routine.name,
-    occurrence: entry.occurrence,
-  }));
+  sendRunNow(entry.agent.id, entry.routine.name, { occurrence: entry.occurrence });
+}
+
+// `which` is the routine's position among those of its name, or `only` where
+// it is to be the one there is (lib/protocol/handlers/runs.js).
+function sendRunNow(agentId, name, which) {
+  ws.send(JSON.stringify({ type: 'run_routine_now', agentId, name, ...which }));
 }
 
 /**
@@ -1137,36 +1147,150 @@ function renderHeldStrip(routines) {
 // roster. Drawn only in a window showing the workspace the server has open:
 // the list is that workspace's. `drawn` keeps each notice's element with what
 // it was drawn from, so a roster that changes nothing touches nothing, and a
-// screen reader is read only the notice that changed. Nothing here moves the
-// focus.
+// screen reader is read only the notice that changed.
 let drawn = new Map();
+
+// RECONNECTING A CONNECTOR FROM A NOTICE, through the steps of the
+// conversation's card (public/views/chat.js). Each streak's is kept here, so a
+// roster or another screen leaves it where it was: `asks` is the run and the
+// connector that were pressed, which a later failure doesn't change, `runId`
+// the latest failure it has seen, and `step` is empty until the first answer.
+// Once it is connected, that is said only where the latest failure names the
+// same connector: one that names another, or none, has the notice's own words,
+// and so has the next failure, whatever it names.
+// One whose notice has gone is dropped, and no longer waits to hear how its
+// sign-in ends. `workspace` is the one whose roster may say so.
+const reconnects = new Map();
+
+// THE FOCUS IS MOVED ONLY WHEN WHAT HAD IT IS REPLACED, and never from
+// anywhere else. This is the step's button that was pressed with the focus on
+// it, or where a step without one has put the focus since.
+let held = null;
 
 const WARNING = '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>'
   + '<line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>';
+const DONE = '<circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/>';
 
-function failingHere() {
+// The workspace whose notices this window may draw, or null.
+function noticesWorkspace() {
   const roster = routinesRosterWorkspace();
   const showing = typeof currentWorkspacePath !== 'undefined' ? currentWorkspacePath : null;
-  return roster && roster === showing && roster === routinesServingWorkspace() ? rosterFailing : [];
+  return roster && roster === showing && roster === routinesServingWorkspace() ? roster : null;
 }
+const failingHere = () => (noticesWorkspace() ? rosterFailing : []);
+
+const noticeClock = () => ({ now: routinesClock(), zone: routinesZone(), serverZone: routinesServerZone() });
 
 function renderFailingRoutines() {
   const el = document.getElementById('failing-notices');
   if (!el) return;
-  const clock = { now: routinesClock(), zone: routinesZone(), serverZone: routinesServerZone() };
+  const clock = noticeClock();
   const before = drawn;
+  const focused = document.activeElement;
+  const replaced = [];
   drawn = new Map();
-  for (const failing of failingHere()) {
-    if (failing.dismissed) continue;
-    const words = RundockFailingRoutines.noticeWords(failing, clock);
-    const from = JSON.stringify([words, failing.runId, failing.streak]);
+  const shown = failingHere().filter((f) => !f.dismissed);
+  for (const [streak, kept] of reconnects) {
+    if (kept.workspace !== noticesWorkspace() || shown.some((f) => f.streak === streak)) continue;
+    kept.signIn?.abort();
+    reconnects.delete(streak);
+  }
+  for (const failing of shown) {
+    const kept = reconnects.get(failing.streak);
+    const over = kept && kept.step === 'reconnected' && (kept.runId !== failing.runId || kept.asks.name !== failing.connector);
+    if (over) reconnects.delete(failing.streak);
+    else if (kept) kept.runId = failing.runId;
+    const words = noticeNow(failing, clock);
+    const from = drawnFrom(failing, words);
     const key = JSON.stringify([failing.agentId, failing.routine]);
     const old = before.get(key);
-    drawn.set(key, old && old.from === from ? old : { from, el: failingNotice(failing, words) });
+    const same = old && old.from === from;
+    drawn.set(key, same ? old : { from, el: failingNotice(failing, words) });
+    if (old && !same) replaced.push([old.el, drawn.get(key).el, words.busy]);
   }
+  // Asked before anything leaves the page, which takes the focus with it.
+  const moves = replaced.map(([old, made, busy]) => focusAfter(old, made, busy, focused));
   const notices = [...drawn.values()].map((n) => n.el);
   for (const child of [...el.children]) if (!notices.includes(child)) child.remove();
   notices.forEach((notice, i) => { if (el.children[i] !== notice) el.insertBefore(notice, el.children[i] || null); });
+  for (const to of moves) if (to) to.focus();
+}
+
+const drawnFrom = (failing, words) => JSON.stringify([words, failing.runId, failing.streak]);
+
+// What had the focus in a notice that is replaced gives it to this, if to
+// anything. From the button pressed it goes to the new step's first, which is
+// the close button where a step has no other, and on from there when that step
+// ends. From any other it goes to the same one.
+function focusAfter(old, made, busy, focused) {
+  const buttons = [...made.querySelectorAll('button')].filter((b) => !b.disabled);
+  if (held && old.contains(held)) {
+    // A browser may take the focus off a button that is switched off.
+    const ours = focused === held || (focused === document.body && held.disabled);
+    held = ours && busy ? buttons[0] : null;
+    if (ours) return buttons[0];
+  }
+  if (!old.contains(focused)) return null;
+  return buttons.find((b) => b.getAttribute('aria-label') === focused.getAttribute('aria-label')) || buttons[0];
+}
+
+// What a notice says now: its own words, or those of the step its reconnection
+// has reached.
+function noticeNow(failing, clock) {
+  const own = RundockFailingRoutines.noticeWords(failing, clock);
+  const kept = reconnects.get(failing.streak);
+  if (!kept) return own;
+  const busy = kept.asking || kept.step === 'checking';
+  if (!kept.step) return { ...own, busy, off: busy };
+  const { closeLabel } = own;
+  if (kept.step !== 'reconnected') {
+    const { body: detail, ...step } = connectorStep(kept.step, kept.asks.name);
+    return { ...step, detail, closeLabel, busy, off: busy };
+  }
+  const agent = agents.find((a) => a.id === failing.agentId);
+  // Of two with one name, which one failed isn't known, so neither's next run is said.
+  const named = ((agent && agent.routines) || []).filter((r) => r.name === failing.routine);
+  const routine = named.length === 1 ? named[0] : null;
+  const off = named.some((r) => r.running);
+  if (off) Object.assign(kept, { asked: false, problem: '' });
+  const words = RundockFailingRoutines.connectedWords({ ...failing, connector: kept.asks.name }, routine && rowInput({ agent, routine }));
+  return { ...words, closeLabel, off, problem: kept.problem };
+}
+
+// A press on one of a notice's own buttons, which are switched off where they
+// stand until something answers.
+function noticePress(failing, action, button) {
+  const run = action === 'run';
+  if (run && (typeof ws === 'undefined' || !ws || ws.readyState !== 1)) return;
+  const kept = reconnects.get(failing.streak)
+    || { workspace: noticesWorkspace(), asks: { run: failing.runId, name: failing.connector }, runId: failing.runId };
+  reconnects.set(failing.streak, kept);
+  held = document.activeElement === button ? button : null;
+  const shown = [...drawn.values()].find((n) => n.el.contains(button));
+  for (const b of shown.el.querySelectorAll('[data-step]')) b.disabled = true;
+  if (run) {
+    // The next roster says whether it is going.
+    shown.from = null;
+    Object.assign(kept, { asked: true, problem: '' });
+    sendRunNow(failing.agentId, failing.routine, { only: true });
+    return;
+  }
+  kept.asking = action === 'open';
+  shown.from = drawnFrom(failing, noticeNow(failing, noticeClock()));
+  connectorPress(kept, action, kept.asks, (step) => {
+    Object.assign(kept, { step, asking: false });
+    renderFailingRoutines();
+  });
+}
+
+// A run the server refused is said where it was asked for.
+function noticeRunRefused(reply) {
+  const failing = failingHere().find((f) => reply && f.agentId === reply.agentId && f.routine === reply.name);
+  const kept = failing && reconnects.get(failing.streak);
+  if (!kept || !kept.asked) return false;
+  Object.assign(kept, { asked: false, problem: routinesModel().actionProblem(reply) });
+  renderFailingRoutines();
+  return true;
 }
 
 // One notice, built from elements and text, so a routine's name, an agent's
@@ -1187,15 +1311,32 @@ function failingNotice(failing, words) {
   };
   const icon = part('span', '-icon');
   icon.setAttribute('aria-hidden', 'true');
-  icon.innerHTML = iconSvg(WARNING);
+  const pulse = () => Object.assign(document.createElement('span'), { className: 'auth-pulse' });
+  if (words.pulse) icon.append(pulse());
+  else icon.innerHTML = iconSvg(words.done ? DONE : WARNING);
   const reason = part('div', '-reason', words.said);
-  reason.append(part('span', '-said', words.reason));
+  if (words.reason) reason.append(part('span', '-said', words.reason));
   const text = part('div', '-text');
-  text.append(part('div', '-title', words.title), ...(words.detail ? [part('div', '-detail', words.detail)] : []), reason);
+  text.append(part('div', '-title', words.title), ...[words.detail, words.problem].filter(Boolean).map((line) => part('div', '-detail', line)), ...(words.reason ? [reason] : []));
   const body = part('div', '-body');
-  body.append(text, button('-view', words.viewLabel, `${words.viewLabel} of ${failing.routine}`,
-    () => openRunDetail(failing.agentId, failing.routine, failing.runId)));
+  const actions = part('div', '-actions');
+  for (const [label, action, quiet] of words.buttons) {
+    const made = button(quiet ? '-view' : '-act', label, `${label}: ${failing.routine}`, () => noticePress(failing, action, made));
+    made.dataset.step = action;
+    made.disabled = !!words.off || !action;
+    if (!action) {
+      made.setAttribute('aria-busy', 'true');
+      made.prepend(pulse());
+    }
+    actions.append(made);
+  }
+  if (words.viewLabel) {
+    actions.append(button('-view', words.viewLabel, `${words.viewLabel} of ${failing.routine}`,
+      () => openRunDetail(failing.agentId, failing.routine, failing.runId)));
+  }
+  body.append(text, actions);
   const notice = part('div', '');
+  notice.classList.toggle('done', !!words.done);
   notice.append(icon, body, button('-close', '\u00d7', words.closeLabel, () => {
     if (typeof ws === 'undefined' || !ws || ws.readyState !== 1) return;
     ws.send(JSON.stringify({ type: 'dismiss_failing_routine', workspace: routinesRosterWorkspace(),

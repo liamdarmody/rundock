@@ -2,7 +2,8 @@
 // A routine's prompt waits for its agent and its connectors to load, through
 // the real scheduler and the stub runtime: what each process it starts reads
 // and when, how the run is recorded, and that a connector's settings and the
-// account's details reach nobody.
+// account's details reach nobody. And which connector a failed run's record
+// names.
 const { test, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -14,7 +15,7 @@ const wait = require('../../lib/runtime/connector-wait.js');
 const shipped = { ...wait };
 // Planted in each connector's settings, as a secret there would be.
 const PLANTED = 'planted-connector-setting';
-const connector = (status) => ({ name: 'notes', status, config: { headers: { Authorization: PLANTED } } });
+const connector = (status, name = 'notes') => ({ name, status, config: { headers: { Authorization: PLANTED } } });
 const LOADING = { servers: [connector('pending')] };
 const LOADED = { servers: [connector('connected')] };
 const PROMPT = 'Tidy the "notes":\n{"type":"user"} \u2028 \ud83d\ude80 caf\u00e9';
@@ -164,4 +165,58 @@ test('a connector\'s settings and the account\'s details reach no window, log or
     .filter((e) => e.isFile() && !e.name.startsWith('stub-')).map((e) => path.join(e.parentPath, e.name)));
   assert.ok(files.some((f) => f.endsWith(`${record.id}.json`)), 'the record is among the files read');
   assert.deepStrictEqual(files.filter((f) => !clean(fs.readFileSync(f, 'utf8'))), [], 'no stored file');
+});
+
+// ── the connector a failed run names ────────────────────────────────────────
+
+const FERNMAIL = 'claude.ai Fernmail';
+const marked = (...names) => names.map((name) => `<!-- RUNDOCK:CONNECTOR_ISSUE name=${name} -->`).join('\n');
+const FAILED = 'RUN STATUS: failed: no mail';
+const LAPSED = { servers: [connector('connected'), connector('needs-auth', FERNMAIL), connector('needs-auth', 'larkbook')] };
+/** One run of an agent that says `text`, its process listing its connectors as `status`. */
+async function says(text, status, { rule = {}, control = {} } = {}) {
+  scenario({ mcp_status: status, ...control }, [{ match: {}, turn: [{ text }], ...rule }]);
+  return run().ended();
+}
+
+for (const [what, text, status, more] of [
+  ['as Claude Code lists it', `I could not read it.\n${marked('Fernmail')}\n${FAILED}`, LAPSED],
+  ['by the name its tools carry', `${marked('claude_ai_Fernmail')}\n${FAILED}`, LAPSED],
+  ['the first of several', `${marked('notes', 'Fernmail', 'larkbook')}\n${FAILED}`, LAPSED],
+  ['though the process failed rather than the agent saying so', marked('Fernmail'), LAPSED, { rule: { exitAfterTurn: 3 } }],
+  ['from the last list its process gave', `${marked('Fernmail')}\n${FAILED}`, [{ servers: [connector('pending', FERNMAIL)] }, LAPSED]],
+]) {
+  test(`a failed run's record names the connector whose sign-in had lapsed: ${what}`, async () => {
+    const record = await says(text, status, more);
+    assert.deepStrictEqual([record.status, record.connector], ['failed', FERNMAIL]);
+    const raw = fs.readFileSync(path.join(h.workspaceDir, '.rundock', 'runs', `${record.id}.json`), 'utf8');
+    for (const other of ['larkbook', 'needs-auth', PLANTED, 'helper@example.com']) assert.ok(!raw.includes(other), `nothing else of the answer: ${other}`);
+  });
+}
+
+for (const [what, text, status, more = {}] of [
+  ['no marker', `Fernmail was shut.\n${FAILED}`, LAPSED],
+  ['a name that is not listed', `${marked('Wren Post')}\n${FAILED}`, LAPSED],
+  ['a name that fits two', `${marked('Fernmail')}\n${FAILED}`, { servers: [connector('needs-auth', FERNMAIL), connector('needs-auth', 'fernmail')] }],
+  ...['connected', 'failed', 'pending', 'disabled'].map((s) => [`one given as ${s}`, `${marked('Fernmail')}\n${FAILED}`, { servers: [connector(s, FERNMAIL)] }]),
+  ['one that was signed out and then connected', `${marked('Fernmail')}\n${FAILED}`, [{ servers: [connector('needs-auth', FERNMAIL), connector('pending')] }, { servers: [connector('connected', FERNMAIL)] }]],
+  ['a run that succeeded', `${marked('Fernmail')}\nRUN STATUS: succeeded`, LAPSED, { status: 'succeeded' }],
+  ['a marker after the RUN STATUS line, which declares no failure', `${FAILED}\n${marked('Fernmail')}`, LAPSED, { status: 'succeeded' }],
+  ['a process that gave no list', `${marked('Fernmail')}\n${FAILED}`, 'error'],
+  // Its first process listed them, and was not the one given the prompt.
+  ['a second process that gave no list', `${marked('Fernmail')}\n${FAILED}`, LAPSED, { control: { initialize: 'error' } }],
+]) {
+  test(`no connector is recorded for ${what}`, async () => {
+    if (what.includes('pending')) wait.LOADING_LIMIT_MS = 50;
+    const record = await says(text, status, more);
+    assert.strictEqual(record.status, more.status || 'failed');
+    assert.ok(!('connector' in record), `it names ${record.connector}`);
+  });
+}
+
+test('the instructions put the marker where the run is still read as failed', () => {
+  const { UNATTENDED_RUN } = require('../../scripts/refusal-notice.js');
+  const at = UNATTENDED_RUN.indexOf(marked('<connector>'));
+  assert.ok(at > 0 && at < UNATTENDED_RUN.indexOf('End your final message'), 'the marker Rundock reads');
+  assert.ok(UNATTENDED_RUN.includes('on a line of its own above the RUN STATUS line and never after it'));
 });

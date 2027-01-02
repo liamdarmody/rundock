@@ -34,7 +34,9 @@ const { UNATTENDED_NEXT_UNLOADED } = require('../../scripts/permission-hook.js')
 // word as it was approved. Written out here, never read from the module, so a
 // rewording fails rather than follows.
 const FILE_TOOLS = 'To create, change or copy a file in the workspace, use your file tools (Write and Edit) rather than the shell: a shell command that changes files can need an approval that nobody here can give.';
-// What sits either side of it.
+// The sentence after it, which asks for the marker that names a connector.
+const CONNECTOR_MARKER = 'If you could not use a connector you needed, put this marker in your final message, on a line of its own above the RUN STATUS line and never after it, once for each such connector: <!-- RUNDOCK:CONNECTOR_ISSUE name=<connector> -->, where <connector> is its name as you see it, or the part of its tools\' names between mcp__ and the next double underscore.';
+// What sits either side of the two.
 const SAVE_THE_WORK = 'Save the work in the workspace as you go.';
 const RUN_STATUS_CLOSE = 'End your final message with the line RUN STATUS: succeeded';
 
@@ -93,8 +95,8 @@ async function setMode(mode) {
 function assertFileToolsPlaced(line) {
   assert.ok(line.includes(FILE_TOOLS), 'the file-tools sentence, word for word');
   assert.strictEqual(line.split(FILE_TOOLS).length, 2, 'once');
-  assert.ok(line.includes(`${SAVE_THE_WORK} ${FILE_TOOLS} ${RUN_STATUS_CLOSE}`),
-    'straight after saving the work, and before the RUN STATUS close');
+  assert.ok(line.includes(`${SAVE_THE_WORK} ${FILE_TOOLS} ${CONNECTOR_MARKER} ${RUN_STATUS_CLOSE}`),
+    'straight after saving the work, then the connector marker, and the RUN STATUS close last');
 }
 
 test('the line says what a refused step is also told, and contradicts none of it', () => {
@@ -114,8 +116,8 @@ test('the line says what a refused step is also told, and contradicts none of it
 
 test('a Claude Code routine is told to change files with its file tools; a Codex routine is told what it always was', () => {
   assertFileToolsPlaced(UNATTENDED_RUN);
-  assert.strictEqual(UNATTENDED_RUN.replace(` ${FILE_TOOLS}`, ''), UNATTENDED_RUN_CODEX,
-    'apart from that sentence, the two lines say the same thing in the same words');
+  assert.strictEqual(UNATTENDED_RUN.replace(` ${FILE_TOOLS} ${CONNECTOR_MARKER}`, ''), UNATTENDED_RUN_CODEX,
+    'apart from those two sentences, the two lines say the same thing in the same words');
   assert.strictEqual(UNATTENDED_RUN_CODEX, CODEX_LINE, 'the Codex line is byte for byte what it was');
   assert.doesNotMatch(UNATTENDED_RUN_CODEX, /file tools|Write and Edit|rather than the shell/,
     'and says nothing about tools Codex does not have');
