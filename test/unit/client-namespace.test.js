@@ -27,6 +27,7 @@ const VIEWS = path.join(PUBLIC, 'views');
 const MANIFEST = {
   "chat.js": [
     "addAgentMsg",
+    "addConnectorCard",
     "addDelegateStoppedMsg",
     "addOverlapMsg",
     "addSystemMsg",
@@ -34,6 +35,7 @@ const MANIFEST = {
     "agentDisplayName",
     "appendSummarised",
     "buildActivitySummary",
+    "buildConnectorCard",
     "buildDelegateStoppedNotice",
     "buildDelegationDivider",
     "buildOverlapNotice",
@@ -88,6 +90,7 @@ const MANIFEST = {
     "discardIfEmpty",
     "formatRecency",
     "handlePersistedConversations",
+    "historyToCome",
     "maybeShowCodexFirstRun",
     "newConversation",
     "openConversation",

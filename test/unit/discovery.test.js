@@ -759,7 +759,7 @@ describe('rosters and system prompt', () => {
     const UNCHANGED = [
       [1, '9f4d5588b3ec58cffb40e2e0c32301c73641bc391036c822f98e0f64fb942463'],
       [2, '5eff0a656d7d63b4ff5ae6e4e71050e86135ab5d85f411cf844e519c1786dfb4'],
-      [4, '8f16c3d91b73f9303ca3f5c1f645a534ee30a8645b9e48f117d37e9c9db021d2'],
+      [4, 'acde02568ebdb0dcd03e093885195c4adec2f40093b27c7276e80f0bc396f0ea'],
     ];
     for (const { label, prompt } of connectorPromptsInBothModes()) {
       const lines = prompt.split('\n');
@@ -776,6 +776,16 @@ describe('rosters and system prompt', () => {
       for (const [index, hash] of UNCHANGED) {
         assert.strictEqual(hashOf(section[index]), hash, `${label}: line ${index + 1} of the section is byte for byte what it was`);
       }
+    }
+  });
+
+  test('buildSystemPrompt: every agent is taught to mark a connector it could not use, and not to guess at the cause', () => {
+    for (const { label, prompt } of connectorPromptsInBothModes()) {
+      const line = prompt.split('\n').find((l) => l.startsWith('Account connectors added at claude.ai'));
+      assert.ok(line.includes('end your reply with this marker, once for each such connector: <!-- RUNDOCK:CONNECTOR_ISSUE name=<connector> -->'), `${label}: the marker`);
+      assert.ok(line.includes('Do not guess at the cause.'), label);
+      assert.ok(line.endsWith('Never invent Rundock settings, panels, or menus beyond the Connectors tab described above.'), label);
+      assert.doesNotMatch(prompt, /usually lapsed|never completed|fresh conversation/, label);
     }
   });
 

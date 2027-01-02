@@ -1,15 +1,18 @@
 'use strict';
-// "Getting ready", on the page as shipped.
+// An agent's connectors, on the page as shipped.
 //
-// While the turn's message waits for the agent's connectors, the thinking line
-// says so. public/index.html is loaded in JSDOM with exactly its own scripts
+// While the turn's message waits for them, the thinking line says "Getting
+// ready". A reply that says its agent couldn't use one is shown without the
+// marker that says so, and the server's answer draws a card. public/index.html is loaded in JSDOM with exactly its own scripts
 // and driven through its own socket, as the server drives it.
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
 const { JSDOM } = require('jsdom');
+const { showConnectorCards } = require('../../lib/agents/connector-cards.js');
 
 const ROOT = path.join(__dirname, '..', '..');
 const INDEX = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
@@ -128,3 +131,125 @@ test('the agent handed to waits under its own name', async (t) => {
   assert.deepStrictEqual(page.line(), READY);
   assert.match(page.w.document.getElementById('thinking-indicator').textContent, /Ash/);
 });
+
+// ── the card for a connector an agent couldn't use ──────────────────────────
+
+const issue = (name, lapsed, { convo = CONVO, agent = 'wren' } = {}) => ({ type: 'system', subtype: 'connector_issue', name, lapsed, _agent: agent, _conversationId: convo });
+const FERNMAIL = 'claude.ai Fernmail';
+const LAPSED = ['Fernmail needs reconnecting', "Its sign-in has lapsed, so Wren can't use it. Your conversation is safe.", 'Open Connectors'];
+const UNSURE = ["Wren couldn't reach Fernmail", "Rundock can't tell why. It may be a short fault at Fernmail, so try again in a few minutes. If it keeps happening, check it in Connectors.", 'Open Connectors'];
+const cardEls = (page) => [...page.w.document.querySelectorAll('#messages [data-connector]')];
+const cards = (page) => cardEls(page).map((el) => [...el.querySelectorAll('.auth-error-title, .auth-error-body, button')].map((part) => part.textContent));
+
+for (const [what, lapsed, words, classes] of [
+  ['lapsed', true, LAPSED, ['auth-error-card', 'auth-btn']],
+  ["can't-tell", false, UNSURE, ['connector-unsure', 'auth-btn auth-btn-ghost']],
+]) {
+  test(`the ${what} card has its words, and its button opens Settings at Connectors`, async (t) => {
+    const page = await sent(t);
+    page.deliver(issue(FERNMAIL, lapsed));
+    assert.deepStrictEqual(cards(page), [words]);
+    const [card] = cardEls(page);
+    assert.deepStrictEqual([card.className, card.querySelector('button').className], classes);
+    card.querySelector('button').click();
+    assert.ok(!page.w.document.getElementById('view-settings').classList.contains('hidden'));
+    assert.strictEqual(page.w.document.querySelector('.settings-nav-item.active').dataset.settings, 'connectors');
+  });
+}
+
+test('a connector whose name holds HTML is named as text', async (t) => {
+  const page = await sent(t);
+  const name = '<img src=x onerror="window.pwned=1"><b>x</b>';
+  for (const lapsed of [true, false]) {
+    page.deliver(issue(name, lapsed));
+    assert.ok(cards(page)[0][0].includes(name) && !cardEls(page)[0].querySelector('img, b'));
+  }
+});
+
+test('a connector has one card, which takes the words of the newest answer', async (t) => {
+  const page = await sent(t);
+  page.deliver(issue(FERNMAIL, false));
+  page.deliver(issue('notes', true));
+  page.deliver(issue(FERNMAIL, false));
+  assert.deepStrictEqual(cards(page).map((c) => c[0]), [UNSURE[0], 'notes needs reconnecting']);
+  page.deliver(issue(FERNMAIL, true, { agent: 'ash' }));
+  const changed = [[LAPSED[0], LAPSED[1].replace('Wren', 'Ash'), LAPSED[2]], ['notes needs reconnecting', LAPSED[1], LAPSED[2]]];
+  assert.deepStrictEqual(cards(page), changed);
+  page.w.openConversation(OTHER);
+  page.w.openConversation(CONVO);
+  assert.deepStrictEqual(cards(page), changed, 'and still has when it is opened again');
+});
+
+// What the server sends for each reply's answer, given to the page as it is sent.
+test('a card stays as it is when a later answer lists its connector as connected, or not at all', async (t) => {
+  const page = await sent(t);
+  const answers = (...servers) => {
+    const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter() });
+    proc.stdin = { write: (line) => { proc.asked = JSON.parse(line).request_id; return true; } };
+    showConnectorCards({ process: proc, agentId: 'wren' }, `<!-- RUNDOCK:CONNECTOR_ISSUE name=${FERNMAIL} -->`, CONVO, (line) => page.deliver(JSON.parse(line)));
+    proc.stdout.emit('data', JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: proc.asked, response: { mcpServers: servers } } }) + '\n');
+  };
+  answers({ name: FERNMAIL, status: 'needs-auth' });
+  assert.deepStrictEqual(cards(page), [LAPSED]);
+  answers({ name: FERNMAIL, status: 'connected' });
+  assert.deepStrictEqual(cards(page), [LAPSED], 'connected');
+  answers({ name: 'notes', status: 'failed' });
+  assert.deepStrictEqual(cards(page), [LAPSED], 'not listed');
+});
+
+test('a card that arrives while another conversation is on screen is there when its own is opened', async (t) => {
+  const page = await sent(t);
+  page.w.startConversation('ash');
+  page.deliver(issue(FERNMAIL, true));
+  assert.deepStrictEqual(cards(page), [], 'not in the conversation on screen');
+  page.w.openConversation(CONVO);
+  assert.deepStrictEqual(cards(page), [LAPSED]);
+});
+
+const text = (page) => page.w.document.getElementById('messages').textContent;
+const SAID = `I couldn't look. <!-- RUNDOCK:CONNECTOR_ISSUE name=${FERNMAIL} -->`;
+const history = (convo, messages) => ({ type: 'session_history', conversationId: convo, messages, totalCount: messages.length, hasMore: false });
+
+for (const when of ['before it is opened', 'while its history is on its way', 'after it was left with its history on its way']) {
+  test(`a card for a saved conversation that arrives ${when} follows the history, and the marker is not shown`, async (t) => {
+    const page = await loadPage(t);
+    page.deliver({ type: 'conversations', lastActiveConversationId: CONVO,
+      conversations: [CONVO, OTHER].map((id) => ({ id, agentId: 'wren', title: id, status: 'active', sessionId: `s-${id}` })) });
+    if (when.startsWith('before')) page.deliver(issue(FERNMAIL, true, { convo: OTHER }));
+    page.w.openConversation(OTHER);
+    if (when.startsWith('after')) page.w.openConversation(CONVO);
+    if (!when.startsWith('before')) page.deliver(issue(FERNMAIL, true, { convo: OTHER }));
+    page.deliver(history(OTHER, [{ role: 'user', content: 'Look it up' }, { role: 'agent', agentId: 'wren', content: SAID }]));
+    page.w.openConversation(OTHER);
+    for (const again of [false, true]) {
+      if (again) { page.w.openConversation(CONVO); page.w.openConversation(OTHER); }
+      assert.match(text(page), /Look it up[\s\S]*I couldn't look\.[\s\S]*Fernmail needs reconnecting/);
+      assert.ok(!page.w.document.getElementById('messages').innerHTML.includes('CONNECTOR_ISSUE'));
+      assert.deepStrictEqual(cards(page), [LAPSED]);
+    }
+    page.deliver(history(OTHER, [{ role: 'user', content: 'Much earlier' }]));
+    assert.match(text(page), /Much earlier[\s\S]*Look it up/, 'earlier messages still load above it');
+  });
+}
+
+for (const [what, said] of [['', SAID], [' it never finished', SAID.replace(' -->', '')]]) {
+  test(`a reply is shown without the marker${what}, live and when its conversation is opened again`, async (t) => {
+    const page = await sent(t);
+    const noMarker = (when) => {
+      assert.match(text(page), /I couldn't look\./, when);
+      assert.ok(!page.w.document.getElementById('messages').innerHTML.includes('CONNECTOR_ISSUE') && !text(page).includes('Fernmail'), when);
+    };
+    page.deliver({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: said } }, ...MINE });
+    noMarker('as it is written');
+    page.deliver({ type: 'result', subtype: 'success', result: said, ...MINE });
+    page.deliver({ type: 'system', subtype: 'done', code: 0, ...MINE });
+    noMarker('once it is over');
+    assert.ok(!page.w.document.getElementById('convo-list').innerHTML.includes('CONNECTOR_ISSUE'), 'nor in the list');
+    page.w.openConversation(OTHER);
+    page.w.openConversation(CONVO);
+    noMarker('opened again');
+    page.deliver(history(OTHER, [{ role: 'user', content: 'Look it up' }, { role: 'agent', agentId: 'wren', content: said }]));
+    page.w.openConversation(OTHER);
+    noMarker('from its history');
+  });
+}
