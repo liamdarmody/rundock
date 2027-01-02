@@ -560,6 +560,47 @@ describe('reconnecting a connector from the notice', () => {
     assert.deepStrictEqual(p.now(), ['Inbox Triage has failed 12 runs in a row', 'Failing since 7 December. Last failed today at 11:00am.', 'Wren said: \u201cFernmail was shut\u201d', 'View run']);
   });
 
+  // Where Claude Code is found to have it: how the notice is pressed, and what it is answered.
+  const FOUND = [
+    ['the check', REACH.waiting[1], BOTH[0], { result: 'connected' }],
+    ['the answer to Reconnect', async () => {}, 'Reconnect Fernmail', { ok: false, connected: true }],
+    ['the answer to Try again', REACH["couldn't open"][1], 'Try again', { ok: false, connected: true }],
+  ];
+  const LARKBOOK = { ...LATER, connector: 'claude.ai Larkbook' };
+  const NAMES_IT = ["Inbox Triage can't use Larkbook", "Larkbook's sign-in has lapsed. 11 runs in a row have failed since 7 December, the last one today at 11:00am.", 'Reconnect Larkbook', 'View run'];
+  const NAMES_NONE = ['Inbox Triage has failed 11 runs in a row', 'Failing since 7 December. Last failed today at 11:00am.', 'Wren said: \u201cFernmail was shut\u201d', 'View run'];
+  for (const [by, reach, label, said] of FOUND) {
+    for (const [what, later, words] of [['the same connector', LATER, AGAIN], ['another connector', LARKBOOK, NAMES_IT], ['none', { ...LATER, connector: null }, NAMES_NONE]]) {
+      test(`once ${by} finds it connected, the notice answers for the latest failure: one meanwhile that names ${what}`, async () => {
+        for (const moved of [false, true]) {
+          const p = await lapsed({ keyboard: true });
+          await reach(p);
+          p.press(label);
+          const step = p.now()[0];
+          p.show(later);
+          if (by === 'the check') assert.strictEqual(p.now()[0], step, 'the step stays until the answer');
+          const box = p.doc.getElementById('msg-input');
+          if (moved) box.focus();
+          await p.answer(said);
+          assert.deepStrictEqual(p.now(), words);
+          assert.strictEqual(p.doc.activeElement, moved ? box : p.buttons()[0]);
+          p.show(later);
+          assert.deepStrictEqual(p.now(), words, 'and the same roster changes nothing');
+        }
+      });
+    }
+  }
+
+  test('a failure after it is connected again has its own words, whichever connector it names, and Reconnect is for that run', async () => {
+    const p = await lapsed();
+    await REACH.connected[1](p);
+    p.show(LARKBOOK);
+    assert.deepStrictEqual(p.now(), NAMES_IT);
+    p.press('Reconnect Larkbook');
+    assert.deepStrictEqual(await p.answer(OPENED), { url: '/api/connector/sign-in', body: { run: idOf(11), name: 'claude.ai Larkbook' } });
+    assert.strictEqual(p.now()[0], 'Waiting for Larkbook');
+  });
+
   test('a sign-in that is refused or has no answer could not be opened, Try again asks again, and one that is not needed says it is connected', async () => {
     const p = await lapsed();
     p.press('Reconnect Fernmail');

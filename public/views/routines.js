@@ -1153,7 +1153,9 @@ let drawn = new Map();
 // roster or another screen leaves it where it was: `asks` is the run and the
 // connector that were pressed, which a later failure doesn't change, `runId`
 // the latest failure it has seen, and `step` is empty until the first answer.
-// Once it is connected, the next failure is news and has the notice's own words.
+// Once it is connected, that is said only where the latest failure names the
+// same connector: one that names another, or none, has the notice's own words,
+// and so has the next failure, whatever it names.
 // One whose notice has gone is dropped, and no longer waits to hear how its
 // sign-in ends. `workspace` is the one whose roster may say so.
 const reconnects = new Map();
@@ -1193,7 +1195,8 @@ function renderFailingRoutines() {
   }
   for (const failing of shown) {
     const kept = reconnects.get(failing.streak);
-    if (kept && kept.step === 'reconnected' && kept.runId !== failing.runId) reconnects.delete(failing.streak);
+    const over = kept && kept.step === 'reconnected' && (kept.runId !== failing.runId || kept.asks.name !== failing.connector);
+    if (over) reconnects.delete(failing.streak);
     else if (kept) kept.runId = failing.runId;
     const words = noticeNow(failing, clock);
     const from = drawnFrom(failing, words);
