@@ -805,6 +805,35 @@ test('two presses share one question and one sign-in, and a question going on go
   assert.strictEqual(logins().length, logged0);
 });
 
+test('a sign-in for a run that was still running says how it ended, and another press is answered by that one', async () => {
+  reconnect.SIGN_IN_ANSWER_MS = 100;
+  const over = path.join(h.workspaceDir, 'stub-run-login-ends');
+  for (const [exit, answer] of [[3, REFUSED], [0, OK]]) {
+    const id = recorded(FERNMAIL);
+    scenario(ANSWERS, [servers('needs-auth', 'failed')], { login: { untilFile: over, exit } });
+    const [logged0, asked0] = counts();
+    for (let i = 0; i < 2; i++) assert.deepStrictEqual(await signInRun(id, FERNMAIL), STILL_GOING);
+    await until(() => logins().length > logged0, 'it started');
+    assert.deepStrictEqual(counts(), [logged0 + 1, asked0 + 1]);
+    const ended = post('/api/connector/sign-in-ended', { run: id, name: FERNMAIL });
+    fs.writeFileSync(over, '');
+    assert.deepStrictEqual(await ended, answer, `it exits with ${exit}`);
+    fs.rmSync(over);
+  }
+});
+
+test("a check for a run asks a new process, never the conversation's named beside it", async () => {
+  const convo = 'check-beside-a-run';
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  const had = read(convo)[0].length;
+  const id = await failedHere();
+  scenario(ANSWERS, LISTING('connected'));
+  const before = checkers().length;
+  assert.deepStrictEqual(await post('/api/connector/check', { run: id, conversation: convo, name: FERNMAIL }), { result: 'connected' });
+  assert.strictEqual(checkers(before).length, 1);
+  assert.strictEqual(read(convo)[0].length, had);
+});
+
 test('nothing but each name and status leaves a check, or a run that is signed in for', () => {
   plantedNowhere(client.messages, scheduler.readRunRecords());
 });

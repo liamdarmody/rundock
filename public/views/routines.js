@@ -1154,6 +1154,8 @@ let drawn = new Map();
 // connector that were pressed, which a later failure doesn't change, `runId`
 // the latest failure it has seen, and `step` is empty until the first answer.
 // Once it is connected, the next failure is news and has the notice's own words.
+// One whose notice has gone is dropped, and no longer waits to hear how its
+// sign-in ends. `workspace` is the one whose roster may say so.
 const reconnects = new Map();
 
 // THE FOCUS IS MOVED ONLY WHEN WHAT HAD IT IS REPLACED, and never from
@@ -1165,11 +1167,13 @@ const WARNING = '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13
   + '<line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>';
 const DONE = '<circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/>';
 
-function failingHere() {
+// The workspace whose notices this window may draw, or null.
+function noticesWorkspace() {
   const roster = routinesRosterWorkspace();
   const showing = typeof currentWorkspacePath !== 'undefined' ? currentWorkspacePath : null;
-  return roster && roster === showing && roster === routinesServingWorkspace() ? rosterFailing : [];
+  return roster && roster === showing && roster === routinesServingWorkspace() ? roster : null;
 }
+const failingHere = () => (noticesWorkspace() ? rosterFailing : []);
 
 const noticeClock = () => ({ now: routinesClock(), zone: routinesZone(), serverZone: routinesServerZone() });
 
@@ -1181,8 +1185,13 @@ function renderFailingRoutines() {
   const focused = document.activeElement;
   const replaced = [];
   drawn = new Map();
-  for (const failing of failingHere()) {
-    if (failing.dismissed) continue;
+  const shown = failingHere().filter((f) => !f.dismissed);
+  for (const [streak, kept] of reconnects) {
+    if (kept.workspace !== noticesWorkspace() || shown.some((f) => f.streak === streak)) continue;
+    kept.signIn?.abort();
+    reconnects.delete(streak);
+  }
+  for (const failing of shown) {
     const kept = reconnects.get(failing.streak);
     if (kept && kept.step === 'reconnected' && kept.runId !== failing.runId) reconnects.delete(failing.streak);
     else if (kept) kept.runId = failing.runId;
@@ -1246,7 +1255,8 @@ function noticeNow(failing, clock) {
 function noticePress(failing, action, button) {
   const run = action === 'run';
   if (run && (typeof ws === 'undefined' || !ws || ws.readyState !== 1)) return;
-  const kept = reconnects.get(failing.streak) || { asks: { run: failing.runId, name: failing.connector }, runId: failing.runId };
+  const kept = reconnects.get(failing.streak)
+    || { workspace: noticesWorkspace(), asks: { run: failing.runId, name: failing.connector }, runId: failing.runId };
   reconnects.set(failing.streak, kept);
   held = document.activeElement === button ? button : null;
   const shown = [...drawn.values()].find((n) => n.el.contains(button));

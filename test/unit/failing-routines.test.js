@@ -467,7 +467,7 @@ describe('reconnecting a connector from the notice', () => {
   async function lapsed({ first = LAPSED, row = ROW, keyboard = false, drops = false } = {}) {
     const p = await page();
     const asked = [];
-    p.w.fetch = (url, init) => new Promise((resolve, reject) => asked.push({ url, body: JSON.parse(init.body), resolve, reject }));
+    p.w.fetch = (url, init) => new Promise((resolve, reject) => asked.push({ url, body: JSON.parse(init.body), signal: init.signal, resolve, reject }));
     const show = (f = first, over = {}) => p.roster([f, INVOICES], { routines: [{ ...row, ...over }] });
     show();
     const el = () => p.notices()[0];
@@ -486,7 +486,7 @@ describe('reconnecting a connector from the notice', () => {
       if (drops && b.disabled) b.blur();
     };
     const answer = async (body, ok = true) => {
-      const { resolve, reject, ...request } = asked.shift();
+      const { resolve, reject, signal, ...request } = asked.shift();
       if (body) resolve({ ok, json: async () => body }); else reject(new Error('no answer'));
       for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
       return request;
@@ -570,6 +570,103 @@ describe('reconnecting a connector from the notice', () => {
     }
     await p.answer({ ok: false, connected: true });
     assert.deepStrictEqual(p.now(), AGAIN);
+  });
+
+  const GOING = { ok: true, going: true };
+  const REFUSED = { ok: false };
+  const ENDED = { url: '/api/connector/sign-in-ended', body: { run: idOf(10), name: FERNMAIL } };
+  // A notice whose sign-in is still running, and how it ends is asked.
+  async function running(options) {
+    const p = await lapsed(options);
+    p.press('Reconnect Fernmail');
+    await p.answer(GOING);
+    return { ...p, signal: p.asked[0].signal };
+  }
+
+  for (const [when, result, words] of [['opened', null, WAITING], ['opened, and a check that said not yet', 'not-yet', NOT_YET], ["opened, and a check that couldn't tell", 'unknown', UNCHECKED]]) {
+    test(`a sign-in that fails after it ${when}, says so, on another screen and once a later run has failed too`, async () => {
+      const p = await running();
+      if (result) {
+        p.press(BOTH[0]);
+        p.asked.push(p.asked.shift());
+        await p.answer({ result });
+      }
+      p.show();
+      p.show(LATER);
+      p.w.showView('settings');
+      assert.deepStrictEqual(p.now(), words);
+      assert.deepStrictEqual(await p.answer(REFUSED), ENDED);
+      p.show(LATER);
+      assert.deepStrictEqual([p.now(), p.asked], [NOT_OPENED, []]);
+    });
+  }
+
+  for (const result of ['connected', 'not-yet', 'unknown']) {
+    test(`a sign-in that fails while the notice is checked leaves it to the answer: ${result}`, async () => {
+      const p = await running();
+      p.press(BOTH[0]);
+      assert.deepStrictEqual(await p.answer(REFUSED), ENDED);
+      assert.deepStrictEqual(p.now(), CHECKING);
+      await p.answer({ result });
+      assert.deepStrictEqual(p.now(), result === 'connected' ? AGAIN : NOT_OPENED);
+    });
+  }
+
+  for (const [who, label, said] of [['a check', BOTH[0], { result: 'connected' }], ['the answer to another press', BOTH[1], { ok: false, connected: true }]]) {
+    test(`connected again, by ${who}, is not changed by a late failure, and waits to hear of none`, async () => {
+      const p = await running();
+      p.press(label);
+      p.asked.push(p.asked.shift());
+      await p.answer(said);
+      assert.deepStrictEqual([p.now(), p.signal.aborted], [AGAIN, true]);
+      await p.answer(REFUSED);
+      assert.deepStrictEqual([p.now(), p.asked], [AGAIN, []]);
+    });
+  }
+
+  test('opening the browser again is asked about anew, and only the latest sign-in can fail the notice', async () => {
+    const p = await running();
+    p.press(BOTH[1]);
+    p.asked.push(p.asked.shift());
+    await p.answer(GOING);
+    await p.answer(REFUSED);
+    assert.deepStrictEqual(p.now(), WAITING, 'an earlier one that failed');
+    assert.deepStrictEqual(await p.answer(REFUSED), ENDED);
+    assert.deepStrictEqual(p.now(), NOT_OPENED, 'the one that answered');
+  });
+
+  for (const [what, list] of [['dismissed', [{ ...LAPSED, dismissed: true }, INVOICES]], ['gone, a run having worked', [INVOICES]]]) {
+    test(`nothing waits to hear of a sign-in once its notice is ${what}`, async () => {
+      for (const answered of [true, false]) {
+        const p = await lapsed();
+        p.press('Reconnect Fernmail');
+        if (answered) await p.answer(GOING);
+        const { signal } = p.asked[0];
+        p.show();
+        p.roster([], { workspace: '/w/other' });
+        assert.ok(!signal.aborted, "another workspace's roster says nothing of this one's");
+        p.roster(list);
+        assert.ok(signal.aborted);
+        await p.answer(REFUSED);
+        p.show();
+        assert.deepStrictEqual(p.now(), OWN, 'and nothing of it is kept');
+      }
+    });
+  }
+
+  test('a late failure takes the focus only from what it replaces', async () => {
+    for (const [where, to] of [
+      [(p) => p.buttons()[1], (p) => p.buttons()[0]],
+      [(p) => p.buttons().at(-1), (p) => p.buttons().at(-1)],
+      [(p) => p.doc.getElementById('msg-input'), (p) => p.doc.getElementById('msg-input')],
+      [(p) => p.notices()[1].querySelector('button'), (p) => p.notices()[1].querySelector('button')],
+    ]) {
+      const p = await running({ keyboard: true, drops: true });
+      where(p).focus();
+      await p.answer(REFUSED);
+      assert.deepStrictEqual(p.now(), NOT_OPENED);
+      assert.strictEqual(p.doc.activeElement, to(p));
+    }
   });
 
   test('Run now starts the routine as its row does, is off while it runs, and a run that works takes the notice away', async () => {
