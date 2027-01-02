@@ -352,6 +352,33 @@ test('a sign-in starts only from a window, for a connector last given as signed 
   assert.deepStrictEqual(await signIn(convo, FERNMAIL), OK, 'and signed out again');
 });
 
+// Claude Code's answer to the last thing it was asked, given by hand.
+async function answersLate(convo, status) {
+  const { process: proc } = h.internal.chatProcesses.get(convo);
+  const { request_id } = linesOf(proc.pid).findLast((l) => l.request?.subtype === 'mcp_status');
+  proc.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id, response: { mcpServers: [connector(status, FERNMAIL)] } } }) + '\n'));
+}
+for (const when of ["a later process's first wait", 'a check']) {
+  test(`one given as connected after ${when} was over is not signed in to`, async () => {
+    const convo = `signin-late-${when.length}`;
+    await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+    scenario(ANSWERS, ['none']);
+    if (when === 'a check') {
+      reconnect.CHECK_LIMIT_MS = 600;
+      assert.deepStrictEqual(await check(convo, FERNMAIL), { result: 'unknown' });
+    } else {
+      await end(convo);
+      wait.ANSWER_LIMIT_MS = 300;
+      await result(convo, say(convo, 'hello again'));
+    }
+    assert.deepStrictEqual(await signIn(convo, FERNMAIL), OK, 'not answered yet');
+    const before = logins().length;
+    await answersLate(convo, 'connected');
+    assert.deepStrictEqual(await signIn(convo, FERNMAIL), REFUSED);
+    assert.strictEqual(logins().length, before, 'and nothing was started');
+  });
+}
+
 test('the command is the fixed words and the name as one argument, in the workspace, with no shell', async () => {
   const name = 'Wren $(touch planted-a); touch planted-b & "`touch planted-c`';
   await listedIn('signin-words', { [name]: 'needs-auth' });

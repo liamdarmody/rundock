@@ -12,8 +12,10 @@ const { EventEmitter } = require('node:events');
 const rt = require('../../lib/runtime/claude.js');
 const helpers = require('../../lib/delegation/helpers.js');
 const wait = require('../../lib/runtime/connector-wait.js');
+const reconnect = require('../../lib/runtime/connector-reconnect.js');
 
 const shipped = { ...wait };
+const { noteListed } = reconnect;
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const NEVER = 60000;
 
@@ -27,6 +29,7 @@ beforeEach(() => {
 afterEach(() => {
   Object.assign(global, real);
   Object.assign(wait, shipped);
+  reconnect.noteListed = noteListed;
   if (prev) rt.wireClaudeRuntimeDeps(prev);
   prev = null;
 });
@@ -221,6 +224,67 @@ for (const [how, stop] of [
     assert.deepStrictEqual(heard, [true, false], 'the window is told the wait is over');
   });
 }
+
+// What is recorded of each process's answers, as the statuses it listed.
+function recorded() {
+  const heard = [];
+  reconnect.noteListed = (workspace, convo, listed) => heard.push(listed.map((c) => c.status));
+  return heard;
+}
+for (const [when, limits, answer] of [
+  ['with no answer', { ANSWER_LIMIT_MS: 30 }, false],
+  ['with a connector loading', { LOADING_LIMIT_MS: 30 }, true],
+]) {
+  test(`an answer that comes after the wait ended ${when} is recorded, once, and touches no message`, async () => {
+    Object.assign(wait, limits);
+    const heard = recorded();
+    const proc = start();
+    proc.stdin.write(ONE);
+    if (answer) { proc.lists('pending'); await askedAgain(proc, 2); }
+    await delay(120);
+    assert.deepStrictEqual(proc.messages(), [ONE]);
+    const before = [heard.length, proc.asks().length];
+    proc.lists('pending');
+    proc.lists('connected');
+    assert.deepStrictEqual(heard.slice(before[0]), [['pending']], 'the one answer it was still owed');
+    const two = message('two');
+    proc.stdin.write(two);
+    await delay(40);
+    assert.deepStrictEqual(proc.messages(), [ONE, two], 'nothing is held, or written again');
+    assert.strictEqual(proc.asks().length, before[1], 'and nothing more is asked');
+    assert.strictEqual(running.size, 0);
+  });
+}
+
+test('a process that has gone, or is being ended, is not listened to', async () => {
+  const heard = recorded();
+  for (const over of [false, true]) {
+    for (const stop of [(p) => rt.killProcessTree(p, 'SIGTERM'), (p) => p.emit('exit', 1, null)]) {
+      wait.ANSWER_LIMIT_MS = over ? 20 : NEVER;
+      const proc = start();
+      proc.stdin.write(ONE);
+      if (over) await delay(80);
+      stop(proc);
+      proc.lists('connected');
+      assert.deepStrictEqual(proc.messages(), over ? [ONE] : [], 'what it held stays as it was');
+    }
+  }
+  assert.deepStrictEqual(heard, []);
+});
+
+test('asked again for a card, an answer that comes too late for it is recorded all the same', async () => {
+  wait.STATUS_LIMIT_MS = 30;
+  const heard = recorded();
+  const proc = start();
+  proc.lists('needs-auth');
+  const given = [];
+  wait.connectorStatuses(proc, (listed) => given.push(listed.map((c) => c.status)));
+  await delay(120);
+  proc.lists('connected');
+  proc.emit('exit', 0);
+  assert.deepStrictEqual(given, [['needs-auth']], 'the card is given one answer');
+  assert.deepStrictEqual(heard, [['needs-auth'], ['connected']]);
+});
 
 test('the window is told only while a message is held for a connector that is pending', async () => {
   const heard = [];
