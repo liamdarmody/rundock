@@ -12,7 +12,9 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
 const { JSDOM } = require('jsdom');
+const { showConnectorCards } = require('../../lib/agents/connector-cards.js');
 
 const ROOT = path.join(__dirname, '..', '..');
 const INDEX = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
@@ -174,6 +176,23 @@ test('a connector has one card, which takes the words of the newest answer', asy
   page.w.openConversation(OTHER);
   page.w.openConversation(CONVO);
   assert.deepStrictEqual(cards(page), changed, 'and still has when it is opened again');
+});
+
+// What the server sends for each reply's answer, given to the page as it is sent.
+test('a card stays as it is when a later answer lists its connector as connected, or not at all', async (t) => {
+  const page = await sent(t);
+  const answers = (...servers) => {
+    const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter() });
+    proc.stdin = { write: (line) => { proc.asked = JSON.parse(line).request_id; return true; } };
+    showConnectorCards({ process: proc, agentId: 'wren' }, `<!-- RUNDOCK:CONNECTOR_ISSUE name=${FERNMAIL} -->`, CONVO, (line) => page.deliver(JSON.parse(line)));
+    proc.stdout.emit('data', JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: proc.asked, response: { mcpServers: servers } } }) + '\n');
+  };
+  answers({ name: FERNMAIL, status: 'needs-auth' });
+  assert.deepStrictEqual(cards(page), [LAPSED]);
+  answers({ name: FERNMAIL, status: 'connected' });
+  assert.deepStrictEqual(cards(page), [LAPSED], 'connected');
+  answers({ name: 'notes', status: 'failed' });
+  assert.deepStrictEqual(cards(page), [LAPSED], 'not listed');
 });
 
 test('a card that arrives while another conversation is on screen is there when its own is opened', async (t) => {
@@ -359,19 +378,24 @@ for (const when of ['before it is opened', 'while its history is on its way', 'a
   });
 }
 
-test('a reply is shown without the marker, live and when its conversation is opened again', async (t) => {
-  const page = await sent(t);
-  const noMarker = (when) => {
-    assert.match(text(page), /I couldn't look\./, when);
-    assert.ok(!page.w.document.getElementById('messages').innerHTML.includes('CONNECTOR_ISSUE') && !text(page).includes('Fernmail'), when);
-  };
-  page.deliver({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: SAID } }, ...MINE });
-  noMarker('as it is written');
-  page.deliver({ type: 'result', subtype: 'success', result: SAID, ...MINE });
-  page.deliver({ type: 'system', subtype: 'done', code: 0, ...MINE });
-  noMarker('once it is over');
-  assert.ok(!page.w.document.getElementById('convo-list').innerHTML.includes('CONNECTOR_ISSUE'), 'nor in the list');
-  page.w.openConversation(OTHER);
-  page.w.openConversation(CONVO);
-  noMarker('opened again');
-});
+for (const [what, said] of [['', SAID], [' it never finished', SAID.replace(' -->', '')]]) {
+  test(`a reply is shown without the marker${what}, live and when its conversation is opened again`, async (t) => {
+    const page = await sent(t);
+    const noMarker = (when) => {
+      assert.match(text(page), /I couldn't look\./, when);
+      assert.ok(!page.w.document.getElementById('messages').innerHTML.includes('CONNECTOR_ISSUE') && !text(page).includes('Fernmail'), when);
+    };
+    page.deliver({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: said } }, ...MINE });
+    noMarker('as it is written');
+    page.deliver({ type: 'result', subtype: 'success', result: said, ...MINE });
+    page.deliver({ type: 'system', subtype: 'done', code: 0, ...MINE });
+    noMarker('once it is over');
+    assert.ok(!page.w.document.getElementById('convo-list').innerHTML.includes('CONNECTOR_ISSUE'), 'nor in the list');
+    page.w.openConversation(OTHER);
+    page.w.openConversation(CONVO);
+    noMarker('opened again');
+    page.deliver(history(OTHER, [{ role: 'user', content: 'Look it up' }, { role: 'agent', agentId: 'wren', content: said }]));
+    page.w.openConversation(OTHER);
+    noMarker('from its history');
+  });
+}
