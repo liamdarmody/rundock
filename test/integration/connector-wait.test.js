@@ -1,7 +1,8 @@
 'use strict';
 // A conversation's first message waits briefly for the agent's connectors,
 // through the real server and the stub runtime: what each process reads and
-// when, what a window is told, and that a connector's settings reach nobody.
+// when, what a window is told, which of them a reply that says it couldn't use
+// one has a card for, and that a connector's settings reach nobody.
 const { test, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -14,7 +15,7 @@ const wait = require('../../lib/runtime/connector-wait.js');
 const shipped = { ...wait };
 // Planted in each connector's settings, as a secret there would be.
 const PLANTED = 'planted-connector-setting';
-const connector = (status) => ({ name: 'notes', status, config: { url: 'https://example.com', headers: { Authorization: PLANTED } } });
+const connector = (status, name = 'notes') => ({ name, status, config: { url: 'https://example.com', headers: { Authorization: PLANTED } } });
 const LOADING = { servers: [connector('pending')] };
 const LOADED = { servers: [connector('connected')] };
 
@@ -33,7 +34,7 @@ after(async () => {
   Object.assign(console, real);
   await h.shutdown();
 });
-beforeEach(() => { Object.assign(wait, { ASK_AGAIN_MS: 20, LOADING_LIMIT_MS: 60000, ANSWER_LIMIT_MS: 60000 }); });
+beforeEach(() => { Object.assign(wait, { ASK_AGAIN_MS: 20, LOADING_LIMIT_MS: 60000, ANSWER_LIMIT_MS: 60000, STATUS_LIMIT_MS: 60000 }); });
 afterEach(() => { Object.assign(wait, shipped); });
 
 // Written whole, since a stub reads it again for each line it is sent.
@@ -173,6 +174,95 @@ test('a window that was away during the wait is not told of it late', async () =
   assert.deepStrictEqual(told('wait-away').map((m) => m.waiting), [false]);
 });
 
+// ── a connector an agent couldn't use ───────────────────────────────────────
+
+const FERNMAIL = 'claude.ai Fernmail';
+const issues = (...names) => names.map((name) => `<!-- RUNDOCK:CONNECTOR_ISSUE name=${name} -->`).join('\n');
+const servers = (fernmail, notes) => ({ servers: [connector(fernmail, FERNMAIL), connector(notes)] });
+const cards = (convo) => of(convo, 0, (m) => m.subtype === 'connector_issue').map((m) => [m.name, m.lapsed, m._agent]);
+const COS = 'chief-of-staff';
+const askedTwice = (convo) => until(() => read(convo)[0]?.filter((l) => l === 'mcp_status').length === 2, 'asked as it started, and once the reply ended');
+
+// A second connector that gets a card shows when the first would have had its
+// own, since the cards of one reply are sent together.
+for (const [what, now, first, second] of [
+  ['one signed out has the lapsed card, and each connector named has its own', [servers('needs-auth', 'failed')], true, false],
+  ['one that failed has the other card', [servers('failed', 'needs-auth')], false, true],
+  ['one still loading has the other card', [servers('pending', 'needs-auth')], false, true],
+  ['one that is connected has none', [servers('connected', 'failed')], null, false],
+  ['one that is not listed has none', [{ servers: [connector('failed')] }], null, false],
+  ['with an error for an answer, the earlier one is used', [servers('needs-auth', 'failed'), 'error'], true, false],
+  ['with no answer in time, the earlier one is used', [servers('failed', 'needs-auth'), 'none'], false, true],
+  ['one the earlier answer listed as connected has none', [servers('connected', 'failed'), 'error'], null, false],
+  ['one the earlier answer did not list has none', [{ servers: [connector('failed')] }, 'error'], null, false],
+]) {
+  test(`a reply that says it couldn't use two connectors: ${what}`, async () => {
+    if (now[1] === 'none') wait.STATUS_LIMIT_MS = 200;
+    const convo = `issue-${what.replace(/\W+/g, '-')}`;
+    scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: `I couldn't look.\n${issues('Fernmail', 'notes')}` }] }], now.length > 1 ? now : [LOADED, ...now]);
+    await result(convo, say(convo, 'hello there'));
+    const expected = [[FERNMAIL, first, COS], ['notes', second, COS]].filter((card) => card[1] !== null);
+    await until(() => cards(convo).length >= expected.length, 'the cards came');
+    assert.deepStrictEqual(cards(convo), expected);
+  });
+}
+
+test('a process that never listed its connectors gives no card', async () => {
+  scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: issues('Fernmail') }] }, { match: { promptIncludes: 'next' }, turn: [{ text: 'Next.' }] }], ['error']);
+  await result('issue-unknown', say('issue-unknown', 'hello there'));
+  await askedTwice('issue-unknown');
+  // Its answer to the question comes before its answer to this.
+  await result('issue-unknown', say('issue-unknown', 'next please'));
+  assert.deepStrictEqual(cards('issue-unknown'), []);
+});
+
+// Each is followed by the end of its process, which answers nothing first.
+const HANDED = { subagent_type: 'content-lead', description: 'Draft it', prompt: 'the brief' };
+for (const [what, agent, turn] of [
+  ['hands back', 'content-lead', [{ text: `Done what I could.\n${issues('Fernmail')}\n${MARKERS.COMPLETE}` }]],
+  ['hands over', COS, [{ text: `I couldn't look.\n${issues('Fernmail')}` }, { agentTool: HANDED, id: 'toolu_issue_over' }]],
+  ['hands over with no words but the call\'s own', COS, [{ agentTool: { ...HANDED, description: `Handing this over. ${issues('Fernmail')}` }, id: 'toolu_issue_call' }]],
+  ['is stopped from handing over', 'content-lead', [{ text: `I couldn't look.\n${issues('Fernmail')}` }, { agentTool: { ...HANDED, subagent_type: 'lead-designer' }, id: 'toolu_issue_blocked' }]],
+]) {
+  test(`a reply that says it couldn't use a connector and then ${what} uses the earlier answer`, async (t) => {
+    // With helpers on, a call it may not make is refused and its turn goes on.
+    if (what.startsWith('is stopped')) h.helpersOff(t);
+    const convo = `issue-${what.replace(/\W+/g, '-')}`;
+    scenario([
+      { match: { agent, promptIncludes: 'hello' }, turn },
+      { match: {}, turn: [{ text: 'Thank you.' }] },
+    ], [servers('needs-auth', 'connected'), 'none']);
+    say(convo, 'hello there', { agent });
+    await until(() => cards(convo).length > 0, 'the card came');
+    assert.deepStrictEqual(cards(convo), [[FERNMAIL, true, agent]]);
+  });
+}
+
+test('a handover that names one connector in the agent\'s words and another in the call\'s description has a card for each', async () => {
+  const convo = 'issue-over-both';
+  scenario([
+    { match: { agent: COS, promptIncludes: 'hello' }, turn: [{ text: `I couldn't look.\n${issues('notes')}` }, { agentTool: { ...HANDED, description: `Handing this over. ${issues('Fernmail')}` }, id: 'toolu_issue_both' }] },
+    { match: {}, turn: [{ text: 'Thank you.' }] },
+  ], [servers('needs-auth', 'failed'), 'none']);
+  const since = say(convo, 'hello there');
+  await client.waitForEvent('system', 'agent_switch', convo, { since, timeout: 20000 });
+  await until(() => cards(convo).length > 0, 'the cards came');
+  assert.deepStrictEqual(cards(convo), [['notes', false, COS], [FERNMAIL, true, COS]]);
+});
+
+for (const [what, marker] of [['whole', issues('Fernmail')], ['unfinished', '<!-- RUNDOCK:CONNECTOR_ISSUE name=Fernmail']]) {
+  test(`the conversation list's preview never shows the marker, ${what}`, async () => {
+    const convo = `issue-preview-${what}`;
+    scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: `I couldn't look. ${marker}` }] }], [LOADED]);
+    await result(convo, say(convo, 'hello there'));
+    client.send({ type: 'save_conversation', conversation: { id: convo, agentId: COS, title: 'A look', status: 'active' } });
+    const since = client.messages.length;
+    client.send({ type: 'get_conversations' });
+    const { msg } = await client.waitFor((m) => m.type === 'conversations', { since });
+    assert.strictEqual(msg.conversations.find((c) => c.id === convo).lastMessagePreview, "I couldn't look.");
+  });
+}
+
 // The stub's `crashTail` is written as its process ends, with no line break.
 const ANSWER = JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'x', response: { mcpServers: LOADING.servers } } });
 for (const on of [true, false]) {
@@ -180,22 +270,28 @@ for (const on of [true, false]) {
     const was = helpers.HELPERS_ENABLED;
     helpers.HELPERS_ENABLED = on;
     const watching = await h.connect();
+    const convo = `wait-planted-${on}`;
     try {
-      const convo = `wait-planted-${on}`;
-      scenario(ANSWERS, [LOADING, LOADING, LOADED]);
+      scenario([{ match: { promptIncludes: 'hello' }, turn: [{ text: issues('notes') }] }], [LOADING, LOADING, LOADED, { servers: [connector('needs-auth')] }]);
       await result(convo, say(convo, 'hello there'));
+      await until(() => cards(convo).length === 1, 'and its card came');
       for (const [how, tail] of [['whole', ANSWER], ['cut', ANSWER.slice(0, -2)]]) {
         scenario([{ match: { promptIncludes: 'end with it' }, crash: 1, crashTail: tail }], [LOADED]);
         const ending = `${convo}-${how}`;
         await client.waitForEvent('system', 'done', ending, { since: say(ending, 'end with it') });
       }
     } finally { helpers.HELPERS_ENABLED = was; }
+    // Each look is after the card, which only the last answer, its settings with it, calls for.
+    for (const { messages } of [client, watching]) {
+      assert.deepStrictEqual(messages.filter((m) => m.subtype === 'connector_issue' && m._conversationId === convo),
+        [{ type: 'system', subtype: 'connector_issue', name: 'notes', lapsed: true, _agent: COS, _conversationId: convo }]);
+    }
     const seen = JSON.stringify([client.messages, watching.messages]);
     assert.ok(!seen.includes(PLANTED) && !/control_response|mcpServers/.test(seen), 'no window');
     assert.ok(logged.length > 0 && !logged.join('\n').includes(PLANTED), 'no log');
     const files = [h.workspaceDir, process.env.HOME].flatMap((dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true })
       .filter((e) => e.isFile() && !e.name.startsWith('stub-')).map((e) => path.join(e.parentPath, e.name)));
-    assert.ok(files.length > 0);
+    assert.ok(files.some((f) => f.includes(convo) && fs.readFileSync(f, 'utf8').includes(issues('notes'))), 'the reply is stored');
     assert.deepStrictEqual(files.filter((f) => fs.readFileSync(f, 'utf8').includes(PLANTED)), [], 'no stored file');
   });
 }

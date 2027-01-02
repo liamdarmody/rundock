@@ -565,9 +565,9 @@ describe('what the line leaves alone', () => {
     assert.strictEqual(next.querySelector('.turn-used, .activity-summary'), null);
   });
 
-  test('the rule that hides an empty continuation is unchanged at line 314, and the line has a rule of its own', () => {
+  test('the rule that hides an empty continuation is unchanged at line 318, and the line has a rule of its own', () => {
     const lines = CHAT_CSS.split('\n');
-    assert.strictEqual(lines[313], CONTINUATION_RULE);
+    assert.strictEqual(lines[317], CONTINUATION_RULE);
     assert.strictEqual(lines.filter((l) => l.startsWith('.turn-used-line {')).length, 1, 'chat.css styles the line under a reply once');
   });
 

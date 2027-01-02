@@ -110,7 +110,8 @@
   // never leaks to the user mid-stream (complete blocks, standalone
   // markers, and a partial marker still streaming with no closing tag).
   function stripStreamingMarkers(text) {
-    let displayText = text;
+    // First, so one is never taken for the opening of a block after it.
+    let displayText = RundockMarkers.stripConnectorIssues(text);
     displayText = displayText.replace(/<!--\s*RUNDOCK:[A-Z_]+ [^>]*-->\n?[\s\S]*?<!--\s*\/RUNDOCK:[A-Z_]+ -->/g, '');
     displayText = displayText.replace(/<!--\s*RUNDOCK:(?:DELETE_\w+ name=[\w-]+|RETURN)\s*-->/g, '');
     displayText = displayText.replace(/<!--\s*RUNDOCK:[\s\S]*$/g, '');

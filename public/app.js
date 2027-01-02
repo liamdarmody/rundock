@@ -762,6 +762,10 @@ function handle(d) {
       if(d.subtype==='auth_error' && convoId) {
         renderAuthErrorCard(convoId);
       }
+      // A connector an agent couldn't use, as Claude Code lists it.
+      if(d.subtype==='connector_issue' && convoId) {
+        addConnectorCard(convoId, { connector: d.name, lapsed: d.lapsed === true, agentId: d._agent });
+      }
       if(d.subtype==='codex_quota' && convoId) {
         renderCodexQuotaCard(convoId, d);
         finishProcessing(convoId);
