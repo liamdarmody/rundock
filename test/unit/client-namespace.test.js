@@ -278,6 +278,7 @@ const MANIFEST = {
     "setRoutinesScope",
   ],
   "routines.js": [
+    "renderFailingRoutines",
     "renderHeldStrip",
     "renderRoutines",
     "routinesActionCleared",

@@ -78,6 +78,8 @@ let serverPlatform = null;
 // roster, or null when it reported none. Never this window's own zone, which
 // can differ when the server is on another computer.
 let serverZone = null;
+// The routines the last roster said are failing, for the notices and the rows.
+let rosterFailing = [];
 // File-type registry: non-markdown views live in public/viewers/.
 // Loaded on demand, same pattern as the editor module above.
 let _viewersModule = null, _viewersModuleResolved = null, activeFileViewer = null;
@@ -586,7 +588,7 @@ function handle(d) {
     // message, so the routines list can never compare rows against a workspace
     // value that moved after they did. Assigned before anything draws, and so
     // is the zone the server reads every schedule in.
-    case 'agents': agents=d.agents; rosterRoutinesHere=d.routinesHere||null; setRosterWorkspace(d.workspace); serverZone=d.zone||null; renderAgentList(); renderOrgChart(); renderRoutinesPanel(); renderRoutines(); renderConvoList(); runDetailRosterUpdated(); break;
+    case 'agents': agents=d.agents; rosterRoutinesHere=d.routinesHere||null; rosterFailing=d.failing||[]; serverZone=d.zone||null; setRosterWorkspace(d.workspace); renderAgentList(); renderOrgChart(); renderRoutinesPanel(); renderRoutines(); renderConvoList(); runDetailRosterUpdated(); break;
     // renderRoutines as well as renderSkills: the routines empty state asks
     // whether the workspace has a skill, so the reply that answers that
     // question is the reply that has to redraw it. Without this the list sits
@@ -2018,6 +2020,8 @@ function setServingWorkspace(path) {
   // switch announced from elsewhere returns it to its start. Guarded because
   // the shell can be assembled without the settings view loaded.
   if (typeof packagesServingWorkspaceChanged === 'function') packagesServingWorkspaceChanged(servingWorkspacePath);
+  // Every roster and every switch comes through here, so the notices are drawn here.
+  if (typeof renderFailingRoutines === 'function') renderFailingRoutines();
 }
 
 /**

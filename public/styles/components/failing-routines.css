@@ -1,0 +1,20 @@
+/* The notice that a routine is failing (public/failing-routines-model.js), one
+   for each, above the main view. It asks to be read and is not an error, so it
+   wears the attention hue. Many of them scroll in half the space, so the view
+   under them stays in reach. */
+
+.failing-notices { flex-shrink: 0; max-height: 50%; overflow-y: auto; }
+.failing-notice { display: flex; align-items: flex-start; gap: 10px; margin: 12px 24px 0; padding: 10px 12px; background: linear-gradient(var(--attention-glow), var(--attention-glow)), var(--elevated); border: 1px solid var(--attention-text); border-radius: var(--radius-lg); font-size: var(--caption); line-height: 1.5; }
+.failing-notice-icon { display: flex; flex-shrink: 0; margin-top: 1px; color: var(--attention-text); }
+/* The button sits on the title's line, and drops under the text when the two
+   no longer fit side by side. */
+.failing-notice-body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; }
+.failing-notice-text { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; color: var(--text-2-strong); }
+.failing-notice-title { font-weight: 600; color: var(--text-1); }
+.failing-notice-reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--text-1); }
+/* Kept in its own direction, so characters in it can't reorder the words around it. */
+.failing-notice-said { unicode-bidi: isolate; }
+.failing-notice-view { flex-shrink: 0; padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: transparent; color: var(--text-1); font-size: var(--caption); }
+.failing-notice-view:hover, .failing-notice-close:hover { background: var(--elevated); }
+.failing-notice-view:focus-visible, .failing-notice-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.failing-notice-close { width: 28px; height: 28px; flex-shrink: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-2-strong); font-size: 16px; line-height: 1; }

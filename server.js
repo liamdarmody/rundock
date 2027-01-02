@@ -851,6 +851,9 @@ function armAgentsDirWatcher() {
     invalidateAgentCache();
     flagRosterRefresh();
     maybeCompleteSetup(discoverAgents());
+    // A routine deleted or renamed in its file takes its notice with it, in
+    // every window, so they are told when there may be one to take.
+    if (require('./lib/agents/failing-routines.js').anyStreak()) schedulerLib.broadcastRoutineUpdate();
     console.log('[Roster] agents directory changed on disk; live orchestrators flagged');
   }, AGENTS_WATCH_POLL_MS);
   if (_agentsWatchTimer.unref) _agentsWatchTimer.unref();

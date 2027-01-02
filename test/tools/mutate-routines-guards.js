@@ -731,10 +731,10 @@ const MUTATIONS = [
     '.run-status.neutral { font-weight: 500; color: var(--text-2-strong); }',
     '.run-status.neutral { font-weight: 500; color: var(--danger-text); }'],
   [STYLES, 'a failure is not dressed as a success',
-    '.run-status.failed { font-weight: 600; color: var(--danger-text); }',
+    '.run-status.failed { font-weight: 600; color: var(--danger-text-card); }',
     '.run-status.failed { font-weight: 600; color: var(--success); }'],
   [STYLES, 'a failure is not dressed as the success text the successes wear',
-    '.run-status.failed { font-weight: 600; color: var(--danger-text); }',
+    '.run-status.failed { font-weight: 600; color: var(--danger-text-card); }',
     '.run-status.failed { font-weight: 600; color: var(--success-text); }'],
 
   // ===== THE SAVE DESTINATION, AND THE SILENCE AROUND IT =====

@@ -149,7 +149,7 @@ const DESTINATIONS = [
     pressedBy: 'every view the shell can show lands the rail on the section its own table names',
   },
   {
-    site: "views/run-detail.js: function openRunDetail(agentId, routine) -> showView('run-detail')",
+    site: "views/run-detail.js: function openRunDetail(agentId, routine, runId = null) -> showView('run-detail')",
     view: 'run-detail',
     section: 'routines',
     surface: "a routine's last run, opened from its row on the routines list",

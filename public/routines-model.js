@@ -862,6 +862,9 @@
       text = `Ran late: ${timeWords(input.lastStart, now, null, inZone)}. Due ${due}.`;
     } else if (kind === 'failed') {
       text = `Failed: ${timeWords(input.lastStart, now, zone, inZone)}`;
+      // From the second in a row, how many and since when, as the notice says.
+      const streak = input.streak;
+      if (streak && streak.count > 1) text += `. ${streak.count} in a row since ${dateWords(streak.since, inZone)}`;
     } else if (kind === 'stopped') {
       text = `Stopped ${timeWords(input.lastStart, now, zone, inZone)}`;
     } else {
@@ -1506,7 +1509,7 @@
   return {
     OUTCOMES, LEAD, HERE, EMPTY, ACTION_PROBLEM, NOT_ENABLED, SCHEDULE_PROBLEM, PROMPT_PROBLEM, NOT_SERVED, CATCH_UP_AFTER_MS,
     actionProblem, emptyState, header, hereSwitch, hereProblem,
-    dayWords, clockWords, zoneWords, timeWords, workspaceWords, workspaceNames,
+    dayWords, clockWords, dateWords, rowClock, zoneWords, timeWords, workspaceWords, workspaceNames,
     scheduleWords, routineSentence, sentenceParts,
     RUN_STATUS_WORDS, REFUSALS_UNDERSTOOD, PAUSED_WORDS, RUNNING_WORDS,
     outcomeOf, lastCompletedRunFailed, anyFailure, runStatus, nextRunLabel, enableOffer, approvalOffer, pausedState, liveRun, runControl, scheduleProblem, promptProblem, isServed, workspaceNote, somethingElseStopsIt, orderByNextRun, row, deleteConfirmation,

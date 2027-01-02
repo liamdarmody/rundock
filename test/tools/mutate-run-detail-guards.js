@@ -286,7 +286,7 @@ const MUTATIONS = [
     '  const entry = allRoutines()[index];\n  if (!entry) return;\n  if (typeof openRunDetail === \'function\') openRunDetail(entry.agent.id, entry.routine.name);',
     '  const entry = allRoutines()[0];\n  if (!entry) return;\n  if (typeof openRunDetail === \'function\') openRunDetail(entry.agent.id, entry.routine.name);'],
   [VIEW_DOORS, 'opening the screen asks the server for the record',
-    "  if (typeof ws !== 'undefined' && ws) ws.send(JSON.stringify({ type: 'get_run', agentId, routine }));",
+    "  if (typeof ws !== 'undefined' && ws) ws.send(JSON.stringify({ type: 'get_run', agentId, routine, ...(runId ? { runId } : {}) }));",
     ''],
   [APP, 'the record arriving is dispatched into this screen',
     "    case 'run': runArrived(d); break;\n",

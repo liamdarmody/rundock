@@ -84,8 +84,11 @@ describe('the innerHTML inventory', () => {
     //
     // 131 when the card that names a connector an agent couldn't use took one
     // (a: fixed markup, with every word set as text).
-    assert.strictEqual(t.total, 131, 'first-party assignments under public/');
-    assert.strictEqual(t.byGroup.a, 93, 'group (a): closed with a stated reason');
+    //
+    // 132 when the notice that a routine is failing took one (a: its constant
+    // warning icon; every word in it is set as text).
+    assert.strictEqual(t.total, 132, 'first-party assignments under public/');
+    assert.strictEqual(t.byGroup.a, 94, 'group (a): closed with a stated reason');
     assert.strictEqual(t.byGroup.b, 38, 'group (b): fixed');
     assert.strictEqual(t.byGroup.a + t.byGroup.b, t.total, 'every site is in exactly one group');
   });
