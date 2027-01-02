@@ -524,6 +524,35 @@ test('a message after a check goes to the process that answered, or to a new one
   assert.deepStrictEqual(read(convo)[1], ['mcp_status', 'mcp_status', 'message'], 'after the usual wait');
 });
 
+// Each process is at `pending` until the conversation has another one.
+const idle = () => {};
+for (const [what, before, during, own] of [
+  ['starts while a new one is asked', end, idle, 1],
+  ['follows one that went while it was asked', idle, end, 1],
+  ['takes the place of the one asked', idle, (convo) => { h.internal.chatProcesses.get(convo).needsRosterRefresh = true; }, 0],
+]) {
+  test(`a check says connected only once the conversation's process has been reconnected too: one that ${what}`, async () => {
+    const convo = `check-replaced-${what.replace(/\W+/g, '-')}`;
+    await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+    await before(convo);
+    const had = checkers().length;
+    scenario(ANSWERS, LISTING('pending'));
+    const asking = check(convo, FERNMAIL);
+    const asked = () => [started(convo)[0], ...checkers(had)].some((i) => linesOf(i.pid).some((l) => l.request?.subtype === 'mcp_reconnect'));
+    await until(asked, 'one was asked');
+    await during(convo);
+    await result(convo, say(convo, 'hello again'));
+    scenario(ANSWERS, LISTING('connected'));
+    assert.deepStrictEqual(await asking, { result: 'connected' });
+    assert.strictEqual(checkers(had).length, own);
+    await result(convo, say(convo, 'hello once more'));
+    assert.strictEqual(started(convo).length, 2);
+    const lines = read(convo)[1];
+    assert.ok(lines.includes('mcp_reconnect'), 'it was reconnected');
+    assert.deepStrictEqual(lines.slice(-2), ['mcp_status', 'message'], 'and asked, before the next message');
+  });
+}
+
 test("a check during a turn is answered by the conversation's process, and the turn goes on", async () => {
   const convo = 'check-busy';
   await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
