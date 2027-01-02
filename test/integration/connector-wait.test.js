@@ -8,11 +8,13 @@ const { test, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const { EventEmitter } = require('node:events');
 const h = require('../helpers/harness.js');
 const { MARKERS } = require('../fixtures/stream-json.js');
 const helpers = require('../../lib/delegation/helpers.js');
 const wait = require('../../lib/runtime/connector-wait.js');
 const reconnect = require('../../lib/runtime/connector-reconnect.js');
+const { getWorkspace } = require('../../lib/config.js');
 
 const shipped = { ...wait };
 const shippedReconnect = { ...reconnect };
@@ -515,7 +517,7 @@ for (const gone of [false, true]) {
     ['failed is not yet', 'failed', 'error', 'not-yet'],
     ['pending is asked for again until it changes', ['pending', 'pending', 'connected'], 'success', 'connected'],
     ['pending to the end is not known', 'pending', 'success', 'unknown', { limit: 1500 }],
-    ['one that is no longer listed is not known', null, 'success', 'unknown', { limit: 1500, status: [{ servers: [connector('connected')] }] }],
+    ['one that is no longer listed is not known', null, 'success', 'unknown', { limit: 1500, unlisted: true, status: [{ servers: [connector('connected')] }] }],
     ['an error for the status is not known', null, 'success', 'unknown', { status: 'error' }],
     ['a reconnect with no answer is not known', 'connected', 'none', 'unknown', { limit: 1500 }],
   ]) {
@@ -536,7 +538,9 @@ for (const gone of [false, true]) {
       assert.strictEqual(own.length, gone ? 1 : 0);
       const lines = linesOf(gone ? own[0].pid : pid);
       const at = lines.findLastIndex((l) => l.request?.subtype === 'mcp_reconnect');
-      assert.deepStrictEqual({ ...lines[at], request_id: undefined }, { ...RECONNECT, request_id: undefined });
+      // A new process that never lists it is never asked to reconnect it.
+      if (gone && extra.unlisted) assert.strictEqual(at, -1);
+      else assert.deepStrictEqual({ ...lines[at], request_id: undefined }, { ...RECONNECT, request_id: undefined });
       if (answer !== 'none') assert.strictEqual(lines[at + 1].request.subtype, 'mcp_status', 'the status is asked for after the reconnect');
       if (gone) {
         assert.ok(lines.every((l) => l.type === 'control_request'), 'it is sent no message');
@@ -548,6 +552,59 @@ for (const gone of [false, true]) {
       assert.deepStrictEqual(await signIn(convo, FERNMAIL), sure === 'connected' ? REFUSED : OK, 'and it may be signed in to again unless it is connected');
     });
   }
+}
+
+test("a connector that loads only once it is reconnected is, by the conversation's process", async () => {
+  const convo = 'check-pending';
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  reconnect.CHECK_LIMIT_MS = 3000;
+  scenario(ANSWERS, LISTING('connected', 'pending'));
+  assert.deepStrictEqual(await check(convo, FERNMAIL), { result: 'connected' });
+});
+
+test('a new process is asked to reconnect a connector only once it has listed it and it has loaded', async () => {
+  const convo = 'check-loads';
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  await end(convo);
+  const before = checkers().length;
+  scenario(ANSWERS, [LOADED, LISTING('connected', 'pending')[0], ...LISTING('connected')]);
+  assert.deepStrictEqual(await check(convo, FERNMAIL), { result: 'connected' });
+  assert.deepStrictEqual(linesOf(checkers(before)[0].pid).map((l) => l.request.subtype).filter((l) => l !== 'initialize'),
+    ['mcp_status', 'mcp_status', 'mcp_status', 'mcp_reconnect', 'mcp_status']);
+});
+
+// A stand-in for a conversation's process: what it lists in turn, the last one
+// kept, and what it lists once a reconnect it can do has been asked for. It can
+// do none until it has given its last list.
+for (const [what, lists, then, answer, asked] of [
+  ['has only just started is asked again once it has loaded the connector', [null, 'pending', 'needs-auth'], 'connected', 'connected', 2],
+  ['had only just started, and still cannot use it, is asked no more than twice', [null, 'pending', 'needs-auth'], 'failed', 'not-yet', 2],
+  ['had loaded the connector is asked once', ['needs-auth'], 'failed', 'not-yet', 1],
+]) {
+  test(`a conversation's process that ${what}`, async () => {
+    const convo = `check-fresh-${what.replace(/\W+/g, '-')}`;
+    const seen = [];
+    let given = 0;
+    let status = null;
+    const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter() });
+    proc.stdin = { write(line) {
+      const { request_id, request } = JSON.parse(line);
+      seen.push(request.subtype);
+      const loaded = given >= lists.length || lists.length === 1;
+      let response = { subtype: 'error', request_id, error: 'no such connector' };
+      if (request.subtype === 'mcp_status') {
+        const now = status || lists[Math.min(given++, lists.length - 1)];
+        response = { subtype: 'success', request_id, response: { mcpServers: now ? [{ name: FERNMAIL, status: now }] : [] } };
+      } else if (loaded) status = then;
+      setImmediate(() => proc.stdout.emit('data', JSON.stringify({ type: 'control_response', response }) + '\n'));
+      return true;
+    } };
+    reconnect.noteListed(getWorkspace(), convo, [{ name: FERNMAIL, status: 'needs-auth' }]);
+    reconnect.CHECK_LIMIT_MS = 3000;
+    assert.deepStrictEqual(await reconnect.check(convo, FERNMAIL, () => proc), { result: answer });
+    assert.strictEqual(seen[0], 'mcp_reconnect');
+    assert.strictEqual(seen.filter((s) => s === 'mcp_reconnect').length, asked);
+  });
 }
 
 test('a check is given 30 seconds, and only a window may ask for one, for a connector the conversation was told about', async () => {
