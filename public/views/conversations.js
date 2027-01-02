@@ -418,6 +418,7 @@ function renameConversation(newTitle) {
 }
 function deleteConversation(id, evt) {
   evt.stopPropagation(); // Don't open the conversation
+  conversations.find(c => c.id === id)?.messages.forEach(m => m.signIn?.abort()); // a connector's card no longer waits
   conversations = conversations.filter(c => c.id !== id);
   delete convoState[id];
   unread.clearConvo(id);

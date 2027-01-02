@@ -8,12 +8,14 @@ const { test, before, after, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const { EventEmitter } = require('node:events');
 const h = require('../helpers/harness.js');
 const { MARKERS } = require('../fixtures/stream-json.js');
 const scheduler = require('../../lib/scheduler.js');
 const helpers = require('../../lib/delegation/helpers.js');
 const wait = require('../../lib/runtime/connector-wait.js');
 const reconnect = require('../../lib/runtime/connector-reconnect.js');
+const { getWorkspace } = require('../../lib/config.js');
 
 const shipped = { ...wait };
 const shippedReconnect = { ...reconnect };
@@ -315,7 +317,9 @@ async function post(route, body, headers = h.authHeaders()) {
 }
 const signIn = (conversation, name, headers) => post('/api/connector/sign-in', { conversation, name }, headers);
 const logins = () => h.readInvocations().filter((i) => i.argv[0] === 'mcp');
+const signInEnded = (name, headers) => post('/api/connector/sign-in-ended', { name }, headers);
 const OK = { ok: true };
+const STILL_GOING = { ok: true, going: true };
 const REFUSED = { ok: false };
 // A conversation whose agent said it couldn't use each connector listed.
 async function listedIn(convo, statuses, extra = {}) {
@@ -353,6 +357,33 @@ test('a sign-in starts only from a window, for a connector last given as signed 
   assert.deepStrictEqual(await signIn(convo, FERNMAIL), OK, 'and signed out again');
 });
 
+// Claude Code's answer to the last thing it was asked, given by hand.
+async function answersLate(convo, status) {
+  const { process: proc } = h.internal.chatProcesses.get(convo);
+  const { request_id } = linesOf(proc.pid).findLast((l) => l.request?.subtype === 'mcp_status');
+  proc.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id, response: { mcpServers: [connector(status, FERNMAIL)] } } }) + '\n'));
+}
+for (const when of ["a later process's first wait", 'a check']) {
+  test(`one given as connected after ${when} was over is not signed in to`, async () => {
+    const convo = `signin-late-${when.length}`;
+    await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+    scenario(ANSWERS, ['none']);
+    if (when === 'a check') {
+      reconnect.CHECK_LIMIT_MS = 600;
+      assert.deepStrictEqual(await check(convo, FERNMAIL), { result: 'unknown' });
+    } else {
+      await end(convo);
+      wait.ANSWER_LIMIT_MS = 300;
+      await result(convo, say(convo, 'hello again'));
+    }
+    assert.deepStrictEqual(await signIn(convo, FERNMAIL), OK, 'not answered yet');
+    const before = logins().length;
+    await answersLate(convo, 'connected');
+    assert.deepStrictEqual(await signIn(convo, FERNMAIL), REFUSED);
+    assert.strictEqual(logins().length, before, 'and nothing was started');
+  });
+}
+
 test('the command is the fixed words and the name as one argument, in the workspace, with no shell', async () => {
   const name = 'Wren $(touch planted-a); touch planted-b & "`touch planted-c`';
   await listedIn('signin-words', { [name]: 'needs-auth' });
@@ -368,9 +399,9 @@ test('while a sign-in runs no second one for that connector starts there, and it
   const open = path.join(h.workspaceDir, 'stub-login-over');
   const before = logins().length;
   await listedIn('signin-twice', { [FERNMAIL]: 'needs-auth', notes: 'needs-auth' }, { login: { untilFile: open } });
-  assert.deepStrictEqual(await Promise.all([signIn('signin-twice', FERNMAIL), signIn('signin-twice', FERNMAIL)]), [OK, OK], 'both hear that it is open');
-  assert.deepStrictEqual(await signIn('signin-twice', FERNMAIL), OK);
-  assert.deepStrictEqual(await signIn('signin-twice', 'notes'), OK);
+  assert.deepStrictEqual(await Promise.all([signIn('signin-twice', FERNMAIL), signIn('signin-twice', FERNMAIL)]), [STILL_GOING, STILL_GOING], 'both hear that it is open');
+  assert.deepStrictEqual(await signIn('signin-twice', FERNMAIL), STILL_GOING);
+  assert.deepStrictEqual(await signIn('signin-twice', 'notes'), STILL_GOING);
   await until(() => logins().length >= before + 2, 'they started');
   assert.deepStrictEqual(logins().slice(before).map((i) => i.argv[2]).sort(), [FERNMAIL, 'notes'], 'another connector has its own');
   const [first, second] = logins().slice(before).map((i) => i.pid);
@@ -378,15 +409,33 @@ test('while a sign-in runs no second one for that connector starts there, and it
   for (const pid of [first, second]) assert.ok(await h.waitForPidExit(pid), 'it ended');
   fs.rmSync(open);
   await h.delay(50);
-  assert.deepStrictEqual(await signIn('signin-twice', FERNMAIL), OK);
+  assert.deepStrictEqual(await signIn('signin-twice', FERNMAIL), STILL_GOING);
   await until(() => logins().length === before + 3, 'and once it is over one starts again');
   assert.ok(h.pidAlive(logins().at(-1).pid));
   h.internal.killAllChildren();
   assert.ok(await h.waitForPidExit(logins().at(-1).pid), 'a switch of workspace, or a stop, ends it');
   reconnect.SIGN_IN_LIMIT_MS = 300;
-  assert.deepStrictEqual(await signIn('signin-twice', 'notes'), OK);
+  assert.deepStrictEqual(await signIn('signin-twice', 'notes'), STILL_GOING);
   await until(() => logins().length === before + 4, 'one more starts');
   assert.ok(await h.waitForPidExit(logins().at(-1).pid), 'and one nobody finishes ends by itself');
+});
+
+test('two conversations that ask for the same connector at once share one sign-in, and another starts once it is over', async () => {
+  reconnect.SIGN_IN_ANSWER_MS = 100;
+  const over = path.join(h.workspaceDir, 'stub-login-over');
+  const both = ['signin-shared-a', 'signin-shared-b'];
+  for (const convo of both) await listedIn(convo, { [FERNMAIL]: 'needs-auth' }, { login: { untilFile: over } });
+  const before = logins().length;
+  const ask = () => Promise.all(both.map((convo) => signIn(convo, FERNMAIL)));
+  assert.deepStrictEqual(await ask(), [STILL_GOING, STILL_GOING], 'each hears that it is open');
+  await until(() => logins().length > before, 'it started');
+  await h.delay(300);
+  assert.strictEqual(logins().length, before + 1, 'and no second one');
+  fs.writeFileSync(over, '');
+  assert.deepStrictEqual(await signInEnded(FERNMAIL), OK);
+  assert.deepStrictEqual(await signIn(both[1], FERNMAIL), OK);
+  assert.strictEqual(logins().length, before + 2);
+  fs.rmSync(over);
 });
 
 test('a sign-in that fails, or cannot be started, is answered so, and nothing the command prints goes anywhere', async () => {
@@ -408,6 +457,43 @@ test('a sign-in that fails, or cannot be started, is answered so, and nothing th
   answers.push(await signIn(convo, FERNMAIL));
   assert.deepStrictEqual(answers.at(-1), OK);
   plantedNowhere(client.messages, answers);
+});
+
+test('a sign-in answered while it still ran says afterwards how it ended, and one Rundock ends did not fail', async () => {
+  reconnect.SIGN_IN_ANSWER_MS = 100;
+  const convo = 'signin-after';
+  const over = path.join(h.workspaceDir, 'stub-login-over');
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  assert.deepStrictEqual(await signInEnded('Larkbook'), OK, 'one that was never started');
+  for (const [exit, answer] of [[3, REFUSED], [0, OK]]) {
+    scenario(ANSWERS, [LOADED], { login: { untilFile: over, exit } });
+    assert.deepStrictEqual(await signIn(convo, FERNMAIL), STILL_GOING);
+    let heard = null;
+    const asking = signInEnded(FERNMAIL).then((said) => { heard = said; });
+    await h.delay(50);
+    assert.strictEqual(heard, null, 'nothing is said while it runs');
+    fs.writeFileSync(over, '');
+    await asking;
+    fs.rmSync(over);
+    assert.deepStrictEqual(heard, answer, `it exits with ${exit}`);
+    assert.deepStrictEqual(await signInEnded(FERNMAIL), answer, 'and to one who asks once it has ended');
+  }
+  assert.strictEqual(await signInEnded(FERNMAIL, h.hookHeaders(convo)), 401);
+
+  assert.deepStrictEqual(await signIn(convo, FERNMAIL), STILL_GOING);
+  let asking = signInEnded(FERNMAIL);
+  await h.delay(50);
+  h.internal.killAllChildren();
+  assert.deepStrictEqual(await asking, OK, 'the workspace was left');
+  reconnect.SIGN_IN_LIMIT_MS = 300;
+  assert.deepStrictEqual(await signIn(convo, FERNMAIL), STILL_GOING);
+  assert.deepStrictEqual(await signInEnded(FERNMAIL), OK, 'nobody finished it');
+  reconnect.SIGN_IN_ANSWER_MS = 60000;
+  const before = logins().length;
+  asking = signIn(convo, FERNMAIL);
+  await until(() => logins().length === before + 1, 'it started');
+  h.internal.killAllChildren();
+  assert.deepStrictEqual(await asking, OK, 'nor one it ends before it has answered');
 });
 
 // ── checking it once the person has signed in ───────────────────────────────
@@ -432,7 +518,7 @@ for (const gone of [false, true]) {
     ['failed is not yet', 'failed', 'error', 'not-yet'],
     ['pending is asked for again until it changes', ['pending', 'pending', 'connected'], 'success', 'connected'],
     ['pending to the end is not known', 'pending', 'success', 'unknown', { limit: 1500 }],
-    ['one that is no longer listed is not known', null, 'success', 'unknown', { limit: 1500, status: [{ servers: [connector('connected')] }] }],
+    ['one that is no longer listed is not known', null, 'success', 'unknown', { limit: 1500, unlisted: true, status: [{ servers: [connector('connected')] }] }],
     ['an error for the status is not known', null, 'success', 'unknown', { status: 'error' }],
     ['a reconnect with no answer is not known', 'connected', 'none', 'unknown', { limit: 1500 }],
   ]) {
@@ -453,7 +539,9 @@ for (const gone of [false, true]) {
       assert.strictEqual(own.length, gone ? 1 : 0);
       const lines = linesOf(gone ? own[0].pid : pid);
       const at = lines.findLastIndex((l) => l.request?.subtype === 'mcp_reconnect');
-      assert.deepStrictEqual({ ...lines[at], request_id: undefined }, { ...RECONNECT, request_id: undefined });
+      // A new process that never lists it is never asked to reconnect it.
+      if (gone && extra.unlisted) assert.strictEqual(at, -1);
+      else assert.deepStrictEqual({ ...lines[at], request_id: undefined }, { ...RECONNECT, request_id: undefined });
       if (answer !== 'none') assert.strictEqual(lines[at + 1].request.subtype, 'mcp_status', 'the status is asked for after the reconnect');
       if (gone) {
         assert.ok(lines.every((l) => l.type === 'control_request'), 'it is sent no message');
@@ -465,6 +553,59 @@ for (const gone of [false, true]) {
       assert.deepStrictEqual(await signIn(convo, FERNMAIL), sure === 'connected' ? REFUSED : OK, 'and it may be signed in to again unless it is connected');
     });
   }
+}
+
+test("a connector that loads only once it is reconnected is, by the conversation's process", async () => {
+  const convo = 'check-pending';
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  reconnect.CHECK_LIMIT_MS = 3000;
+  scenario(ANSWERS, LISTING('connected', 'pending'));
+  assert.deepStrictEqual(await check(convo, FERNMAIL), { result: 'connected' });
+});
+
+test('a new process is asked to reconnect a connector only once it has listed it and it has loaded', async () => {
+  const convo = 'check-loads';
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  await end(convo);
+  const before = checkers().length;
+  scenario(ANSWERS, [LOADED, LISTING('connected', 'pending')[0], ...LISTING('connected')]);
+  assert.deepStrictEqual(await check(convo, FERNMAIL), { result: 'connected' });
+  assert.deepStrictEqual(linesOf(checkers(before)[0].pid).map((l) => l.request.subtype).filter((l) => l !== 'initialize'),
+    ['mcp_status', 'mcp_status', 'mcp_status', 'mcp_reconnect', 'mcp_status']);
+});
+
+// A stand-in for a conversation's process: what it lists in turn, the last one
+// kept, and what it lists once a reconnect it can do has been asked for. It can
+// do none until it has given its last list.
+for (const [what, lists, then, answer, asked] of [
+  ['has only just started is asked again once it has loaded the connector', [null, 'pending', 'needs-auth'], 'connected', 'connected', 2],
+  ['had only just started, and still cannot use it, is asked no more than twice', [null, 'pending', 'needs-auth'], 'failed', 'not-yet', 2],
+  ['had loaded the connector is asked once', ['needs-auth'], 'failed', 'not-yet', 1],
+]) {
+  test(`a conversation's process that ${what}`, async () => {
+    const convo = `check-fresh-${what.replace(/\W+/g, '-')}`;
+    const seen = [];
+    let given = 0;
+    let status = null;
+    const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter() });
+    proc.stdin = { write(line) {
+      const { request_id, request } = JSON.parse(line);
+      seen.push(request.subtype);
+      const loaded = given >= lists.length || lists.length === 1;
+      let response = { subtype: 'error', request_id, error: 'no such connector' };
+      if (request.subtype === 'mcp_status') {
+        const now = status || lists[Math.min(given++, lists.length - 1)];
+        response = { subtype: 'success', request_id, response: { mcpServers: now ? [{ name: FERNMAIL, status: now }] : [] } };
+      } else if (loaded) status = then;
+      setImmediate(() => proc.stdout.emit('data', JSON.stringify({ type: 'control_response', response }) + '\n'));
+      return true;
+    } };
+    reconnect.noteListed(getWorkspace(), convo, [{ name: FERNMAIL, status: 'needs-auth' }]);
+    reconnect.CHECK_LIMIT_MS = 3000;
+    assert.deepStrictEqual(await reconnect.check(convo, FERNMAIL, () => proc), { result: answer });
+    assert.strictEqual(seen[0], 'mcp_reconnect');
+    assert.strictEqual(seen.filter((s) => s === 'mcp_reconnect').length, asked);
+  });
 }
 
 test('a check is given 30 seconds, and only a window may ask for one, for a connector the conversation was told about', async () => {
@@ -497,6 +638,35 @@ test('a message after a check goes to the process that answered, or to a new one
   assert.strictEqual(started(convo)[1].resume, sessionId);
   assert.deepStrictEqual(read(convo)[1], ['mcp_status', 'mcp_status', 'message'], 'after the usual wait');
 });
+
+// Each process is at `pending` until the conversation has another one.
+const idle = () => {};
+for (const [what, before, during, own] of [
+  ['starts while a new one is asked', end, idle, 1],
+  ['follows one that went while it was asked', idle, end, 1],
+  ['takes the place of the one asked', idle, (convo) => { h.internal.chatProcesses.get(convo).needsRosterRefresh = true; }, 0],
+]) {
+  test(`a check says connected only once the conversation's process has been reconnected too: one that ${what}`, async () => {
+    const convo = `check-replaced-${what.replace(/\W+/g, '-')}`;
+    await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+    await before(convo);
+    const had = checkers().length;
+    scenario(ANSWERS, LISTING('pending'));
+    const asking = check(convo, FERNMAIL);
+    const asked = () => [started(convo)[0], ...checkers(had)].some((i) => linesOf(i.pid).some((l) => l.request?.subtype === 'mcp_reconnect'));
+    await until(asked, 'one was asked');
+    await during(convo);
+    await result(convo, say(convo, 'hello again'));
+    scenario(ANSWERS, LISTING('connected'));
+    assert.deepStrictEqual(await asking, { result: 'connected' });
+    assert.strictEqual(checkers(had).length, own);
+    await result(convo, say(convo, 'hello once more'));
+    assert.strictEqual(started(convo).length, 2);
+    const lines = read(convo)[1];
+    assert.ok(lines.includes('mcp_reconnect'), 'it was reconnected');
+    assert.deepStrictEqual(lines.slice(-2), ['mcp_status', 'message'], 'and asked, before the next message');
+  });
+}
 
 test("a check during a turn is answered by the conversation's process, and the turn goes on", async () => {
   const convo = 'check-busy';
@@ -619,7 +789,7 @@ test('two presses share one question and one sign-in, and a question going on go
   const open = path.join(h.workspaceDir, 'stub-run-login-over');
   scenario(ANSWERS, [servers('pending', 'failed'), servers('needs-auth', 'failed')], { login: { untilFile: open } });
   let [logged0, asked0] = counts();
-  assert.deepStrictEqual(await Promise.all([signInRun(id, FERNMAIL), signInRun(id, FERNMAIL)]), [OK, OK]);
+  assert.deepStrictEqual(await Promise.all([signInRun(id, FERNMAIL), signInRun(id, FERNMAIL)]), [STILL_GOING, STILL_GOING]);
   await until(() => logins().length > logged0, 'it started');
   assert.deepStrictEqual(counts(), [logged0 + 1, asked0 + 1]);
   fs.writeFileSync(open, '');
