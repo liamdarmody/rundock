@@ -542,8 +542,10 @@ function redrawConnectorCard(m) {
 async function connectorCardAction(el, m, action) {
   const press = m.press = (m.press || 0) + 1;
   const reach = (step) => { if (m.press === press) { m.step = step; redrawConnectorCard(m); } };
-  const ask = (route) => fetch(route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversation: m.convoId, name: m.connector }) })
+  const ask = (route, signal) => fetch(route, { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversation: m.convoId, name: m.connector }) })
     .then(r => (r.ok ? r.json() : null)).catch(() => null);
+  // What an earlier press still waited to hear no longer matters.
+  if (m.ending) m.ending.abort();
   if (action === 'check') {
     reach('checking');
     const r = await ask('/api/connector/check');
@@ -553,6 +555,11 @@ async function connectorCardAction(el, m, action) {
   el.querySelectorAll('button').forEach(b => { b.disabled = true; });
   const r = await ask('/api/connector/sign-in');
   reach(r && r.ok ? 'waiting' : 'failed');
+  if (!r || !r.going || m.press !== press) return;
+  // It was still running, and may yet fail.
+  m.ending = new AbortController();
+  const end = await ask('/api/connector/sign-in-ended', m.ending.signal);
+  if (end && end.ok === false) reach('failed');
 }
 
 // One card for each connector, kept with its own conversation so that opening

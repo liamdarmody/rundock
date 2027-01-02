@@ -221,12 +221,12 @@ const STATES = statesFor('Fernmail');
 async function lapsedPage(t, name = FERNMAIL) {
   const page = await sent(t);
   const asked = [];
-  page.w.fetch = (url, init) => new Promise((resolve, reject) => asked.push({ url, method: init.method, body: JSON.parse(init.body), resolve, reject }));
+  page.w.fetch = (url, init) => new Promise((resolve, reject) => asked.push({ url, method: init.method, body: JSON.parse(init.body), signal: init.signal, resolve, reject }));
   page.deliver(issue(name, true));
   const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const press = (label) => cardEls(page)[0].querySelectorAll('button').forEach((b) => { if (b.textContent === label) b.click(); });
   const answer = async (body, ok = true) => {
-    const { resolve, reject, ...request } = asked.shift();
+    const { resolve, reject, signal, ...request } = asked.shift();
     if (body) resolve({ ok, json: async () => body }); else reject(new Error('no answer'));
     await settle();
     return request;
@@ -287,6 +287,58 @@ test('a sign-in that could not be opened says so, and Try again opens it', async
   }
   await answer({ ok: true });
   assert.deepStrictEqual(now(), STATES.waiting);
+});
+
+const GOING = { ok: true, going: true };
+
+test('a sign-in that fails once the card waits says so, also when its conversation is opened again', async (t) => {
+  const { page, press, answer, now, leaveAndReturn } = await lapsedPage(t);
+  press('Reconnect Fernmail');
+  for (const away of [false, true]) {
+    await answer(GOING);
+    assert.deepStrictEqual(now(), STATES.waiting);
+    if (away) page.w.openConversation(OTHER);
+    assert.deepStrictEqual(await answer({ ok: false }), { ...SIGN_IN, url: '/api/connector/sign-in-ended' });
+    if (away) { assert.deepStrictEqual(cards(page), []); page.w.openConversation(CONVO); }
+    assert.deepStrictEqual(now(), STATES.failed);
+    leaveAndReturn();
+    assert.deepStrictEqual(now(), STATES.failed);
+    press('Try again');
+  }
+});
+
+test('the card still waits when its sign-in ends without failing, or nobody can say how it ended', async (t) => {
+  const { asked, press, answer, now } = await lapsedPage(t);
+  press('Reconnect Fernmail');
+  for (const [body, ok] of [[{ ok: true }, true], [{ ok: false }, false], [null, false]]) {
+    await answer(GOING);
+    await answer(body, ok);
+    assert.deepStrictEqual(now(), STATES.waiting, JSON.stringify([body, ok]));
+    press('Open the browser again');
+  }
+  await answer({ ok: true });
+  assert.deepStrictEqual(asked, [], 'one that is over is not asked about');
+});
+
+test('a late failure changes nothing on a card that has been pressed since', async (t) => {
+  const { asked, press, answer, now } = await lapsedPage(t);
+  const late = async (label, state, then) => {
+    await answer(GOING);
+    const { signal } = asked[0];
+    press(label);
+    assert.ok(signal.aborted, 'the page no longer waits to hear');
+    if (then) { asked.push(asked.shift()); await answer(then); }
+    await answer({ ok: false });
+    assert.deepStrictEqual(now(), STATES[state], state);
+  };
+  press('Reconnect Fernmail');
+  await late('Open the browser again', 'waiting');
+  await late("I've reconnected", 'checking');
+  await answer({ result: 'not-yet' });
+  press('Open the browser again');
+  await late("I've reconnected", 'notyet', { result: 'not-yet' });
+  press('Open the browser again');
+  await late("I've reconnected", 'reconnected', { result: 'connected' });
 });
 
 test('a newer answer changes nothing until the connector has been reconnected, and then a lapse is a new one', async (t) => {

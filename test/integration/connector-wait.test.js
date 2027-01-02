@@ -314,7 +314,9 @@ async function post(route, body, headers = h.authHeaders()) {
 }
 const signIn = (conversation, name, headers) => post('/api/connector/sign-in', { conversation, name }, headers);
 const logins = () => h.readInvocations().filter((i) => i.argv[0] === 'mcp');
+const signInEnded = (name, headers) => post('/api/connector/sign-in-ended', { name }, headers);
 const OK = { ok: true };
+const STILL_GOING = { ok: true, going: true };
 const REFUSED = { ok: false };
 // A conversation whose agent said it couldn't use each connector listed.
 async function listedIn(convo, statuses, extra = {}) {
@@ -394,9 +396,9 @@ test('while a sign-in runs no second one for that connector starts there, and it
   const open = path.join(h.workspaceDir, 'stub-login-over');
   const before = logins().length;
   await listedIn('signin-twice', { [FERNMAIL]: 'needs-auth', notes: 'needs-auth' }, { login: { untilFile: open } });
-  assert.deepStrictEqual(await Promise.all([signIn('signin-twice', FERNMAIL), signIn('signin-twice', FERNMAIL)]), [OK, OK], 'both hear that it is open');
-  assert.deepStrictEqual(await signIn('signin-twice', FERNMAIL), OK);
-  assert.deepStrictEqual(await signIn('signin-twice', 'notes'), OK);
+  assert.deepStrictEqual(await Promise.all([signIn('signin-twice', FERNMAIL), signIn('signin-twice', FERNMAIL)]), [STILL_GOING, STILL_GOING], 'both hear that it is open');
+  assert.deepStrictEqual(await signIn('signin-twice', FERNMAIL), STILL_GOING);
+  assert.deepStrictEqual(await signIn('signin-twice', 'notes'), STILL_GOING);
   await until(() => logins().length >= before + 2, 'they started');
   assert.deepStrictEqual(logins().slice(before).map((i) => i.argv[2]).sort(), [FERNMAIL, 'notes'], 'another connector has its own');
   const [first, second] = logins().slice(before).map((i) => i.pid);
@@ -404,13 +406,13 @@ test('while a sign-in runs no second one for that connector starts there, and it
   for (const pid of [first, second]) assert.ok(await h.waitForPidExit(pid), 'it ended');
   fs.rmSync(open);
   await h.delay(50);
-  assert.deepStrictEqual(await signIn('signin-twice', FERNMAIL), OK);
+  assert.deepStrictEqual(await signIn('signin-twice', FERNMAIL), STILL_GOING);
   await until(() => logins().length === before + 3, 'and once it is over one starts again');
   assert.ok(h.pidAlive(logins().at(-1).pid));
   h.internal.killAllChildren();
   assert.ok(await h.waitForPidExit(logins().at(-1).pid), 'a switch of workspace, or a stop, ends it');
   reconnect.SIGN_IN_LIMIT_MS = 300;
-  assert.deepStrictEqual(await signIn('signin-twice', 'notes'), OK);
+  assert.deepStrictEqual(await signIn('signin-twice', 'notes'), STILL_GOING);
   await until(() => logins().length === before + 4, 'one more starts');
   assert.ok(await h.waitForPidExit(logins().at(-1).pid), 'and one nobody finishes ends by itself');
 });
@@ -434,6 +436,43 @@ test('a sign-in that fails, or cannot be started, is answered so, and nothing th
   answers.push(await signIn(convo, FERNMAIL));
   assert.deepStrictEqual(answers.at(-1), OK);
   plantedNowhere(client.messages, answers);
+});
+
+test('a sign-in answered while it still ran says afterwards how it ended, and one Rundock ends did not fail', async () => {
+  reconnect.SIGN_IN_ANSWER_MS = 100;
+  const convo = 'signin-after';
+  const over = path.join(h.workspaceDir, 'stub-login-over');
+  await listedIn(convo, { [FERNMAIL]: 'needs-auth' });
+  assert.deepStrictEqual(await signInEnded('Larkbook'), OK, 'one that was never started');
+  for (const [exit, answer] of [[3, REFUSED], [0, OK]]) {
+    scenario(ANSWERS, [LOADED], { login: { untilFile: over, exit } });
+    assert.deepStrictEqual(await signIn(convo, FERNMAIL), STILL_GOING);
+    let heard = null;
+    const asking = signInEnded(FERNMAIL).then((said) => { heard = said; });
+    await h.delay(50);
+    assert.strictEqual(heard, null, 'nothing is said while it runs');
+    fs.writeFileSync(over, '');
+    await asking;
+    fs.rmSync(over);
+    assert.deepStrictEqual(heard, answer, `it exits with ${exit}`);
+    assert.deepStrictEqual(await signInEnded(FERNMAIL), answer, 'and to one who asks once it has ended');
+  }
+  assert.strictEqual(await signInEnded(FERNMAIL, h.hookHeaders(convo)), 401);
+
+  assert.deepStrictEqual(await signIn(convo, FERNMAIL), STILL_GOING);
+  let asking = signInEnded(FERNMAIL);
+  await h.delay(50);
+  h.internal.killAllChildren();
+  assert.deepStrictEqual(await asking, OK, 'the workspace was left');
+  reconnect.SIGN_IN_LIMIT_MS = 300;
+  assert.deepStrictEqual(await signIn(convo, FERNMAIL), STILL_GOING);
+  assert.deepStrictEqual(await signInEnded(FERNMAIL), OK, 'nobody finished it');
+  reconnect.SIGN_IN_ANSWER_MS = 60000;
+  const before = logins().length;
+  asking = signIn(convo, FERNMAIL);
+  await until(() => logins().length === before + 1, 'it started');
+  h.internal.killAllChildren();
+  assert.deepStrictEqual(await asking, OK, 'nor one it ends before it has answered');
 });
 
 // ── checking it once the person has signed in ───────────────────────────────
