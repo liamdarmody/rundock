@@ -417,6 +417,24 @@ test('while a sign-in runs no second one for that connector starts there, and it
   assert.ok(await h.waitForPidExit(logins().at(-1).pid), 'and one nobody finishes ends by itself');
 });
 
+test('two conversations that ask for the same connector at once share one sign-in, and another starts once it is over', async () => {
+  reconnect.SIGN_IN_ANSWER_MS = 100;
+  const over = path.join(h.workspaceDir, 'stub-login-over');
+  const both = ['signin-shared-a', 'signin-shared-b'];
+  for (const convo of both) await listedIn(convo, { [FERNMAIL]: 'needs-auth' }, { login: { untilFile: over } });
+  const before = logins().length;
+  const ask = () => Promise.all(both.map((convo) => signIn(convo, FERNMAIL)));
+  assert.deepStrictEqual(await ask(), [STILL_GOING, STILL_GOING], 'each hears that it is open');
+  await until(() => logins().length > before, 'it started');
+  await h.delay(300);
+  assert.strictEqual(logins().length, before + 1, 'and no second one');
+  fs.writeFileSync(over, '');
+  assert.deepStrictEqual(await signInEnded(FERNMAIL), OK);
+  assert.deepStrictEqual(await signIn(both[1], FERNMAIL), OK);
+  assert.strictEqual(logins().length, before + 2);
+  fs.rmSync(over);
+});
+
 test('a sign-in that fails, or cannot be started, is answered so, and nothing the command prints goes anywhere', async () => {
   const convo = 'signin-fails';
   const prints = `${PLANTED} https://example.com/sign-in\n`;
